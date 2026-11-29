@@ -1,5 +1,8 @@
 # 进度（STATUS）
 
+> 更新时间：2026-11-29 · **#4 pptx 尾项收尾（箭头/三角/菱形几何 + 有文字形状旋转，仍 1.15.5）**：在既有圆角/椭圆/旋转基础上补齐 `RectGeom` 的 `RightArrow/LeftArrow/UpArrow/DownArrow/Triangle/Diamond`，`qlr-platform/window/pptx.rs` 新增 `geom_points`+`fill_polygon`（`Polygon` 填充+描边，随 `begin_rotate` 一起旋转）；`TextBox` 加 `rot_deg`，`parse_sp` 从 `spPr/xfrm@rot` 取值，`draw_text_box` 先 `begin_rotate` 绕矩形中心再画填充/边框/文字，带文字形状（含组合内文字）也能整体旋转。单测：rect_geom 六个 prst 映射、文字形状旋转解析、geom_points 顶点数。**回归**：`cargo test --workspace` = **452 passed / 0 failed / 13 ignored**（app83 core88 platform63 plugin-api4 demo7 office11 render186 fuzz1 malformed9）；fmt/clippy(-D warnings) 干净。产物重打 `dist\qlrust-1.15.5-win64.zip`。**已知未做**：真多段渐变仍按平均色近似；`grpSp` 组合层级整体旋转未应用（子图形各自旋转正常）。
+>
+
 > 更新时间：2026-11-29 · **收口发版 1.15.5（正式包 + git tag）**：把 11-25 全部改动（批 A/B/C + PDF 连续纵向滚动/目录 + HTML 样式渲染 + PSD/xls/EPUB）以 **1.15.5** 收口发布。①**测试确定性**——`crates/qlr-render/src/cancel.rs` 两个用例读写进程级全局 `CANCELLED` 并行互踩（`cancel_and_reset_round_trip` 偶发 FAILED），加 `CANCEL_TEST_LOCK` 串行化；`crates/qlr-render/src/media.rs` 4 个 Media Foundation 集成用例在沙箱/低完整性会话解不出首帧，新增 `skip_if_media_unavailable()`（MF 起不来/本会话解不开→打印原因并跳过，真实桌面仍完整执行）。②**发版物料**——重写 `dist/RELEASE_NOTES.md` 为「QLRust 1.15.5」（汇总 11-23 + 11-25 两批改动）；`dist` 残留 `qlrust-1.16.0/1/2-win64` 移入 `dist/_archive-1.16-experiment/`；`scripts\pack.ps1 -Version 1.15.5` 打出 `dist\qlrust-1.15.5-win64.zip`（6,670,595 B，exe 4,147,712 B / FileVersion 1.15.5.0，含 pdfium.dll+plugins+portable.lock+README.txt+SHA256SUMS.txt）；git tag `v1.15.5`。③**验证**——`cargo test --workspace` = **450 passed / 0 failed / 13 ignored**（app83 core88 platform62 plugin-api4 demo7 office11 render185 fuzz1 malformed9）；`cargo fmt --all --check` 通过；`cargo clippy --all-targets -- -D warnings` 干净。**仍可选加深（非本次）**：#4 箭头/文字形状旋转/真多段渐变；#10 真机 xlsx 复现。
 >
 

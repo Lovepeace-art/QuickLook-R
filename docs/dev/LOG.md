@@ -4102,3 +4102,21 @@ otches>0 是滚轮往上，应"看上面的内容"，改成 low_y -= notches*12
 11-25 全部功能已提交但没版本、没 tag、物料对不上（残留 1.16.x 正式包、RELEASE_NOTES 标题错、无正式 1.15.5 包）；并行 `cargo test` 还有 cancel flake。用户确认版本**仍用 1.15.5** 收口。
 ### 怎么验证
 `cargo test --workspace` = **450 passed / 0 failed / 13 ignored**（app 83 / core 88 / platform 62 / plugin-api 4 / demo 7 / office 11 / render 185 / fuzz 1 / malformed 9）；`cargo fmt --all --check` 通过；`cargo clippy --all-targets -- -D warnings` 干净；`scripts\pack.ps1 -Version 1.15.5` 产出 `dist\qlrust-1.15.5-win64.zip`（6,670,595 字节），exe 4,147,712 字节 / FileVersion 1.15.5.0，包内含 `pdfium.dll`+`plugins\qlr_plugin_*.dll`+`portable.lock`+`README.txt`+`SHA256SUMS.txt`；git tag `v1.15.5`。
+
+## 2026-11-29 · pptx 尾项：箭头/三角/菱形几何 + 有文字形状旋转（仍 1.15.5）
+
+### 做了什么
+- `qlr-core/src/pptx.rs`：`RectGeom` 增 `RightArrow/LeftArrow/UpArrow/DownArrow/Triangle/Diamond`；`TextBox` 增 `rot_deg: i32`。
+- `qlr-render/src/pptx.rs`：`rect_geom` 映射 `rightArrow/leftArrow/upArrow/downArrow/triangle|rtTriangle/diamond`；`parse_sp` 文字分支填 `rot_deg = xfrm_rot(sp_pr)`。
+- `qlr-platform/src/window/pptx.rs`：新增 `geom_points(rect,geom)->Option<Vec<POINT>>`（7/3/4 点：箭头/三角/菱形轮廓）与 `fill_polygon`（`Polygon` 填充+描边，缺省 `NULL_BRUSH`/`NULL_PEN`）；`draw_fill_rect` 命中多边形走该分支；`draw_text_box` 开头 `begin_rotate(hdc,&rect,tb.rot_deg)` 包住填充/边框/文字。
+
+### 为什么
+补 #4 反馈里"箭头 prst 按矩形兜底""有文字形状不能旋转（竖排标签/斜贴纸）"两项可见缺陷；复用现有 `SetWorldTransform` 旋转机制，风险小、可单测。
+
+### 怎么验证
+- 单测：`shape_geometry_and_rotation_parsed`（六个 prst 映射）、`text_shape_rotation_parsed`（rot=2700000→45°）、`geom_points_build_expected_vertex_counts`。
+- `cargo test --workspace` = 452 passed / 0 failed / 13 ignored；`cargo fmt --all` 与 `cargo clippy --all-targets -- -D warnings` 干净。
+
+### 已知未做
+- 真多段渐变：仍取 `gradFill` 平均色近似（GDI 单画刷限制，需改模型带 stops）。
+- `grpSp` 组合层级整体旋转（`grpSpPr/xfrm@rot`）未应用；子图形各自 `rot_deg` 正常。
