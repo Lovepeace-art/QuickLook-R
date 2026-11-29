@@ -1063,3 +1063,9 @@ media 15 / mediashape 13。
 - **根因**：PDF 多页 `paint_pdf_flow` 与 `bitmap.rs` 三个贴图函数都是 `BeginPaint` 直画窗口 DC、**无双缓冲**；`FillRect(白)+StretchDIBits` 单帧 >10ms 时 DWM 取到纯白中间帧。
 - **完成（仍 1.15.5）**：新增 `qlr-platform/src/window/dbuf.rs`（`DblBuffer`+`thread_local BUFFER`+`acquire`/`blit_and_release`/`drop_buffer`）；`mod.rs` 导出 `drop_dbuf_buffer`；`pdf.rs::paint_pdf_flow` 与 `bitmap.rs::paint_bitmap_fit/scaled/at` 全部改内存 DC 双缓冲后一次 `BitBlt` 上屏；`show.rs::hide_preview` 释放。
 - **验证**：`cargo test --workspace` 452 passed / 0 failed / 13 ignored；check/clippy(-D warnings)/fmt 干净；产物重打 `dist\qlrust-1.15.5-win64.zip`，tag `v1.15.5` 移到本次提交（未推送）。⚠️ 沙箱内 smoke.ps1 无法跑（`Invoke-CimMethod Win32_Process.Create` 拒绝访问），需用户真机目测频闪/占位是否消失。
+
+## 接力说明（2026-11-29 · 已发布 GitHub Release v1.15.5）
+- **状态**：`main` 已推送至 919c091；tag `v1.15.5` 已推送；GitHub Release 已发布（Latest），资产 `qlrust-1.15.5-win64.zip` 6,672,826 B。
+- **地址**：https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.5
+- **说明**：release notes 采用 v1.15.4 版式（中英双语、四段、`by @Lovepeace-art`、Full Changelog `v1.15.4...v1.15.5`）。
+- **推送环境备注**：沙箱 git schannel 取不到凭据，用 `http.sslBackend=openssl` + `gh auth token` 的 extraHeader 推送；后续在此机器推送沿用此法即可。

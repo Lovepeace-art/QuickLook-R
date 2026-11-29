@@ -4134,3 +4134,15 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 ### 怎么验证
 - `cargo test --workspace` = 452 passed / 0 failed / 13 ignored；`cargo check --workspace`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --all` 干净。GDI 双缓冲本身需真机目测（沙箱无法起窗口自动截图）。
+
+## 2026-11-29 · 发布 GitHub Release v1.15.5
+
+### 做了什么
+- 推送 `main`（`89998ea..919c091`，6 个提交）与 annotated tag `v1.15.5`（→919c091）到 `origin`（`Lovepeace-art/QuickLook-R`）。
+- `gh release create v1.15.5 dist\qlrust-1.15.5-win64.zip --title "QLRust v1.15.5" --notes-file … --verify-tag` 发布；资产上传 6,672,826 B；说明照 v1.15.4 版式（中英双语 + 新增功能/体验优化/问题修复/其他变更 + Full Changelog `v1.15.4...v1.15.5`）。
+
+### 环境备注
+- 本机 git 的 schannel 在沙箱内 `AcquireCredentialsHandle SEC_E_NO_CREDENTIALS`；改用 `git -c http.sslBackend=openssl -c http.extraHeader="AUTHORIZATION: basic <token>"` 完成推送（token 取自 `gh auth token`），gh 走 Go 网络栈正常。
+
+### 怎么验证
+- `gh release view v1.15.5`：`isDraft=false / isPrerelease=false`、asset `qlrust-1.15.5-win64.zip` `state=uploaded`、列表显示为 `Latest`。
