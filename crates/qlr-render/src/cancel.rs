@@ -72,9 +72,18 @@ pub fn checkpoint() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// 下面两个用例都读写**进程级**全局 `CANCELLED`：并行跑时会把对方的中间态
+    /// 当成自己的初值（例如 `cancel_and_reset_round_trip` 刚 `reset()`，另一个用例
+    /// 插进来 `cancel()`，它的 `checkpoint()` 就意外报 `Cancelled`），表现为随机 FAILED。
+    /// 用一把测试锁把它们串行化，保留全局原子（生产里"一个工作线程 + 一个交互线程"
+    /// 的语义不能改成线程局部）。
+    static CANCEL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn cancel_and_reset_round_trip() {
+        let _serial = CANCEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         assert!(!is_cancelled());
         assert!(checkpoint().is_ok());
@@ -92,6 +101,7 @@ mod tests {
 
     #[test]
     fn without_cancel_ignores_cancel_and_restores() {
+        let _serial = CANCEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         cancel();
         assert!(checkpoint().is_err());
