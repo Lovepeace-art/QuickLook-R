@@ -4120,3 +4120,17 @@ otches>0 是滚轮往上，应"看上面的内容"，改成 low_y -= notches*12
 ### 已知未做
 - 真多段渐变：仍取 `gradFill` 平均色近似（GDI 单画刷限制，需改模型带 stops）。
 - `grpSp` 组合层级整体旋转（`grpSpPr/xfrm@rot`）未应用；子图形各自 `rot_deg` 正常。
+
+## 2026-11-29 · 修复 PDF 多页滚动频闪 / 图片「空白页占位」（整窗双缓冲）
+
+### 做了什么
+- 新增 `crates/qlr-platform/src/window/dbuf.rs`：`DblBuffer`（兼容 DC + 兼容位图，`Drop` 时还原并删除）、`thread_local BUFFER`、`acquire(window_dc,rc)->Option<DblBuffer>`（按客户区尺寸复用）、`blit_and_release(window_dc,rc,buf)`（内存位图→窗口 `BitBlt` SRCCOPY 一次上屏）、`pub fn drop_buffer()`。
+- `crates/qlr-platform/src/window/mod.rs`：`mod dbuf;` + `pub use dbuf::drop_buffer as drop_dbuf_buffer;`。
+- `paint_pdf_flow`（pdf.rs）与 `paint_bitmap_fit`/`paint_bitmap_scaled`/`paint_bitmap_at`（bitmap.rs）：绘制目标改为内存 DC，末尾统一 `blit_and_release` 上屏；`cw<=0` 早退分支也先释放。
+- `crates/qlr-app/src/app/show.rs::hide_preview`：释放 `window::drop_dbuf_buffer()`。
+
+### 为什么
+PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` 直接画到窗口 DC；大图/多页一次贴图 >10ms 时 DWM 取到中间纯白帧 → 频闪 / 空白页占位（`window/mod.rs:233 move_by` 注释已记录同一机制）。docx/sheet/text 早已双缓冲，这两条路径漏了。
+
+### 怎么验证
+- `cargo test --workspace` = 452 passed / 0 failed / 13 ignored；`cargo check --workspace`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --all` 干净。GDI 双缓冲本身需真机目测（沙箱无法起窗口自动截图）。

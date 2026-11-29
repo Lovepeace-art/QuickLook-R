@@ -1,5 +1,7 @@
 # 进度（STATUS）
 
+> 更新时间：2026-11-29 · **修复：PDF 多页滚动频闪 + PNG/图片「空白页占位」闪白（整窗双缓冲，仍 1.15.5）**：根因是两条绘制路径**没有双缓冲**——PDF 多页流式 `qlr-platform/window/pdf.rs::paint_pdf_flow` 与图片/单页贴图 `qlr-platform/window/bitmap.rs` 的 `paint_bitmap_fit/paint_bitmap_scaled/paint_bitmap_at`，都是 `BeginPaint` 直接画到窗口 DC：先 `FillRect` 整窗白、再逐页/整图 `StretchDIBits`；一帧 >~10ms 时 DWM 会在「已填白、还没贴内容」的半成品帧上取一帧 → 频闪 / 空白页占位。新增 `qlr-platform/src/window/dbuf.rs`（`DblBuffer`+`thread_local BUFFER`+`acquire(window_dc,rc)`/`blit_and_release`/`drop_buffer`，按客户区尺寸复用），把上述四条路径改为：申请内存位图 DC → 全部绘制到内存 DC → `BitBlt` 一次性 `SRCCOPY` 上屏；`mod.rs` 导出 `drop_dbuf_buffer`，`show.rs::hide_preview` 与 `drop_paint_buffer` 一起释放。**回归**：`cargo test --workspace` = **452 passed / 0 failed / 13 ignored**；`cargo check`/`clippy -D warnings`/`fmt` 干净。产物重打 `dist\qlrust-1.15.5-win64.zip`。
+>
 > 更新时间：2026-11-29 · **#4 pptx 尾项收尾（箭头/三角/菱形几何 + 有文字形状旋转，仍 1.15.5）**：在既有圆角/椭圆/旋转基础上补齐 `RectGeom` 的 `RightArrow/LeftArrow/UpArrow/DownArrow/Triangle/Diamond`，`qlr-platform/window/pptx.rs` 新增 `geom_points`+`fill_polygon`（`Polygon` 填充+描边，随 `begin_rotate` 一起旋转）；`TextBox` 加 `rot_deg`，`parse_sp` 从 `spPr/xfrm@rot` 取值，`draw_text_box` 先 `begin_rotate` 绕矩形中心再画填充/边框/文字，带文字形状（含组合内文字）也能整体旋转。单测：rect_geom 六个 prst 映射、文字形状旋转解析、geom_points 顶点数。**回归**：`cargo test --workspace` = **452 passed / 0 failed / 13 ignored**（app83 core88 platform63 plugin-api4 demo7 office11 render186 fuzz1 malformed9）；fmt/clippy(-D warnings) 干净。产物重打 `dist\qlrust-1.15.5-win64.zip`。**已知未做**：真多段渐变仍按平均色近似；`grpSp` 组合层级整体旋转未应用（子图形各自旋转正常）。
 >
 

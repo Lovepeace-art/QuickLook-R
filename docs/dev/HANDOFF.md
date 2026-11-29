@@ -1057,3 +1057,9 @@ media 15 / mediashape 13。
 - **完成（仍 1.15.5）**：`qlr-core/pptx.rs` `RectGeom` 增 `RightArrow/LeftArrow/UpArrow/DownArrow/Triangle/Diamond`，`TextBox` 增 `rot_deg`；`qlr-render/pptx.rs` `rect_geom` 映射 6 个 prst、`parse_sp` 文字分支填 `rot_deg=xfrm_rot`；`qlr-platform/window/pptx.rs` 加 `geom_points`+`fill_polygon`（`Polygon` 填充+描边）、`draw_fill_rect` 命中多边形走之、`draw_text_box` 用 `begin_rotate` 包住填充/边框/文字。
 - **验证**：单测 `shape_geometry_and_rotation_parsed`/`text_shape_rotation_parsed`/`geom_points_build_expected_vertex_counts`；`cargo test --workspace` = 452 passed / 0 failed / 13 ignored；fmt/clippy(-D warnings) 干净。产物重打 `dist\qlrust-1.15.5-win64.zip`，tag `v1.15.5` 移到本次提交（未推送，可移动）。
 - **已知未做**：真多段渐变仍平均色近似；`grpSp` 组合层级整体旋转未应用（子图形各自旋转正常）。#10 若真机仍复现"点 B 落 A / 行高不对"需用户提供该 xlsx。
+
+## 接力说明（2026-11-29 · 修复 PDF 频闪 / 图片空白页占位：整窗双缓冲）
+- **背景**：用户反馈"pdf 预览还频闪、png 预览还有空白页占位"。
+- **根因**：PDF 多页 `paint_pdf_flow` 与 `bitmap.rs` 三个贴图函数都是 `BeginPaint` 直画窗口 DC、**无双缓冲**；`FillRect(白)+StretchDIBits` 单帧 >10ms 时 DWM 取到纯白中间帧。
+- **完成（仍 1.15.5）**：新增 `qlr-platform/src/window/dbuf.rs`（`DblBuffer`+`thread_local BUFFER`+`acquire`/`blit_and_release`/`drop_buffer`）；`mod.rs` 导出 `drop_dbuf_buffer`；`pdf.rs::paint_pdf_flow` 与 `bitmap.rs::paint_bitmap_fit/scaled/at` 全部改内存 DC 双缓冲后一次 `BitBlt` 上屏；`show.rs::hide_preview` 释放。
+- **验证**：`cargo test --workspace` 452 passed / 0 failed / 13 ignored；check/clippy(-D warnings)/fmt 干净；产物重打 `dist\qlrust-1.15.5-win64.zip`，tag `v1.15.5` 移到本次提交（未推送）。⚠️ 沙箱内 smoke.ps1 无法跑（`Invoke-CimMethod Win32_Process.Create` 拒绝访问），需用户真机目测频闪/占位是否消失。
