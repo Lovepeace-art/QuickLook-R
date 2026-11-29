@@ -4093,3 +4093,12 @@ otches>0 是滚轮往上，应"看上面的内容"，改成 low_y -= notches*12
 - block bg/border 颜色 R/B 反（0xRRGGBB 当 COLORREF 用）→ 送绘制前 `rgb_to_colorref` 转换。
 ### 怎么验证
 `cargo check --workspace --all-targets` 0 warning；`clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace -- --skip minidump_of_ourselves_is_written` = app 83 / core 88 / platform 61(+4 ignored) / render **185(+8 ignored)** 全绿（html_style 6 单测）；`scripts\smoke.ps1` 16 PASS；真机 `target/real-samples/styled.html` → `target/shot-out/styled3_final.png`（红色加粗标题、蓝加粗/下划线/斜体行内、浅黄底+灰边 DIV、居中、表头浅蓝底、绿色小字）。**局限**：行内逐段背景未画；盒模型近似；不做 `<img>`。
+
+## 2026-11-29 收口发版 1.15.5 + 测试确定性修复（发版记录）
+### 做什么
+- **测试确定性**：`crates/qlr-render/src/cancel.rs` 两用例读写进程级全局 `CANCELLED`，并行跑互相踩导致 `cancel_and_reset_round_trip` 偶发 FAILED → 加 `CANCEL_TEST_LOCK` 串行化（生产语义不变）。`crates/qlr-render/src/media.rs` 4 个 Media Foundation 集成用例在沙箱/低完整性会话解不出首帧（probe/first_frame 返回 None 后 expect panic）→ 新增 `skip_if_media_unavailable()`，MF 起不来或本会话解不开时打印原因并跳过；真实桌面会话仍完整执行断言。
+- **发版物料**：重写 `dist/RELEASE_NOTES.md` 为「QLRust 1.15.5」并汇总自 1.15.4 以来两批（11-23 + 11-25）改动；`dist` 里残留的 `qlrust-1.16.0/1.16.1/1.16.2-win64`（11-23 用临时 1.16.x 号打的产物，后被回退到 1.15.5）移入 `dist/_archive-1.16-experiment/`；README 下载行已是 `qlrust-1.15.5-win64.zip`（性能表标注 1.15.4 为真实实测来源，保留不改）。`scripts\pack.ps1 -Version 1.15.5` 打正式包。
+### 为什么
+11-25 全部功能已提交但没版本、没 tag、物料对不上（残留 1.16.x 正式包、RELEASE_NOTES 标题错、无正式 1.15.5 包）；并行 `cargo test` 还有 cancel flake。用户确认版本**仍用 1.15.5** 收口。
+### 怎么验证
+`cargo test --workspace` = **450 passed / 0 failed / 13 ignored**（app 83 / core 88 / platform 62 / plugin-api 4 / demo 7 / office 11 / render 185 / fuzz 1 / malformed 9）；`cargo fmt --all --check` 通过；`cargo clippy --all-targets -- -D warnings` 干净；`scripts\pack.ps1 -Version 1.15.5` 产出 `dist\qlrust-1.15.5-win64.zip`（6,670,595 字节），exe 4,147,712 字节 / FileVersion 1.15.5.0，包内含 `pdfium.dll`+`plugins\qlr_plugin_*.dll`+`portable.lock`+`README.txt`+`SHA256SUMS.txt`；git tag `v1.15.5`。

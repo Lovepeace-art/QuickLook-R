@@ -1046,3 +1046,9 @@ media 15 / mediashape 13。
 - **完成（未发版，仍 1.15.5）**：`qlr-render/canvas.rs` 加 `InlineStyle/RichRun/LineBox` + `TextDoc.runs/boxes`；新 `qlr-render/src/html_style.rs`（parse_color/Selector/Stylesheet/compute→InlineStyle+BlockProps，继承+cascade+inline 最高+盒模型/display:none）；`html.rs` `layout_rich` 产 runs/boxes、`extract_styles` 抽 `<style>`；`qlr-platform/window/text.rs` 加 `Vis/RSpan/RRow`+`paint_rich`+`RICHFONTS`；`qlr-app/app/chrome.rs` 加 `paint_rich_html/wrap_rich_line/rgb_to_colorref`，`Canvas::Text` 判 `t.runs` 走富文本。
 - **验证**：check 0 warning；clippy -D warnings 干净；`cargo test --workspace`(skip flaky) app 83/core 88/platform 61(+4)/render 185(+8) 全绿；smoke 16 PASS；真机 `target/shot-out/styled3_final.png`（标题红加粗、蓝加粗/下划线/斜体、浅黄底+灰边 DIV、居中、表头浅蓝底、绿字）。
 - **局限/下一步**：行内逐段背景（`<span style=background>`）未画（仅行/块 bg）；盒模型为近似（无 float/绝对定位/真实内容宽度）；选择器无后代/伪类；不做 `<img>`。
+
+## 接力说明（2026-11-29 · 收口发版 1.15.5）
+- **背景**：11-25 全部功能（批 A/B/C + PDF 连续纵向滚动/目录 + HTML 样式 + PSD/xls/EPUB）已提交但版本仍停在 1.15.5 旧包、无 tag、物料对不上；并行 `cargo test` 有 cancel flake。用户确认**版本仍用 1.15.5** 收口。
+- **完成**：① 测试确定性——`crates/qlr-render/src/cancel.rs` 加 `CANCEL_TEST_LOCK` 串行化两个读写全局 `CANCELLED` 的用例；`crates/qlr-render/src/media.rs` 4 个 MF 集成用例新增 `skip_if_media_unavailable()`（MF 不可用/本会话解不开时跳过）。② 发版——重写 `dist/RELEASE_NOTES.md` 为 1.15.5；`dist` 残留 `qlrust-1.16.0/1/2-win64` 移入 `dist/_archive-1.16-experiment/`；`scripts\pack.ps1 -Version 1.15.5` 打出 `dist\qlrust-1.15.5-win64\` + `.zip`（6,670,595 B，exe 4,147,712 B / FileVersion 1.15.5.0）；git tag `v1.15.5`。
+- **回归**：`cargo test --workspace` = 450 passed / 0 failed / 13 ignored；fmt / clippy(-D warnings) 干净；`smoke.ps1` 未重跑（本次只改测试代码 + 文档 + 打包，未动产品代码路径）。
+- **下一步/可选**：① #4 pptx 箭头(prst 按矩形兜底)、有文字形状旋转、组合内旋转、真多段渐变；② #10 若真机仍复现"点 B 落 A / 行高不对"，需用户提供该 xlsx 复现；③ 实机联调验收本包（用 `dist\qlrust-1.15.5-win64\qlrust.exe`，按 §8 复制到 `<桌面>\qlrust-try` 用 WMI 启动跑 smoke/verify-*）。
