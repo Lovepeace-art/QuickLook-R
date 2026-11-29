@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::Win32::Graphics::Gdi::{
     CreatePen, Ellipse, GM_ADVANCED, GetStockObject, IntersectClipRect, NULL_BRUSH, NULL_PEN,
-    PS_SOLID, Pie, Polyline, RestoreDC, RoundRect, SaveDC, SelectObject, SetGraphicsMode,
+    PS_SOLID, Pie, Polygon, Polyline, RestoreDC, RoundRect, SaveDC, SelectObject, SetGraphicsMode,
     SetWorldTransform, XFORM,
 };
 
@@ -913,6 +913,12 @@ fn draw_legend(hdc: HDC, set: &mut FontMap, chart: &Chart, x: i32, y: i32, w: i3
 
 fn draw_text_box(hdc: HDC, set: &mut FontMap, tb: &TextBox, ox: i32, oy: i32, s: f32) {
     let rect = scaled_rect(&tb.rect, ox, oy, s);
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    // 有文字的形状也可能整体旋转（如竖排标签/斜贴纸）：绕矩形中心做世界变换，
+    // 填充、边框、文字一起转；deg=0 时 begin_rotate 返回 None，不改变任何状态。
+    let saved_rot = begin_rotate(hdc, &rect, tb.rot_deg);
     if let Some(fill) = tb.fill {
         fill_color_rect(hdc, &rect, fill);
     }
@@ -928,6 +934,11 @@ fn draw_text_box(hdc: HDC, set: &mut FontMap, tb: &TextBox, ox: i32, oy: i32, s:
             let _ = RestoreDC(hdc, saved);
         }
     }
+    if let Some(saved) = saved_rot {
+        unsafe {
+            let _ = RestoreDC(hdc, saved);
+        }
+    }
 }
 
 fn draw_fill_rect(hdc: HDC, fr: &FillRect, ox: i32, oy: i32, s: f32) {
@@ -938,35 +949,135 @@ fn draw_fill_rect(hdc: HDC, fr: &FillRect, ox: i32, oy: i32, s: f32) {
     // 旋转：围绕矩形中心做世界变换，几何/填充/描边一起转。
     let saved = begin_rotate(hdc, &rect, fr.rot_deg);
     let radius = ((rect.right - rect.left).min(rect.bottom - rect.top) / 8).clamp(2, 24);
-    match fr.geom {
-        RectGeom::Rect => {
-            if let Some(fill) = fr.fill {
-                fill_color_rect(hdc, &rect, fill);
+    if let Some(pts) = geom_points(&rect, fr.geom) {
+        // 箭头 / 三角形 / 菱形等多边形：用 Polygon 填充+描边。
+        fill_polygon(hdc, &pts, fr.fill, fr.line);
+    } else {
+        match fr.geom {
+            RectGeom::Rect => {
+                if let Some(fill) = fr.fill {
+                    fill_color_rect(hdc, &rect, fill);
+                }
+                if let Some(line) = fr.line {
+                    frame_rect(hdc, &rect, line);
+                }
             }
-            if let Some(line) = fr.line {
-                frame_rect(hdc, &rect, line);
+            RectGeom::RoundRect => {
+                if let Some(fill) = fr.fill {
+                    fill_round_rect(hdc, &rect, fill, radius);
+                }
+                if let Some(line) = fr.line {
+                    frame_round_rect(hdc, &rect, line, radius);
+                }
             }
-        }
-        RectGeom::RoundRect => {
-            if let Some(fill) = fr.fill {
-                fill_round_rect(hdc, &rect, fill, radius);
+            RectGeom::Ellipse => {
+                if let Some(fill) = fr.fill {
+                    fill_ellipse(hdc, &rect, fill);
+                }
+                if let Some(line) = fr.line {
+                    frame_ellipse(hdc, &rect, line);
+                }
             }
-            if let Some(line) = fr.line {
-                frame_round_rect(hdc, &rect, line, radius);
-            }
-        }
-        RectGeom::Ellipse => {
-            if let Some(fill) = fr.fill {
-                fill_ellipse(hdc, &rect, fill);
-            }
-            if let Some(line) = fr.line {
-                frame_ellipse(hdc, &rect, line);
-            }
+            _ => {}
         }
     }
     if let Some(saved) = saved {
         unsafe {
             let _ = RestoreDC(hdc, saved);
+        }
+    }
+}
+
+/// 把矩形换算成箭头/三角形/菱形的多边形顶点（设备坐标）；矩形系几何返回 `None`。
+fn geom_points(rect: &RECT, geom: RectGeom) -> Option<Vec<POINT>> {
+    let (l, t, r, b) = (rect.left, rect.top, rect.right, rect.bottom);
+    let w = r - l;
+    let h = b - t;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let x = |f: f32| l + (w as f32 * f).round() as i32;
+    let y = |f: f32| t + (h as f32 * f).round() as i32;
+    let pts: Vec<(i32, i32)> = match geom {
+        RectGeom::RightArrow => vec![
+            (x(0.0), y(0.25)),
+            (x(0.6), y(0.25)),
+            (x(0.6), y(0.0)),
+            (x(1.0), y(0.5)),
+            (x(0.6), y(1.0)),
+            (x(0.6), y(0.75)),
+            (x(0.0), y(0.75)),
+        ],
+        RectGeom::LeftArrow => vec![
+            (x(1.0), y(0.25)),
+            (x(0.4), y(0.25)),
+            (x(0.4), y(0.0)),
+            (x(0.0), y(0.5)),
+            (x(0.4), y(1.0)),
+            (x(0.4), y(0.75)),
+            (x(1.0), y(0.75)),
+        ],
+        RectGeom::UpArrow => vec![
+            (x(0.25), y(1.0)),
+            (x(0.25), y(0.6)),
+            (x(0.0), y(0.6)),
+            (x(0.5), y(0.0)),
+            (x(1.0), y(0.6)),
+            (x(0.75), y(0.6)),
+            (x(0.75), y(1.0)),
+        ],
+        RectGeom::DownArrow => vec![
+            (x(0.25), y(0.0)),
+            (x(0.25), y(0.4)),
+            (x(0.0), y(0.4)),
+            (x(0.5), y(1.0)),
+            (x(1.0), y(0.4)),
+            (x(0.75), y(0.4)),
+            (x(0.75), y(0.0)),
+        ],
+        RectGeom::Triangle => vec![(x(0.5), y(0.0)), (x(1.0), y(1.0)), (x(0.0), y(1.0))],
+        RectGeom::Diamond => vec![
+            (x(0.5), y(0.0)),
+            (x(1.0), y(0.5)),
+            (x(0.5), y(1.0)),
+            (x(0.0), y(0.5)),
+        ],
+        _ => return None,
+    };
+    Some(
+        pts.into_iter()
+            .map(|(px, py)| POINT { x: px, y: py })
+            .collect(),
+    )
+}
+
+/// 用当前笔/刷画一个多边形：`fill` 填充、`line` 描边（缺省透明/无边框）。
+fn fill_polygon(hdc: HDC, pts: &[POINT], fill: Option<u32>, line: Option<u32>) {
+    if pts.len() < 3 {
+        return;
+    }
+    unsafe {
+        let brush = fill.map(|rgb| CreateSolidBrush(rgb_to_colorref(rgb)));
+        let pen = line.map(|rgb| CreatePen(PS_SOLID, 1, rgb_to_colorref(rgb)));
+        let old_brush = SelectObject(
+            hdc,
+            brush
+                .map(Into::into)
+                .unwrap_or_else(|| GetStockObject(NULL_BRUSH)),
+        );
+        let old_pen = SelectObject(
+            hdc,
+            pen.map(Into::into)
+                .unwrap_or_else(|| GetStockObject(NULL_PEN)),
+        );
+        let _ = Polygon(hdc, pts);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        if let Some(b) = brush {
+            let _ = DeleteObject(b.into());
+        }
+        if let Some(p) = pen {
+            let _ = DeleteObject(p.into());
         }
     }
 }
@@ -1366,6 +1477,7 @@ mod tests {
                     }],
                     fill: None,
                     line: None,
+                    rot_deg: 0,
                 })],
                 bg: Some(0x00FF_FFFF),
                 number: 1,
@@ -1509,6 +1621,26 @@ mod tests {
     }
 
     #[test]
+    fn geom_points_build_expected_vertex_counts() {
+        let r = RECT {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 50,
+        };
+        assert_eq!(geom_points(&r, RectGeom::RightArrow).unwrap().len(), 7);
+        assert_eq!(geom_points(&r, RectGeom::LeftArrow).unwrap().len(), 7);
+        assert_eq!(geom_points(&r, RectGeom::UpArrow).unwrap().len(), 7);
+        assert_eq!(geom_points(&r, RectGeom::DownArrow).unwrap().len(), 7);
+        assert_eq!(geom_points(&r, RectGeom::Triangle).unwrap().len(), 3);
+        assert_eq!(geom_points(&r, RectGeom::Diamond).unwrap().len(), 4);
+        // 矩形系仍走原有 rect/roundRect/ellipse 分支。
+        assert!(geom_points(&r, RectGeom::Rect).is_none());
+        assert!(geom_points(&r, RectGeom::RoundRect).is_none());
+        assert!(geom_points(&r, RectGeom::Ellipse).is_none());
+    }
+
+    #[test]
     fn draw_slides_flow_scroll_changes_content() {
         let mk = |txt: &str, n: u32| qlr_core::pptx::Slide {
             shapes: vec![Shape::Text(TextBox {
@@ -1529,6 +1661,7 @@ mod tests {
                 }],
                 fill: None,
                 line: None,
+                rot_deg: 0,
             })],
             bg: Some(0x00FF_FFFF),
             number: n,

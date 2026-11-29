@@ -1075,6 +1075,12 @@ fn rect_geom(sp_pr: &Node) -> RectGeom {
     match prst {
         "roundRect" => RectGeom::RoundRect,
         "ellipse" | "oval" => RectGeom::Ellipse,
+        "rightArrow" => RectGeom::RightArrow,
+        "leftArrow" => RectGeom::LeftArrow,
+        "upArrow" => RectGeom::UpArrow,
+        "downArrow" => RectGeom::DownArrow,
+        "triangle" | "rtTriangle" => RectGeom::Triangle,
+        "diamond" => RectGeom::Diamond,
         _ => RectGeom::Rect,
     }
 }
@@ -1108,11 +1114,13 @@ fn parse_sp(node: &Node, ctx: &SlideCtx, map: &Xf) -> Option<Shape> {
         let paras = layout_text(tx, rect, anchor, ctx.theme, &approx_measure);
         let has_text = paras.iter().any(|p| p.lines.iter().any(|l| !l.is_empty()));
         if has_text {
+            let rot_deg = sp_pr.map(xfrm_rot).unwrap_or(0);
             return Some(Shape::Text(TextBox {
                 rect,
                 paras,
                 fill,
                 line,
+                rot_deg,
             }));
         }
     }
@@ -1778,6 +1786,39 @@ mod tests {
         let root3 =
             parse_xml(r#"<p:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>"#);
         assert_eq!(rect_geom(root3.child("spPr").unwrap()), RectGeom::Rect);
+
+        for (prst, want) in [
+            ("rightArrow", RectGeom::RightArrow),
+            ("leftArrow", RectGeom::LeftArrow),
+            ("upArrow", RectGeom::UpArrow),
+            ("downArrow", RectGeom::DownArrow),
+            ("triangle", RectGeom::Triangle),
+            ("diamond", RectGeom::Diamond),
+        ] {
+            let xml =
+                format!(r#"<p:spPr><a:prstGeom prst="{prst}"><a:avLst/></a:prstGeom></p:spPr>"#);
+            let r = parse_xml(&xml);
+            assert_eq!(rect_geom(r.child("spPr").unwrap()), want, "prst={prst}");
+        }
+    }
+
+    #[test]
+    fn text_shape_rotation_parsed() {
+        let rels: HashMap<String, Rel> = HashMap::new();
+        let theme = Colors::new();
+        let ph = Placeholders::empty();
+        let ctx = SlideCtx {
+            slide_rels: &rels,
+            theme: &theme,
+            ph: &ph,
+        };
+        let node = parse_xml(
+            r#"<p:sp><p:spPr><a:xfrm rot="2700000"><a:off x="0" y="0"/><a:ext cx="1000000" cy="500000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>斜标签</a:t></a:r></a:p></p:txBody></p:sp>"#,
+        );
+        match parse_sp(node.child("sp").unwrap(), &ctx, &Xf::identity()) {
+            Some(Shape::Text(tb)) => assert_eq!(tb.rot_deg, 45, "2700000/60000=45°"),
+            other => panic!("应为带旋转的文字形状，实际 {other:?}"),
+        }
     }
 
     #[test]

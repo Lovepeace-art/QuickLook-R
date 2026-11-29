@@ -27,6 +27,8 @@ pub struct TextBox {
     pub fill: Option<u32>,
     /// 边框色（`spPr` 的 `ln`），`None` = 无边框。
     pub line: Option<u32>,
+    /// 整形状旋转角（度，整数；0 = 不旋转）。有文字的形状同样会整体旋转。
+    pub rot_deg: i32,
 }
 
 /// 一张图片（`p:pic`）。
@@ -49,6 +51,18 @@ pub enum RectGeom {
     RoundRect,
     /// 椭圆 / 圆（`ellipse` / `oval`）。
     Ellipse,
+    /// 右向箭头（`rightArrow`）。
+    RightArrow,
+    /// 左向箭头（`leftArrow`）。
+    LeftArrow,
+    /// 上向箭头（`upArrow`）。
+    UpArrow,
+    /// 下向箭头（`downArrow`）。
+    DownArrow,
+    /// 等腰三角形（`triangle`，尖朝上）。
+    Triangle,
+    /// 菱形（`diamond`）。
+    Diamond,
 }
 
 /// 一个纯色块 / 无文字的形状（`p:sp` 无文字但有填充，或 `p:cxnSp` 直线）。
