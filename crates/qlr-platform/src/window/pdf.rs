@@ -150,8 +150,12 @@ pub fn paint_pdf_flow(
             return;
         }
         let rc = client_rect(hwnd);
+        // 双缓冲：多页逐块 StretchDIBits 一帧可能顶到 DWM 合成节拍，直画窗口 DC 会被抓到
+        // "刚 FillRect 完的纯白底"半帧 → 滚动频闪。先画进内存位图，最后一次性 BitBlt 上屏。
+        let buf = super::dbuf::acquire(hdc, rc);
+        let target = buf.as_ref().map(|b| b.dc()).unwrap_or(hdc);
         let bg = CreateSolidBrush(COLORREF(BITMAP_BACKGROUND_RGB));
-        FillRect(hdc, &rc, bg);
+        FillRect(target, &rc, bg);
         let _ = DeleteObject(bg.into());
 
         let content = match chrome {
@@ -159,7 +163,7 @@ pub fn paint_pdf_flow(
                 // paint_chrome 只画顶栏、返回"顶栏以下"的整块区域（**不含**目录栏扣减）；
                 // 调用方传入的 content 才是扣掉目录栏/滚动条后的真正排版区。两者相交，
                 // 才能让页面画在目录栏右侧，而不是钻到面板底下被盖住（否则左侧被裁）。
-                let area = paint_chrome(hdc, rc, spec);
+                let area = paint_chrome(target, rc, spec);
                 RECT {
                     left: area.left.max(content.left),
                     top: area.top.max(content.top),
@@ -171,12 +175,12 @@ pub fn paint_pdf_flow(
         };
         // 页与页之间的缝隙：浅灰（PDF 页本身是白底，浅灰能把"一页的边界"显出来）。
         let gap = CreateSolidBrush(COLORREF(0x00EC_ECEC));
-        FillRect(hdc, &content, gap);
+        FillRect(target, &content, gap);
         let _ = DeleteObject(gap.into());
 
-        let saved = SaveDC(hdc);
+        let saved = SaveDC(target);
         IntersectClipRect(
-            hdc,
+            target,
             content.left,
             content.top,
             content.right,
@@ -207,10 +211,10 @@ pub fn paint_pdf_flow(
                 ..Default::default()
             };
             // 页面被缩到内容宽（s<1），必须插值，否则缩小后走样。
-            SetStretchBltMode(hdc, HALFTONE);
-            let _ = SetBrushOrgEx(hdc, 0, 0, None);
+            SetStretchBltMode(target, HALFTONE);
+            let _ = SetBrushOrgEx(target, 0, 0, None);
             StretchDIBits(
-                hdc,
+                target,
                 dest.left,
                 dest.top,
                 dw,
@@ -225,10 +229,11 @@ pub fn paint_pdf_flow(
                 SRCCOPY,
             );
         }
-        let _ = RestoreDC(hdc, saved);
+        let _ = RestoreDC(target, saved);
         if let Some(draw) = overlay {
-            draw(hdc, content);
+            draw(target, content);
         }
+        super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }
 }

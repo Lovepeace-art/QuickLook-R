@@ -34,12 +34,15 @@ pub fn paint_bitmap_fit(
             return;
         }
         let rc = client_rect(hwnd);
+        // 双缓冲：先画进内存位图，最后一次性上屏，避免大图逐帧贴图时的白底频闪。
+        let buf = super::dbuf::acquire(hdc, rc);
+        let target = buf.as_ref().map(|b| b.dc()).unwrap_or(hdc);
         let brush = CreateSolidBrush(COLORREF(BITMAP_BACKGROUND_RGB));
-        FillRect(hdc, &rc, brush);
+        FillRect(target, &rc, brush);
         let _ = DeleteObject(brush.into());
 
         let content = match chrome {
-            Some(spec) => paint_chrome(hdc, rc, spec),
+            Some(spec) => paint_chrome(target, rc, spec),
             None => rc,
         };
         // 视频底部要留出进度条：不留的话每一帧都会把那条盖掉（1.7.9 实测）。
@@ -50,10 +53,12 @@ pub fn paint_bitmap_fit(
         };
         let (cw, ch) = (content.right - content.left, content.bottom - content.top);
         if cw <= 0 || ch <= 0 {
+            super::dbuf::blit_and_release(hdc, rc, buf);
             let _ = EndPaint(hwnd, &ps);
             return;
         }
-        paint_bitmap_fit_dc(hdc, content, width, height, bgra);
+        paint_bitmap_fit_dc(target, content, width, height, bgra);
+        super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }
 }
@@ -153,16 +158,20 @@ pub fn paint_bitmap_scaled(
         }
 
         let rc = client_rect(hwnd);
+        // 双缓冲：先画进内存位图，最后一次性上屏，避免大图逐帧贴图时的白底频闪。
+        let buf = super::dbuf::acquire(hdc, rc);
+        let target = buf.as_ref().map(|b| b.dc()).unwrap_or(hdc);
         let brush = CreateSolidBrush(COLORREF(BITMAP_BACKGROUND_RGB));
-        FillRect(hdc, &rc, brush);
+        FillRect(target, &rc, brush);
         let _ = DeleteObject(brush.into());
 
         let content = match chrome {
-            Some(spec) => paint_chrome(hdc, rc, spec),
+            Some(spec) => paint_chrome(target, rc, spec),
             None => rc,
         };
         let (cw, ch) = (content.right - content.left, content.bottom - content.top);
         if cw <= 0 || ch <= 0 {
+            super::dbuf::blit_and_release(hdc, rc, buf);
             let _ = EndPaint(hwnd, &ps);
             return;
         }
@@ -185,13 +194,13 @@ pub fn paint_bitmap_scaled(
         };
         // 1:1 铺满（缩放预览帧尺寸正好等于内容区）就不需要插值：COLORONCOLOR 快得多。
         if dw == width as i32 && dh == height as i32 {
-            SetStretchBltMode(hdc, COLORONCOLOR);
+            SetStretchBltMode(target, COLORONCOLOR);
         } else {
-            SetStretchBltMode(hdc, HALFTONE);
-            let _ = SetBrushOrgEx(hdc, 0, 0, None);
+            SetStretchBltMode(target, HALFTONE);
+            let _ = SetBrushOrgEx(target, 0, 0, None);
         }
         StretchDIBits(
-            hdc,
+            target,
             dx,
             dy,
             dw,
@@ -206,6 +215,7 @@ pub fn paint_bitmap_scaled(
             SRCCOPY,
         );
 
+        super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }
 }
@@ -254,14 +264,17 @@ pub fn paint_bitmap_at(
         }
 
         let rc = client_rect(hwnd);
+        // 双缓冲：先画进内存位图，最后一次性上屏，避免大图逐帧贴图时的白底频闪。
+        let buf = super::dbuf::acquire(hdc, rc);
+        let target = buf.as_ref().map(|b| b.dc()).unwrap_or(hdc);
         // 显示位图时亚克力是关掉的，而窗口类背景刷是空的（为了在文字状态下透出模糊），
         // 所以这里必须自己刷一层实色背景，否则图片四周的留白会露出桌面。
         let brush = CreateSolidBrush(COLORREF(BITMAP_BACKGROUND_RGB));
-        FillRect(hdc, &rc, brush);
+        FillRect(target, &rc, brush);
         let _ = DeleteObject(brush.into());
 
         let content = match chrome {
-            Some(spec) => paint_chrome(hdc, rc, spec),
+            Some(spec) => paint_chrome(target, rc, spec),
             None => rc,
         };
         let (cw, ch) = (content.right - content.left, content.bottom - content.top);
@@ -323,13 +336,13 @@ pub fn paint_bitmap_at(
         // 那种差距远超 3%。
         let near = (dw - sw).abs() * 32 <= cw.abs() && (dh - sh).abs() * 32 <= ch.abs();
         if near {
-            SetStretchBltMode(hdc, COLORONCOLOR);
+            SetStretchBltMode(target, COLORONCOLOR);
         } else {
-            SetStretchBltMode(hdc, HALFTONE);
-            let _ = SetBrushOrgEx(hdc, 0, 0, None);
+            SetStretchBltMode(target, HALFTONE);
+            let _ = SetBrushOrgEx(target, 0, 0, None);
         }
         StretchDIBits(
-            hdc,
+            target,
             dx,
             dy,
             dw,
@@ -347,9 +360,10 @@ pub fn paint_bitmap_at(
         // 叠加层（PDF 翻页滚动条）与正文同在一次 BeginPaint 内画完，
         // 不再事后 GetDC 补画——那是"正文先上屏、侧栏后补"的频闪来源。
         if let Some(draw) = overlay {
-            draw(hdc, content);
+            draw(target, content);
         }
 
+        super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }
 }

@@ -1436,6 +1436,7 @@ mod tests {
 mod audio;
 mod bitmap;
 mod chrome;
+mod dbuf;
 mod docx;
 mod paint;
 mod pdf;
@@ -1451,6 +1452,7 @@ mod toc;
 pub use audio::*;
 pub use bitmap::*;
 pub use chrome::*;
+pub use dbuf::drop_buffer as drop_dbuf_buffer;
 pub use docx::*;
 pub(crate) use paint::*;
 pub use pdf::*;
