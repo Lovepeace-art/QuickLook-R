@@ -301,6 +301,23 @@ pub struct DocRow<'a> {
     pub bg: Option<u32>,
 }
 
+/// 文本预览里的一段字符选区（1.15.6，鼠标拖选 + Ctrl+C 复制用）。
+///
+/// 坐标是 **`DocRow` 索引 + 该行拼接后文本内的字符（unicode scalar）区间**：
+/// `row_start`/`row_end` 是闭区间行号；首行从 `ch_start` 起、末行到 `ch_end` 止，
+/// 中间整行选中。`row_end > row_start` 即跨行选区。绘制时先铺高亮再画字（高亮在
+/// 文字**下面**），这样不会盖住文字。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSel {
+    pub row_start: usize,
+    pub ch_start: usize,
+    pub row_end: usize,
+    pub ch_end: usize,
+}
+
+/// 选区高亮底色（COLORREF = 0x00BBGGRR，淡蓝，压在黑字下仍清晰）。
+const SELECTION_RGB: u32 = 0x00FEDBBF;
+
 thread_local! {
     /// 每线程一套字体，惰性创建（一次重画要画几十行，不能每行 CreateFontW）。
     pub(crate) static FONTS: std::cell::RefCell<FontSet> = std::cell::RefCell::new(FontSet::default());
@@ -688,6 +705,29 @@ pub fn paint_doc_with(
     rows: &[DocRow<'_>],
     overlay: Option<&dyn Fn(HDC, RECT)>,
 ) {
+    paint_doc_impl(hwnd, chrome, content, rows, overlay, None);
+}
+
+/// 与 [`paint_doc_with`] 相同，但额外在文字**下面**先铺一层字符选区高亮（1.15.6）。
+pub fn paint_doc_with_sel(
+    hwnd: HWND,
+    chrome: Option<&Chrome<'_>>,
+    content: Option<RECT>,
+    rows: &[DocRow<'_>],
+    overlay: Option<&dyn Fn(HDC, RECT)>,
+    sel: Option<TextSel>,
+) {
+    paint_doc_impl(hwnd, chrome, content, rows, overlay, sel);
+}
+
+fn paint_doc_impl(
+    hwnd: HWND,
+    chrome: Option<&Chrome<'_>>,
+    content: Option<RECT>,
+    rows: &[DocRow<'_>],
+    overlay: Option<&dyn Fn(HDC, RECT)>,
+    sel: Option<TextSel>,
+) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let window_dc: HDC = BeginPaint(hwnd, &mut ps);
@@ -727,7 +767,7 @@ pub fn paint_doc_with(
 
         FONTS.with(|cell| {
             let mut set = cell.borrow_mut();
-            for row in rows {
+            for (row_index, row) in rows.iter().enumerate() {
                 // 行底色（Markdown 代码块/引用块）：整行一条色带，不覆盖行号栏。
                 if let Some(rgb) = row.bg {
                     let band = RECT {
@@ -771,7 +811,26 @@ pub fn paint_doc_with(
                 }
                 // 逐段画：先量宽度决定下一段的起点，再 DrawTextW（默认会裁到 rect，
                 // 所以超长的代码行到右边界自动断掉，不会画到窗口外面）。
+                // 选区高亮（1.15.6）：先按字符区间在文字**下面**铺底色，再画字。
+                let row_sel: Option<(usize, usize)> = sel.and_then(|s| {
+                    if row_index < s.row_start || row_index > s.row_end {
+                        None
+                    } else {
+                        let cs = if row_index == s.row_start {
+                            s.ch_start
+                        } else {
+                            0
+                        };
+                        let ce = if row_index == s.row_end {
+                            s.ch_end
+                        } else {
+                            usize::MAX
+                        };
+                        Some((cs, ce))
+                    }
+                });
                 let mut x = text_left;
+                let mut row_char = 0usize;
                 for span in row.spans {
                     if span.text.is_empty() {
                         continue;
@@ -779,9 +838,30 @@ pub fn paint_doc_with(
                     if x >= text_right {
                         break;
                     }
+                    let span_chars = span.text.chars().count();
                     let font = set.get(span.style);
                     let old = SelectObject(hdc, font.into());
                     SetTextColor(hdc, COLORREF(span.style.color()));
+
+                    if let Some((cs, ce)) = row_sel {
+                        let lo = cs.saturating_sub(row_char).min(span_chars);
+                        let hi = ce.saturating_sub(row_char).min(span_chars);
+                        if hi > lo {
+                            let x0 = x + measure_run(hdc, char_slice(span.text, 0, lo));
+                            let w = measure_run(hdc, char_slice(span.text, lo, hi));
+                            if w > 0 {
+                                let hl = RECT {
+                                    left: x0,
+                                    top: y,
+                                    right: x0 + w,
+                                    bottom: y + line_height(),
+                                };
+                                let brush = CreateSolidBrush(COLORREF(SELECTION_RGB));
+                                FillRect(hdc, &hl, brush);
+                                let _ = DeleteObject(brush.into());
+                            }
+                        }
+                    }
 
                     let mut buf: Vec<u16> = span.text.encode_utf16().collect();
                     let mut size = SIZE::default();
@@ -800,6 +880,7 @@ pub fn paint_doc_with(
                     );
                     SelectObject(hdc, old);
                     x += size.cx.max(0);
+                    row_char += span_chars;
                 }
                 y += line_height();
             }
@@ -980,6 +1061,41 @@ fn measure_vis(hdc: HDC, vis: Vis, text: &str) -> i32 {
     }
 }
 
+/// 取 `s` 前 `chars` 个字符的字节边界（越界则整串长度）。用于选区高亮的字符定位。
+fn char_prefix_byte(s: &str, chars: usize) -> usize {
+    s.char_indices()
+        .nth(chars)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len())
+}
+
+/// 取 `s` 的字符区间 `[start, end)` 的切片（按 unicode scalar 计，非字节）。
+fn char_slice(s: &str, start: usize, end: usize) -> &str {
+    let start_byte = char_prefix_byte(s, start);
+    let end_byte = char_prefix_byte(s, end);
+    if start_byte >= end_byte {
+        return "";
+    }
+    &s[start_byte..end_byte]
+}
+
+/// 用**当前已选字体**量一段文本的像素宽度（选区高亮定位用，与绘制字体保持一致）。
+fn measure_run(hdc: HDC, text: &str) -> i32 {
+    if text.is_empty() {
+        return 0;
+    }
+    unsafe {
+        let wide = crate::wide::to_wide(text);
+        let body = &wide[..wide.len() - 1];
+        let mut size = SIZE::default();
+        if GetTextExtentPoint32W(hdc, body, &mut size).as_bool() {
+            size.cx.max(0)
+        } else {
+            0
+        }
+    }
+}
+
 /// 画一组单段样式的文本行（Markdown/文本预览走这里）。
 ///
 /// 只是 `paint_doc` 的薄包装：**全程序只有一条文本绘制路径**，
@@ -1001,6 +1117,18 @@ pub fn paint_styled_with(
     rows: &[StyledRow<'_>],
     overlay: Option<&dyn Fn(HDC, RECT)>,
 ) {
+    paint_styled_with_sel(hwnd, chrome, content, rows, overlay, None);
+}
+
+/// 与 [`paint_styled_with`] 相同，额外支持字符选区高亮（1.15.6，文本预览鼠标选中）。
+pub fn paint_styled_with_sel(
+    hwnd: HWND,
+    chrome: Option<&Chrome<'_>>,
+    content: Option<RECT>,
+    rows: &[StyledRow<'_>],
+    overlay: Option<&dyn Fn(HDC, RECT)>,
+    sel: Option<TextSel>,
+) {
     let mut spans: Vec<Vec<Span<'_>>> = Vec::with_capacity(rows.len());
     for row in rows {
         spans.push(if row.text.is_empty() {
@@ -1021,7 +1149,7 @@ pub fn paint_styled_with(
             bg: row.bg,
         })
         .collect();
-    paint_doc_with(hwnd, chrome, content, &docs, overlay);
+    paint_doc_impl(hwnd, chrome, content, &docs, overlay, sel);
 }
 
 /// 画若干行普通文本（占位内容、纯文本预览都走这里）。
@@ -1201,5 +1329,29 @@ impl Drop for Measurer {
             SelectObject(self.hdc, self.old);
             let _ = ReleaseDC(Some(self.hwnd), self.hdc);
         }
+    }
+}
+
+#[cfg(test)]
+mod char_slice_tests {
+    use super::char_slice;
+
+    // 回归：选中整段时 `end == 字符总数`，旧实现按 `len - prefix.len()` 算 end 会得到 0，
+    // 触发 `byte range starts at N but ends at 0` 的 panic（release=abort 直接带走进程）。
+    #[test]
+    fn char_slice_full_and_beyond_end() {
+        let s = "hello";
+        assert_eq!(char_slice(s, 0, 5), "hello");
+        assert_eq!(char_slice(s, 0, 99), "hello");
+        assert_eq!(char_slice(s, 2, 99), "llo");
+        assert_eq!(char_slice(s, 5, 5), "");
+        assert_eq!(char_slice(s, 3, 1), "");
+    }
+
+    #[test]
+    fn char_slice_counts_unicode_scalars() {
+        let s = "a中b";
+        assert_eq!(char_slice(s, 1, 2), "中");
+        assert_eq!(char_slice(s, 0, 3), "a中b");
     }
 }

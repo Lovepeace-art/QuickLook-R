@@ -47,6 +47,7 @@ mod render;
 mod session;
 mod shell;
 mod show;
+mod textsel;
 pub(crate) mod update;
 
 #[cfg(test)]
@@ -61,3 +62,4 @@ pub(crate) use render::*;
 pub(crate) use session::*;
 pub(crate) use shell::*;
 pub(crate) use show::*;
+pub(crate) use textsel::*;

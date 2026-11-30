@@ -872,6 +872,9 @@ unsafe extern "system" fn wndproc_body(
                 } else if archive_click(hwnd, lparam) {
                     // 3) 压缩包行（1.7.3）：选中 + 目录折叠，不吃掉的话会变成拖窗口。
                     LRESULT(0)
+                } else if textsel::click_start(hwnd, lparam) {
+                    // 文本预览（1.15.6）：落在正文行上就改成“开始选字”，不吃掉会变成拖窗口。
+                    LRESULT(0)
                 } else {
                     on_drag_start(hwnd, lparam);
                     LRESULT(0)
@@ -886,6 +889,10 @@ unsafe extern "system" fn wndproc_body(
                 if sheet_drag_move(lparam) {
                     return LRESULT(0);
                 }
+                // 文本选区拖动（1.15.6）：正在拖字时扩选并吞掉鼠标移动。
+                if textsel::drag_move(hwnd, lparam) {
+                    return LRESULT(0);
+                }
                 // 悬停只影响顶栏按钮与目录高亮，先更新再走手势分派。
                 update_hover(hwnd, lparam);
                 on_mouse_move(lparam);
@@ -898,6 +905,10 @@ unsafe extern "system" fn wndproc_body(
                 }
                 // 表格选区拖动结束（1.9.4）。
                 if sheet_drag_end() {
+                    return LRESULT(0);
+                }
+                // 文本选区拖动结束（1.15.6）。
+                if textsel::drag_end(hwnd) {
                     return LRESULT(0);
                 }
                 if with_state(|s| std::mem::replace(&mut s.scroll_drag, false)).unwrap_or(false) {
@@ -940,7 +951,10 @@ unsafe extern "system" fn wndproc_body(
                 // 1.9.4：系统热键收到了 Ctrl+C。光标在预览上就复制，否则把 C 补发出去。
                 if preview_cursor_inside() {
                     log_debug!(SCOPE, "HOTKEY Ctrl+C → 复制选中区");
-                    sheet_copy_selection(hwnd);
+                    // 1.15.6：文本预览优先复制选中文字/全文，其余（表格）回退到单元格复制。
+                    if !textsel::copy_command(hwnd) {
+                        sheet_copy_selection(hwnd);
+                    }
                 } else {
                     hotkey::forward_ctrl_c();
                 }

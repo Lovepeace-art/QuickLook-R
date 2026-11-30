@@ -4146,3 +4146,16 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 ### 怎么验证
 - `gh release view v1.15.5`：`isDraft=false / isPrerelease=false`、asset `qlrust-1.15.5-win64.zip` `state=uploaded`、列表显示为 `Latest`。
+
+## 2026-11-30 · 快捷键可设为“禁用”（Delete）+ 文本预览鼠标选中复制（标记 1.15.6，未发版）
+### 做什么
+- **禁用快捷键（feature1，commit 24e2f58）**：`crates/qlr-core/src/keymap.rs` 新增 `pub const DISABLED: &str = "None"` + `pub fn is_disabled(text)->bool`（认 None/无/disabled）；`Hotkeys::binding` 对禁用返回 `Binding::plain(0)`（`packed()`→0）；`sanitized()` 跳过禁用（不再回退默认）；补单测 `disabled_sentinel_parses_to_empty_binding` / `disabled_survives_sanitize`。`crates/qlr-app/src/settings.rs` 新增 `const VK_DELETE:u16=0x2E`：在编辑某快捷键行时按 Delete 置 `DISABLED`（仅 `Edit::Action` 行；Backspace 仍恢复默认），值显示“（已禁用）”，底部提示加“Delete 禁用”。平台侧无需改动：`crates/qlr-platform/src/hotkey.rs:801 action_hits` 用 `Binding::unpack(BINDINGS[idx])`，`unpack(0)=None→return false`，故 `pack=0` 即禁用、钩子不投递、`-`/`=` 不再缩放改窗口。
+- **文本鼠标选中复制（feature2）**：新增 `crates/qlr-app/src/app/textsel.rs`（`GeomRow{source_line,char_start,char_len,style}` / `TextGeom` / `TextSel` + `hit_in_geom`/`click_start`/`drag_move`/`drag_end`/`copy_command`/`build_selected_text`，含 4 单测）；`crates/qlr-platform/src/window/text.rs` 新增 `pub struct TextSel{row_start,ch_start,row_end,ch_end}` + `SELECTION_RGB=0x00FEDBBF` + `paint_doc_impl(...sel)` / `paint_doc_with_sel` / `paint_styled_with_sel`（在文字**下面**先铺高亮）；`crates/qlr-app/src/app/chrome.rs` 纯文本分支构建“可视行↔原文字符”映射存 `s.text_geom`、绘制时把 `s.text_sel` 转成 `window::TextSel` 传入；`crates/qlr-app/src/app/boot.rs` 左键命中正文→开始选字（文本区不再整窗拖动）、move 扩选、up 结束，`WM_HOTKEY Ctrl+C` 先 `textsel::copy_command` 再回退表格复制；`crates/qlr-app/src/app/input.rs` on_hotkey_view 0x43 / `sheet_poll_ctrl_c` 同款回退，`set_zoom`/`scroll_text_by`/`set_content` 清选区。
+### 为什么
+用户 m00001 反馈：Excel 预览时 `-`/`=` 会改变窗口大小，要求能把该快捷键调到“关闭/禁用”；文本等预览内容要可复制。m00189 拍板：复制=鼠标选中一段再复制（非整篇），禁用=设置里按 Delete。
+### 修 bug
+- 选区高亮 `char_slice` 在 `end>=字符总数` 时 panic：`end_byte = s.len()-char_prefix(s,end).len()` 得 0 而 `start_byte>0` → `&s[start_byte..0]`，报 `byte range starts at N but ends at 0`；release `panic=abort` 直接崩（事件日志 `0xc0000409`）。改用 `char_prefix_byte` 并加 `start_byte>=end_byte → ""` 守卫；补 `char_slice_tests`（越界 / Unicode）。
+### 怎么验证
+`cargo test --workspace` 全绿（app 87 passed+1 ignored、core 90、platform 65 passed+4 ignored、plugin-api 4、demo 7、office 11、render 186 passed+8 ignored、fuzz 1、malformed 9）；`cargo fmt --all -- --check` 空、`cargo clippy --all-targets -- -D warnings` 零告警；`pwsh scripts\smoke.ps1 -Exe target\release\qlrust.exe` 全 PASS（托盘图标 SKIP=管理员会话 UIPI）。运行时探针 `C:\Users\Administrator\Desktop\DSH\_bench\textsel_check2.ps1`：`TEXTSEL PASS`，拖选复制到剪贴板 257 字符（整篇对照 5464）、`window moved=False`、进程存活。
+### 已知局限
+字符级选区仅覆盖纯文本（txt/log/md/csv）；code(spans)/HTML(runs)/docx/pptx 只能 Ctrl+C 复制整篇；文本区左键拖动已改为选字（不再整窗拖动）。

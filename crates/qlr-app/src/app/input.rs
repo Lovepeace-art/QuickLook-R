@@ -74,6 +74,8 @@ pub(crate) fn set_zoom_to(new: f32, old: f32, render: bool) {
         log_debug!(SCOPE, "缩放已在边界 {new:.2}×，忽略");
         return;
     }
+    // 缩放会换折行宽度，旧的“可视行 → 原文字符”映射作废，清掉文本选区（1.15.6）。
+    textsel::clear();
     // 有开窗基准尺寸：窗口跟着缩放走（1.0.2），位图按"基准 × zoom"渲染。
     // 窗口塞不进工作区时会被夹住，此时位图比窗口大 → 用户可以平移看局部。
     let (width, height) = match base {
@@ -145,6 +147,8 @@ pub(crate) fn scroll_text_by(lines: isize) -> bool {
     let next = scroll_clamp(current, lines, total, span);
     if next != current {
         with_state(|s| s.scroll = next);
+        // 滚动了，行号映射整体错位，清掉文本选区（1.15.6）。
+        textsel::clear();
         log_debug!(
             SCOPE,
             "SCROLL {current} -> {next}（共 {total} 行，一屏 {span} 原始行）"
@@ -612,7 +616,10 @@ pub(crate) fn sheet_poll_ctrl_c(hwnd: HWND) {
     }
     if hotkey::poll_ctrl_c() {
         log_debug!(SCOPE, "CTRLCPOLL 命中 Ctrl+C");
-        sheet_copy_selection(hwnd);
+        // 1.15.6：文本预览优先复制选中文字/全文，否则回退到表格单元格复制。
+        if !textsel::copy_command(hwnd) {
+            sheet_copy_selection(hwnd);
+        }
     }
 }
 
@@ -1867,7 +1874,10 @@ fn on_hotkey_view(vk: usize, pressed_at: u32) -> bool {
         // Ctrl+C（1.9.4）：复制选中的单元格。必须放在方向键/缩放之前。
         0x43 => {
             if let Some(preview) = preview_raw() {
-                sheet_copy_selection(preview);
+                // 1.15.6：文本预览优先复制选中文字/全文，其余（表格）回退到单元格复制。
+                if !textsel::copy_command(preview) {
+                    sheet_copy_selection(preview);
+                }
             }
             return true;
         }

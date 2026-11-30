@@ -1069,3 +1069,9 @@ media 15 / mediashape 13。
 - **地址**：https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.5
 - **说明**：release notes 采用 v1.15.4 版式（中英双语、四段、`by @Lovepeace-art`、Full Changelog `v1.15.4...v1.15.5`）。
 - **推送环境备注**：沙箱 git schannel 取不到凭据，用 `http.sslBackend=openssl` + `gh auth token` 的 extraHeader 推送；后续在此机器推送沿用此法即可。
+
+## 接力说明（2026-11-30 · 快捷键可禁用 + 文本预览鼠标选中复制）
+- **背景**：用户 m00001 两变更；m00189 定：复制=鼠标选中一段再复制、禁用=设置里按 Delete。
+- **完成（标记 1.15.6，未发版；feature1 已提交 24e2f58，feature2 本次提交）**：详见 `docs/dev/LOG.md` 2026-11-30 条目。①禁用：`crates/qlr-core/src/keymap.rs` `DISABLED`/`is_disabled` + `binding→plain(0)` + `sanitized` 保留；`crates/qlr-app/src/settings.rs` `VK_DELETE` 禁用、值“（已禁用）”；平台 `action_hits` 对 pack=0 天然禁用。②复制：新 `crates/qlr-app/src/app/textsel.rs`；`crates/qlr-platform/src/window/text.rs` `TextSel`+`paint_doc_with_sel`/`paint_styled_with_sel`；`chrome.rs` 建映射、`boot.rs` 鼠标/复制接线、`input.rs` 回退与清选区；修 `char_slice` 越界 panic。
+- **回归**：`cargo test --workspace` 全绿（app 87+1、core 90、platform 65+4、render 186+8、plugin-api 4、demo 7、office 11、fuzz 1、malformed 9）；`fmt`/`clippy -D warnings` 干净；`smoke.ps1` 全 PASS（tray SKIP=管理员 UIPI）；`_bench/textsel_check2.ps1` `TEXTSEL PASS`。
+- **局限/下一步**：字符选区仅纯文本；code/HTML/docx/pptx 仅整篇 Ctrl+C（要扩展需分别为 span 行/rich run/docx/pptx 建 char 映射与命中）；文本区左键拖已改选字；未 bump `Cargo.toml` 版本（发版时三处同步）。

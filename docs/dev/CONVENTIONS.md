@@ -1972,3 +1972,19 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 - **分层**：解析（`html_style.rs` + `html.rs`）只在 `qlr-render`，产出 `TextDoc.runs/boxes`（`InlineStyle`/`LineBox`），可无 windows 单测；绘制（`window::text::paint_rich` + `app/chrome.rs::paint_rich_html`）只在 `qlr-platform`/`qlr-app`。`Canvas::Text` 开头若 `t.runs` 非空即走富文本，否则回退旧的按 `LineStyle` 整行画，二者共存不破坏老路径。
 - **颜色**：CSS/`InlineStyle` 的颜色是 `0x00RRGGBB`，Win32 的 `COLORREF` 是 `0x00BBGGRR`。所有送 `CreateSolidBrush`/`CreatePen`/`SetTextColor` 的值必须过 `rgb_to_colorref()`（`(r&FF)<<16 | g | b<<8`），否则红蓝互换（曾把浅黄底画成浅蓝）。
 - **坑**：①富文本通道只认 `runs`，表格行等 `runs` 为空的逻辑行会"消失"——`wrap_rich_line` 必须收 `line` 原文、runs 空时用 base 样式画纯文本。②行高仍固定 `cpx(24)`（与旧滚动行数口径一致），不要因字号变化改行高，否则 `wrapped_consumed`/滚动定位全乱。③clippy：`thread_local` 初始化用 `const { RefCell::new(Vec::new()) }`（否则 `thread_local_initializer_can_be_made_const`）；hex 字面量分组要等宽（`0x0000_FF00` 不能写 `0x00FF_00`）；`BlockProps`/`LineBox` 等尽量用结构体初始化而非 `let mut x=Default::default(); x.f=..`（`field_reassign_with_default`）。
+
+## #187 “禁用快捷键”用哨兵字符串 + `Binding::plain(0)`，别用空串/null
+- 现象：想把某快捷键调成“关闭”，但 `Hotkeys::binding`/`sanitized` 都把空/非法串回退默认，永远禁不掉。
+- 做法：`DISABLED="None"` + `is_disabled(text)`（认 None/无/disabled）；`Hotkeys::binding` 对禁用返 `Binding::plain(0)`，`packed()`→0；`sanitized()` 只在 `!is_disabled(raw) && parse(raw).is_none()` 时才恢复默认。平台 `action_hits` 已用 `Binding::unpack`（`unpack(0)=None`），故 pack=0 天然=“关闭”，**不用改钩子**。
+- 坑：设置 UI 要区分三态——`Delete`=禁用、`Backspace`=恢复默认、按新键=改绑；`value_text` 对禁用显示“（已禁用）”，只允许 `Edit::Action` 行被禁用。
+
+## #188 字符切片 `end` 越界会 panic：用 `char_prefix_byte` + 空区间守卫
+- 现象：选中整段 span 后预览一点就崩；事件日志 `0xc0000409`，crash 报 `window/text.rs byte range starts at 37 but ends at 0`（release `panic=abort` 直接 abort，`std::panic::set_hook` 被 `crash.rs::install_hook` 覆盖，只能看 `UserData/crashes/crash-*.txt`）。
+- 根因：旧 `char_slice(s,start,end)` 用 `end_byte = s.len() - char_prefix(s,end).len()`；`end>=字符总数` 时 `char_prefix` 返回整串 → `end_byte=0`，而 `start_byte>0` → `&s[start_byte..0]` panic。选中整段（`hi==span 字符数`）必触发。
+- 做法：`char_prefix_byte(s,chars)=s.char_indices().nth(chars).map(|(i,_)|i).unwrap_or(s.len())`；`char_slice` 取 start/end 两字节，`start_byte>=end_byte` 返 `""`。补越界/Unicode 单测。
+
+## #189 文本选区“可视行→原文字符”在折行文本上是近似；高亮必须画在文字下面
+- `qlr-render/src/wrap.rs::push_wrapped_fit` 折行处 `trim_end`/`trim_start` 吞空白，可视行拼回会丢行间空格；故 `GeomRow{char_start,char_len}`（每段在源行 `find` 得）是近似映射。复制按“同一 `source_line` 的折行合并取原文连续子串、跨行用 `\n`”还原较稳（`build_selected_text`）。
+- 高亮**不能**用 overlay（`overlay` 在正文之后画会盖住字）；必须让 `paint_doc_impl` 在 `DrawTextW` 前按字符区间 `FillRect` 铺底色（`paint_doc_with_sel`/`paint_styled_with_sel`）。
+- 只有纯文本（`t.spans`/`t.runs` 为空）走字符级；code(span)/HTML(run)/docx/pptx 不接字符选区，Ctrl+C 仅整篇兜底。
+- 文本区左键拖动语义变了：命中正文→选字（`textsel::click_start` 返回 true 并 set_capture），未命中才 `on_drag_start` 拖窗；改前“文本也能整窗拖动”（1.0.5）注意回归。

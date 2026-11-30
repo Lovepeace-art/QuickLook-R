@@ -390,6 +390,14 @@ pub(crate) struct State {
     /// 折行结果缓存（1.8.3-fix 批次四，结构评审 §6-6）：滚一格只有最后几行是新的，
     /// 其余行的折行（= GDI 量宽）结果可以复用。见 `crate::wrapcache`。
     pub(crate) wrap_cache: wrapcache::WrapCache,
+
+    /// 纯文本预览的几何快照（1.1.0）：每次绘制纯文本时写入，供鼠标命中判定与复制用。
+    /// `None` = 当前内容不是"可选中纯文本"（图片/表格/代码/HTML/docx/pptx 等）。
+    pub(crate) text_geom: Option<textsel::TextGeom>,
+    /// 文本选区（1.1.0）：`None` = 无选区。坐标见 [`textsel::TextSel`]。
+    pub(crate) text_sel: Option<textsel::TextSel>,
+    /// 是否正在用鼠标拖选文本（1.1.0）。
+    pub(crate) text_dragging: bool,
 }
 
 impl State {
@@ -473,6 +481,9 @@ impl State {
             audio_ticking: false,
             video: None,
             wrap_cache: wrapcache::WrapCache::default(),
+            text_geom: None,
+            text_sel: None,
+            text_dragging: false,
         }
     }
 
@@ -502,6 +513,9 @@ impl State {
         self.shell_input_pending = false;
         self.hold_frame = false;
         self.page_edit = None;
+        self.text_geom = None;
+        self.text_sel = None;
+        self.text_dragging = false;
     }
 }
 
@@ -875,6 +889,8 @@ pub(crate) fn get_lines() -> Vec<String> {
 }
 
 pub(crate) fn set_content(content: Option<Arc<Canvas>>) {
+    // 换内容了，上一份文本的选区/几何全部作废（1.1.0）。
+    textsel::clear();
     // 目录要在**换内容时**算一次：Markdown 可能有十几万行，每次重绘都抽一遍太浪费。
     let mut toc = match content.as_deref() {
         Some(Canvas::Text(doc)) => match &doc.styles {

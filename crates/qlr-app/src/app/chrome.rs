@@ -1214,6 +1214,9 @@ pub(crate) fn repaint(hwnd: HWND) {
                 return;
             }
             Canvas::Text(t) => {
+                // 只有下面的“纯文本”分支才会重建文本几何；其余通道直接清掉，
+                // 免得上一次文本内容留下的几何把鼠标命中算错。
+                with_state(|s| s.text_geom = None);
                 // HTML 富文本（含行内样式/盒模型）：走专用富文本绘制通道。
                 if t.runs.as_ref().is_some_and(|r| !r.is_empty()) {
                     paint_rich_html(hwnd, &chrome, &layout, t);
@@ -1247,6 +1250,8 @@ pub(crate) fn repaint(hwnd: HWND) {
                 let measurer = window::Measurer::new(hwnd);
                 // 每行记 `(文本, 样式, 行号)`：折行产生的续行不带行号，只有源行首行带。
                 let mut body: Vec<(RowText, qlr_render::LineStyle, Option<u32>)> = Vec::new();
+                // 与 body 一一对应的“可视行 ↔ 原文字符”映射（鼠标选中 + 复制用，1.15.6）。
+                let mut geom_rows: Vec<GeomRow> = Vec::new();
                 let mut consumed = 0usize;
                 // 折行阶段也要计时：`SLOWPAINT` 只覆盖真正的绘制，
                 // "滚一下卡"很可能是折行里的 GDI 量宽，而不是 DrawText。
@@ -1304,6 +1309,9 @@ pub(crate) fn repaint(hwnd: HWND) {
                         consumed += 1;
                         let take = budget.min(wrapped.len());
                         let wrapped_len = wrapped.len();
+                        // 在这条源行里，沿字节游标把每条可视行定位回原文（折行会吞空白，
+                        // 所以要 find + 跳空白，不能简单按长度累加）。
+                        let mut char_cursor = 0usize;
                         for k in 0..take {
                             // 没显示完（预算用完）：末尾补省略号，与旧的"边折边停"一个观感。
                             // 只有这一行需要拥有串，其余行共享缓存里的文字（零拷贝）。
@@ -1323,6 +1331,31 @@ pub(crate) fn repaint(hwnd: HWND) {
                                 None
                             };
                             body.push((text, style, number));
+
+                            // 记录这条可视行 → 原文字符的映射。片段取 `wrapped[k]`（不含补的 `…`）。
+                            let piece: &str = &wrapped[k];
+                            let from = char_cursor.min(line.len());
+                            let start_byte = line[from..]
+                                .find(piece)
+                                .map(|p| from + p)
+                                .unwrap_or(char_cursor);
+                            let char_start = line[..start_byte].chars().count();
+                            let char_len = piece.chars().count();
+                            char_cursor = (start_byte + piece.len()).min(line.len());
+                            while char_cursor < line.len() {
+                                let ch = line[char_cursor..].chars().next().unwrap();
+                                if ch.is_whitespace() {
+                                    char_cursor += ch.len_utf8();
+                                } else {
+                                    break;
+                                }
+                            }
+                            geom_rows.push(GeomRow {
+                                source_line: i,
+                                char_start,
+                                char_len,
+                                style: to_text_style(style),
+                            });
                         }
                     }
                 } else {
@@ -1342,6 +1375,13 @@ pub(crate) fn repaint(hwnd: HWND) {
                                 Some((i + 1) as u32)
                             },
                         ));
+                        // 没有 DC 时退回不折行：一条源行就是一条可视行。
+                        geom_rows.push(GeomRow {
+                            source_line: i,
+                            char_start: 0,
+                            char_len: t.lines[i].chars().count(),
+                            style: to_text_style(style),
+                        });
                     }
                     consumed = end - scroll;
                 }
@@ -1412,6 +1452,19 @@ pub(crate) fn repaint(hwnd: HWND) {
                         bg: line_bg(*style),
                     });
                 }
+                // 保存“可视行 ↔ 原文字符”映射 + 屏幕几何，供鼠标拖选与复制回原文（1.15.6）。
+                let status_offset = if plain_doc { 0 } else { 1 };
+                with_state(|s| {
+                    s.text_geom = Some(TextGeom {
+                        content: rc,
+                        text_top: rc.top
+                            + window::text_padding_top()
+                            + status_offset as i32 * window::line_height(),
+                        text_left: rc.left + 12 + gutter,
+                        line_height: window::line_height(),
+                        body_rows: geom_rows,
+                    });
+                });
                 // 每份内容打一次样式分布（INFO 级）：渲染样式是"看不见的"东西，
                 // 出问题时只有这条日志能证明"确实是按样式画的、各占几行"。
                 let first_time = with_state(|s| {
@@ -1455,12 +1508,15 @@ pub(crate) fn repaint(hwnd: HWND) {
                 let paint_started = Instant::now();
                 // 正文和叠加层画进同一块内存 DC，整窗只上屏一次（1.5.2，消掉侧栏闪）。
                 let overlay = |hdc: HDC, content: RECT| paint_overlays_dc(hdc, &layout, content);
-                window::paint_styled_with(
+                // 文本选区高亮（1.15.6）：把 body 行号映射到 styled 行号（补状态行偏移）。
+                let sel = with_state(|s| s.text_sel.map(|t| t.to_window(status_offset))).flatten();
+                window::paint_styled_with_sel(
                     hwnd,
                     Some(&chrome),
                     Some(layout.content),
                     &styled,
                     Some(&overlay),
+                    sel,
                 );
                 let ms = paint_started.elapsed().as_millis();
                 if ms >= 8 {
