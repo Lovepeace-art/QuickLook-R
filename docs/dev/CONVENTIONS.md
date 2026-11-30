@@ -1988,3 +1988,19 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 - 高亮**不能**用 overlay（`overlay` 在正文之后画会盖住字）；必须让 `paint_doc_impl` 在 `DrawTextW` 前按字符区间 `FillRect` 铺底色（`paint_doc_with_sel`/`paint_styled_with_sel`）。
 - 只有纯文本（`t.spans`/`t.runs` 为空）走字符级；code(span)/HTML(run)/docx/pptx 不接字符选区，Ctrl+C 仅整篇兜底。
 - 文本区左键拖动语义变了：命中正文→选字（`textsel::click_start` 返回 true 并 set_capture），未命中才 `on_drag_start` 拖窗；改前“文本也能整窗拖动”（1.0.5）注意回归。
+
+## #190 格式扩展插件：新插件 crate 用 `cdylib`+`rlib`，导出符号靠 `const _: Fn = fn;` 钉签名
+- 新插件都在 `crates/qlr-plugin-*`，`[lib] crate-type=["cdylib","rlib"]`（rlib 便于单测直接调 `qlr_plugin_*`），仅依赖 `qlr-plugin-api`（`qlr-plugin-image` 另加 `windows` 的 `Win32_Graphics_Imaging`）。`qlr_plugin_info/render/free` 用 `#[unsafe(no_mangle)] pub extern "C"`，再 `const _: QlrPluginInfoFn = qlr_plugin_info;` 等钉死签名（ABI 不匹配编译期就报错）。文本类插件额外导出 `qlr_plugin_text`/`qlr_plugin_text_free`（`Vec<u8>` `as_mut_ptr`+`mem::forget` 交出，free 用 `Vec::from_raw_parts(ptr,len,len)`）。
+- 根 `Cargo.toml` `members` 必须补上新 crate，否则 `cargo build -p qlr-plugin-xxx` 报 `package ID specification ... did not match any packages`（本次踩过）。
+- 插件目录默认 `<exe>\plugins`，`QLRUST_PLUGIN_DIR` 可覆盖（`plugins::plugin_dir()`）；装载 `PluginHost::scan(dir)` 只扫 `*.dll`、需 3 个符号且 ABI 版本严格相等，`text` 可选。
+
+## #191 让一个格式走“系统保真(IPreviewHandler)”只需插件认领扩展名，不要搬 shellpreview
+- `ShellBackend.can_handle = viewer_for(kind).is_none() && plugins::host().find_for_path(path).is_some() && shellpreview::has_handler(path)`。所以“旧 Office 保真”插件是一个**空 render、只提供 EXTENSIONS** 的 dll——它把扩展名 `doc/dot/ppt/...` 认领后，宿主就用系统 `IPreviewHandler`（prevhost 进程）画；无处理器则回退。
+- **插件 ABI 无法托管子窗口**（CreateWindow/SetWindow/SetRect/SetFocus 必须宿主侧），所以 `shellpreview` 这层永远留在 `qlr-platform`，不能搬进 dll。
+
+## #192 现代图片用 Windows WIC，不新增 Rust 解码依赖
+- `CoCreateInstance::<_,IWICImagingFactory>(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)` → `CreateDecoderFromFilename(PCWSTR,None,GENERIC_READ,WICDecodeMetadataCacheOnLoad)` → `GetFrame(0).cast::<IWICBitmapSource>()` → `GetSize` → `CreateBitmapScaler.Initialize(&frame_src,tw,th,WICBitmapInterpolationModeFant)` → `CreateFormatConverter.Initialize(&scaler_src,&GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,None::<&IWICPalette>,0.0,WICBitmapPaletteTypeCustom)` → `cast::<IWICBitmapSource>()` → `CopyPixels(null,stride=tw*4,&mut buffer)`。windows 0.62 里子接口须显式 `cast::<IWICBitmapSource>()` 再传 `&src`（`Param<IWICBitmapSource>` 不接受子类型引用）。
+- COM 记账：`CoInitializeEx(None,COINIT_APARTMENTTHREADED)` 的 `hr.is_ok()` 含 `S_FALSE`——**S_FALSE 也要 `CoUninitialize`**；`RPC_E_CHANGED_MODE`（已是别的 apartment）则复用且**不**收尾。
+
+## #193 tar 解析：目录名自带尾 `/`，别再补一个
+- ustar 里目录项 `name` 常以 `/` 结尾（如 `dir/`），若 `format!("d  {full}/")` 会得到 `dir//`。用 `full.trim_end_matches('/')` 再补一个 `/`。八进制尺寸字段可能被空格/NUL 包围（`parse_size` 要 skip 再 take_while）；GNU 大文件走 base-256（首字节 `&0x80`）。

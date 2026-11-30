@@ -1,0 +1,16 @@
+[package]
+name = "qlr-plugin-font"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QLRust 插件：字体文件（ttf/otf/ttc/otc）预览——解析 sfnt name 表取家族名，用 GDI 画字号阶梯样张"
+
+[lib]
+name = "qlr_plugin_font"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+qlr-plugin-api.workspace = true
+# 画样张要用系统 GDI（插件在主进程内，直接用系统字体，不额外打包字体）
+windows = { workspace = true }

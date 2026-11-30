@@ -459,6 +459,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "qlr-plugin-fidelity"
+version = "1.15.5"
+dependencies = [
+ "qlr-plugin-api",
+]
+
+[[package]]
+name = "qlr-plugin-font"
+version = "1.15.5"
+dependencies = [
+ "qlr-plugin-api",
+ "windows",
+]
+
+[[package]]
+name = "qlr-plugin-image"
+version = "1.15.5"
+dependencies = [
+ "qlr-plugin-api",
+ "windows",
+]
+
+[[package]]
 name = "qlr-plugin-office"
 version = "1.15.5"
 dependencies = [
@@ -466,6 +489,20 @@ dependencies = [
  "qlr-plugin-api",
  "windows",
  "zip 2.6.1",
+]
+
+[[package]]
+name = "qlr-plugin-tar"
+version = "1.15.5"
+dependencies = [
+ "qlr-plugin-api",
+]
+
+[[package]]
+name = "qlr-plugin-textfmt"
+version = "1.15.5"
+dependencies = [
+ "qlr-plugin-api",
 ]
 
 [[package]]

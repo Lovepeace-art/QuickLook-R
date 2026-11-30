@@ -8,6 +8,11 @@ members = [
     "crates/qlr-plugin-api",
     "crates/qlr-plugin-demo",
     "crates/qlr-plugin-office",
+    "crates/qlr-plugin-font",
+    "crates/qlr-plugin-textfmt",
+    "crates/qlr-plugin-tar",
+    "crates/qlr-plugin-fidelity",
+    "crates/qlr-plugin-image",
 ]
 
 [workspace.package]
