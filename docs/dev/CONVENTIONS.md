@@ -2007,3 +2007,8 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 
 ## #194 可选格式插件不随正式包发布
 - 格式扩展插件（font/textfmt/image/tar/fidelity）源码在仓库 `crates/qlr-plugin-*`，但**正式发布包默认不带**这些 dll（体积/依赖考量）。`scripts/pack.ps1` 默认只带 demo/office；本地测试构建用 `-WithOptionalPlugins` 额外拷入 5 个可选 dll。不再单独产出“格式扩展包”zip。
+
+## #195 `.rtf` 被 sniff 成 Text 时如何强制走系统保真（带失败回退）
+- `.rtf` 是纯 ASCII 标记，`sniff` 会判成 `Kind::Text`，`NativeBackend`（`viewer_for(Text)`）会抢在 `ShellBackend` 前，导致只能看原始标记。要保真：在 `crates/qlr-app/src/app/backend.rs::resolve` 里对“legacy 扩展名且本机 `shellpreview::has_handler`”直接返回 `SHELL`（本文件用 `legacy_fidelity_ext()`，当前仅 `rtf`）。
+- 必须留回退：`crates/qlr-app/src/app/show.rs` 里 `open_shell_preview` 失败时调 `backend::mark_shell_unavailable(path)`（写进程级 `SHELL_BROKEN` 集合）再 `request_render`，`resolve` 对该扩展名不再强求保真 → 回落原生文本。否则处理器起不来会留空白/插件失败卡片。
+- 与 #191 的区别：那些格式（doc/ppt/xps）`viewer_for` 为空、天然落到 `ShellBackend`；`.rtf` 是**已有原生 viewer** 的格式，需专门豁免。

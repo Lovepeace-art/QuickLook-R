@@ -1087,3 +1087,8 @@ media 15 / mediashape 13。
 - **打包策略**：取消“格式扩展包”单独 zip；插件源码留在仓库 `crates/qlr-plugin-*`，**正式发布包默认不带这些可选 dll**。`scripts/pack.ps1` 去掉 `-FormatPack`，新增 `-WithOptionalPlugins`（本地测试构建才把 5 个可选 dll 打进 `plugins\`）。
 - **测试构建**：`dist\qlrust-1.15.6-win64\`（+`.zip` 7,019,063 B），plugins\ 含 demo/office/font/textfmt/image/tar/fidelity。
 - **下一步**：用户真机验收本测试版；正式发版用默认 `pack.ps1`（不带可选 dll），README/Release 说明如何获取/构建可选插件。
+
+## 接力说明（2026-11-30 · `.rtf` 走系统保真）
+- **背景**：用户测试后要求 `.rtf` 也走系统保真；同时反馈字体“无效”（实为其预览了插件 dll / 用了无插件的 `qlrust-dev`）。
+- **完成**：`crates/qlr-app/src/app/backend.rs` 新增 `legacy_fidelity_ext()`（rtf）+ `resolve()` 中“本机有处理器则强制 SHELL”；新增 `SHELL_BROKEN`+`mark_shell_unavailable()`，`crates/qlr-app/src/app/show.rs` 在 `open_shell_preview` 失败时记 broken 并回落原生文本。回归 app 88 passed/1 ignored，fmt/clippy 干净。
+- **验证/说明**：沙箱无交互桌面，`.rtf` 走不到真机 Word 保真（`SHELL 预览不可用`→回落文本 bytes=99 正常）；真机若装 Office/WPS 应 `SHELL 预览已接管`。字体插件实测正常（ttf/otf/ttc ink>0，截图为证），用户此前是预览了 `.dll` 而非真字体。

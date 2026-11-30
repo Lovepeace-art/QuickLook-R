@@ -1,5 +1,8 @@
 # 进度（STATUS）
 
+> 更新时间：2026-11-30 · **`.rtf` 走系统保真（带失败回退）**：`crates/qlr-app/src/app/backend.rs` 加 `legacy_fidelity_ext()`（rtf），`resolve` 在 `.rtf` 且本机 `shellpreview::has_handler` 时强制走 `SHELL`（Word/WPS 排版）；新增 `SHELL_BROKEN`+`mark_shell_unavailable()`，`show.rs` 中 `open_shell_preview` 失败则记入并回落**原生文本**（不空白）。回归：app 88 passed/1 ignored，fmt/clippy(-D warnings) 干净。局限：真实保真依赖目标机装 Office/WPS。
+>
+
 > 更新时间：2026-11-30 · **可选格式扩展插件：字体 / 文本类(字幕/邮件/种子/快捷方式) / 现代图片+RAW(WIC) / tar / 旧Office保真（版本 1.15.6，待测试发布）**：新建 5 个独立插件 crate（根 `Cargo.toml` members 追加）：`crates/qlr-plugin-font`（ttf/otf/ttc/otc，`AddFontResourceExW(FR_PRIVATE)` 私有载入 + GDI 画字号阶梯样张）、`crates/qlr-plugin-textfmt`（srt/vtt/ass/ssa/sub/smi/eml/torrent/lnk，走 `qlr_plugin_text` 文本大纲，含自写 base64/QP/MIME/bencode/SHELL_LINK 解析）、`crates/qlr-plugin-image`（heic/heif/avif/相机RAW：cr2/cr3/nef/nrw/arw/srf/sr2/dng/raf/orf/rw2/pef/raw，Windows WIC 解码→缩放→32bppRGBA）、`crates/qlr-plugin-tar`（tar/ustar/GNU/PAX 目录列表）、`crates/qlr-plugin-fidelity`（doc/dot/ppt/pot/pps/rtf/xps/oxps，只认领扩展名，交宿主 `ShellBackend` 走系统 `IPreviewHandler`）。**打包策略（2026-11-30 调整）**：不再单独发布“格式扩展包”zip；插件源码留在仓库 `crates/qlr-plugin-*`，正式发布包默认**不带**这些可选 dll，本地测试构建用 `scripts/pack.ps1 -WithOptionalPlugins` 一并打进 `plugins\`。**回归**：`cargo test --workspace` 全绿（新增 font 5+1 ignored、textfmt 10、image 3、tar 4、fidelity 2；app 87+1、core 90、platform 65+4、render 186+8…）；fmt/clippy(-D warnings) 干净；端到端装载测试（`QLR_FMT_PLUGIN_DIR` 指向 5 个 dll）`loaded=5 extensions=25 errors=[]`，字体渲染 480×480 RGBA、srt 文本大纲正常。**局限**：现代图片/相机RAW 依赖系统 HEIF/AV1 编解码与 Raw Image Extension（缺则回退不支持）；tar 只做未压缩 `.tar`（gz/rar/7z 暂缓）；旧Office保真依赖本机装 Office/WPS；woff/woff2 未做。
 >
 

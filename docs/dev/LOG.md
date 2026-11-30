@@ -4198,3 +4198,20 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 ### 怎么验证
 - `cargo build --release` 通过；exe FileVersion/ProductVersion = `1.15.6.0`。
 - `scripts\pack.ps1 -WithOptionalPlugins -SkipBuild` 产 `dist\qlrust-1.15.6-win64\` + `.zip`（7,019,063 B，exe 4,171,264 B），plugins\ 含 demo/office + font/textfmt/image/tar/fidelity 共 7 个 dll。
+
+---
+
+## 2026-11-30 · `.rtf` 在本机有系统预览处理器时走「保真」
+
+### 做什么
+- `.rtf` 内容像纯文本，会被 `format::kind_for_path` 的 sniff 判成 `Kind::Text`，从而被 `NativeBackend` 抢先按**原始 RTF 标记**显示、拿不到 Word/WPS 排版。
+- `crates/qlr-app/src/app/backend.rs` 新增 `legacy_fidelity_ext()`（当前只认 `rtf`）；`resolve()` 在 `(…|| (legacy_fidelity_ext(path) && !shell_ext_broken(path))) && shellpreview::has_handler(path)` 为真时返回 `SHELL`，即本机注册了 `.rtf` 预览处理器就强制走系统保真。
+- 兜底：新增进程级 `SHELL_BROKEN` 集合 + `mark_shell_unavailable(path)`。`crates/qlr-app/src/app/show.rs` 在 `open_shell_preview` 失败时先 `mark_shell_unavailable`，再 `request_render`——此时 `resolve` 对该扩展名不再走保真，回落到**原生文本**（而不是空白/插件失败卡片）。没有处理器时 `has_handler` 为假，自然维持原生文本。
+
+### 为什么
+用户要求 `.rtf` 走系统保真；但不能因处理器起不来变成空白窗（无 Office/WPS、非交互桌面等），故保留原生文本兜底。
+
+### 怎么验证
+- `cargo build --release -p qlr-app` 通过；`cargo fmt --all -- --check` 空；`cargo clippy -p qlr-app --all-targets -- -D warnings` 零告警；`cargo test -p qlr-app` = 88 passed / 1 ignored（新增 `legacy_fidelity_ext_targets_rtf`）。
+- 本机（沙箱无交互桌面）实测 `demo.rtf`：`SHELL 预览不可用 …（退回插件卡片）` → 记 broken → `RENDER text bytes=99` 正常落回文本，不再空白/插件失败。
+- 真实交互桌面若 Office/WPS 提供 `.rtf` 处理器则 `SHELL 预览已接管`，Word 排版显示。

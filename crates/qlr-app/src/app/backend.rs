@@ -293,6 +293,58 @@ fn shell_for_unsupported() -> bool {
         .shell_for_unsupported
 }
 
+/// `.rtf` 这类"看着像纯文本、会被 sniff 成 `Text`"的旧格式：如果本机注册了系统预览
+/// 处理器，就强制交给保真（Word/WPS 还原排版）；没有处理器时维持正常的文本预览，
+/// 不会变成空白窗。
+fn legacy_fidelity_ext(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("rtf")
+    )
+}
+
+/// 本进程内**实测过**系统预览处理器起不来的扩展名。
+///
+/// `.rtf` 这类"本可原生按文本看"的格式：注册了处理器但 `DoPreview` 实际失败时（没装
+/// Office/WPS、处理器 DLL 缺失、非交互桌面等），不能让它变成空白窗，记录后回落原生文本。
+static SHELL_BROKEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+fn broken_exts() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    SHELL_BROKEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// 记录某扩展名的系统预览处理器运行期起不来；之后该格式不再强制走保真。
+pub(crate) fn mark_shell_unavailable(path: &Path) {
+    if let Some(ext) = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+    {
+        broken_exts()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(ext);
+    }
+}
+
+fn shell_ext_broken(path: &Path) -> bool {
+    let Some(ext) = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+    else {
+        return false;
+    };
+    broken_exts()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&ext)
+}
+
 /// 选出接管这个文件的后端；`None` = 不支持（壳层响铃、不画）。
 pub(crate) fn resolve(path: &Path, kind: format::Kind) -> Option<&'static dyn PreviewBackend> {
     // 压缩包是**按扩展名**判定的容器：即使内容被嗅探成文本（例如一个假的 `.zip`
@@ -304,7 +356,8 @@ pub(crate) fn resolve(path: &Path, kind: format::Kind) -> Option<&'static dyn Pr
     // 「保真」偏好：用户按格式显式要求走系统处理器时，让 Shell 抢在 Native 前。
     // 只有系统确实注册了处理器才让路，否则回落到正常优先级（内置兜底，不留空白窗）。
     let want_shell = (prefers_shell(kind)
-        || (kind == format::Kind::Unsupported && shell_for_unsupported()))
+        || (kind == format::Kind::Unsupported && shell_for_unsupported())
+        || (legacy_fidelity_ext(path) && !shell_ext_broken(path)))
         && shellpreview::has_handler(path);
     if want_shell {
         return Some(&SHELL);
@@ -390,6 +443,14 @@ mod tests {
     fn priorities_are_strictly_increasing() {
         let ps: Vec<u8> = BACKENDS.iter().map(|b| b.priority()).collect();
         assert!(ps.windows(2).all(|w| w[0] < w[1]), "{ps:?}");
+    }
+
+    #[test]
+    fn legacy_fidelity_ext_targets_rtf() {
+        assert!(legacy_fidelity_ext(Path::new(r"C:\x\a.rtf")));
+        assert!(legacy_fidelity_ext(Path::new(r"C:\x\A.RTF")));
+        assert!(!legacy_fidelity_ext(Path::new(r"C:\x\a.txt")));
+        assert!(!legacy_fidelity_ext(Path::new(r"C:\x\a")));
     }
 
     #[test]

@@ -833,8 +833,10 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
     // 处理器失败（没装 Office、注册表指向的 DLL 缺失等）要立刻退回插件渲染，
     // 否则屏幕上只留着"正在渲染…"的占位文字，用户会以为卡住了。
     if shell_wanted && !open_shell_preview(target.as_deref()) && renderable {
-        // 处理器没起来：立刻退回插件渲染（否则屏幕上只剩"正在渲染…"的占位文字）。
+        // 处理器没起来：先记住该扩展名本机处理器不可用（避免 .rtf 这类"本可原生按文本看"
+        // 的格式反复强求保真、最后只剩空白），再立刻退回渲染（原生能画就原生，否则插件卡片）。
         if let Some(p) = target.as_deref() {
+            backend::mark_shell_unavailable(p);
             request_render(p, render_w, render_h, first_page);
         }
     }
