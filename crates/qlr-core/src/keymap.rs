@@ -398,6 +398,22 @@ pub fn parse(text: &str) -> Option<Binding> {
     Some(binding)
 }
 
+/// 表示"该动作已禁用、不绑定任何键"的哨兵文本（1.1.0）。
+///
+/// 与"空串/非法串"要区分开：空串和错字仍然退回默认（见 [`Hotkeys::sanitized`]），
+/// 只有这个哨兵表示"用户主动关掉这条快捷键"。设成它以后 [`Hotkeys::binding`] 返回
+/// `vk == 0` 的绑定，[`Binding::pack`] 打包为 0，平台层 `action_hits` 见到 0 就
+/// 拒绝命中，钩子不会再投递该动作 —— 于是 `=`/`-` 不再改变窗口大小。
+pub const DISABLED: &str = "None";
+
+/// 判断一段绑定文本是否表示"已禁用"。
+///
+/// 接受 `None` / `无` / `Disabled`（大小写不敏感），方便用户手改配置时也能关掉快捷键。
+pub fn is_disabled(text: &str) -> bool {
+    let t = text.trim();
+    t.eq_ignore_ascii_case(DISABLED) || t == "无" || t.eq_ignore_ascii_case("disabled")
+}
+
 /// 一组可配置的快捷键（对应 `config.json` 的 `hotkeys` 段）。
 ///
 /// 全是字符串：用户可能手改配置文件，非法值在 [`Hotkeys::binding`] 里退回默认，
@@ -467,8 +483,15 @@ impl Hotkeys {
     }
 
     /// 解析某个动作的绑定；解析不出来就用默认值（**永不失败**）。
+    ///
+    /// 特例：文本是 [`DISABLED`] 哨兵时返回 `vk == 0` 的"空绑定"，表示该动作禁用，
+    /// 平台层据此拒绝命中（[`Binding::pack`] 打包成 0）。
     pub fn binding(&self, action: Action) -> Binding {
-        parse(self.get(action))
+        let raw = self.get(action);
+        if is_disabled(raw) {
+            return Binding::plain(0);
+        }
+        parse(raw)
             .or_else(|| parse(action.default_binding()))
             .unwrap_or_else(|| Binding::plain(action.canonical_vk()))
     }
@@ -488,9 +511,13 @@ impl Hotkeys {
     }
 
     /// 把非法/空白的项恢复成默认值（读配置后调用）。
+    ///
+    /// 注意：[`DISABLED`] 哨兵是合法状态，不能当成"非法"重置掉（否则用户禁用
+    /// 快捷键后一读配置就又被默认值覆盖）。
     pub fn sanitized(mut self) -> Self {
         for action in Action::ALL {
-            if parse(self.get(action)).is_none() {
+            let raw = self.get(action);
+            if !is_disabled(raw) && parse(raw).is_none() {
                 self.set(action, action.default_binding().to_string());
             }
         }
@@ -704,5 +731,46 @@ mod tests {
         // 但 Ctrl+= / Alt+= 不算：那一维仍然严格。
         assert!(!eq.matches_ignoring_shift(0xBB, true, false, false));
         assert!(!eq.matches_ignoring_shift(0xBB, false, true, true));
+    }
+
+    /// 1.1.0：把 `=`/`-` 快捷键设成"禁用"后，绑定退化为 vk==0、打包为 0，
+    /// 平台层 `action_hits` 见到 0 就会拒绝命中（钩子不再投递，窗口不再缩放）。
+    #[test]
+    fn disabled_sentinel_parses_to_empty_binding() {
+        assert!(is_disabled("None"));
+        assert!(is_disabled(" none "));
+        assert!(is_disabled("Disabled"));
+        assert!(is_disabled("无"));
+        assert!(!is_disabled(""));
+        assert!(!is_disabled("Space"));
+
+        let hotkeys = Hotkeys {
+            zoom_in: DISABLED.to_string(),
+            zoom_out: "无".to_string(),
+            ..Hotkeys::default()
+        };
+        let zin = hotkeys.binding(Action::ZoomIn);
+        let zout = hotkeys.binding(Action::ZoomOut);
+        assert_eq!(zin.vk, 0, "禁用的放大应退化为空绑定");
+        assert_eq!(zout.vk, 0, "禁用的缩小应退化为空绑定");
+        let packed = hotkeys.packed();
+        assert_eq!(packed[Action::ZoomIn.index()], 0);
+        assert_eq!(packed[Action::ZoomOut.index()], 0);
+        assert_eq!(Binding::unpack(0), None, "0 打包值必须解不出来");
+        // 其它动作不受影响。
+        assert_eq!(hotkeys.binding(Action::PageNext).vk, 0x22);
+    }
+
+    /// 1.1.0：`sanitized()` 不能把"禁用"哨兵当成非法值重置回默认（否则一读配置
+    /// 用户刚关掉的快捷键又活了）。
+    #[test]
+    fn disabled_survives_sanitize() {
+        let hotkeys = Hotkeys {
+            zoom_in: DISABLED.to_string(),
+            ..Hotkeys::default()
+        }
+        .sanitized();
+        assert_eq!(hotkeys.zoom_in, DISABLED);
+        assert_eq!(hotkeys.binding(Action::ZoomIn).vk, 0);
     }
 }

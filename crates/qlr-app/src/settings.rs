@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use qlr_core::config::{BACKEND_KINDS, BackendPref, Config, Prewarm};
-use qlr_core::keymap::{Action, Binding, Category, Hotkeys};
+use qlr_core::keymap::{Action, Binding, Category, DISABLED, Hotkeys, is_disabled};
 use qlr_core::{ipc, log_info, log_warn};
 use qlr_platform::window;
 // 1.8.3：设置窗也得进入自己的 DPI 上下文（否则 width()/行高会沿用"上一个窗口"的 DPI）。
@@ -37,6 +37,8 @@ const TITLE: &str = "QLRust 设置";
 const VK_BACK: u16 = 0x08;
 const VK_RETURN: u16 = 0x0D;
 const VK_ESCAPE: u16 = 0x1B;
+/// 1.1.0：改键时按 Delete = 把这条快捷键设为"已禁用"。
+const VK_DELETE: u16 = 0x2E;
 
 /// 正在等用户按键的那一行。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -466,7 +468,8 @@ fn paint(hwnd: HWND) {
             false,
         ));
         let hint = ui.message.clone().unwrap_or_else(|| {
-            "点击一行后直接按新键 · Backspace 恢复默认 · Enter 保存 · Esc 取消".to_string()
+            "点击一行后直接按新键 · Delete 禁用 · Backspace 恢复默认 · Enter 保存 · Esc 取消"
+                .to_string()
         });
         out.push((
             format!("  {hint}"),
@@ -519,7 +522,14 @@ fn value_text(ui: &Ui, target: Edit) -> String {
         return "按新键…".to_string();
     }
     match target {
-        Edit::Action(action) => ui.draft.get(action).to_string(),
+        Edit::Action(action) => {
+            let raw = ui.draft.get(action);
+            if is_disabled(raw) {
+                "（已禁用）".to_string()
+            } else {
+                raw.to_string()
+            }
+        }
         Edit::LensHold => ui.draft.lens_hold.clone(),
         Edit::ImageZoom => format!("{}%", ui.image_zoom),
     }
@@ -775,6 +785,16 @@ fn on_key(hwnd: HWND, vk: u16) {
                 ui.message = None;
             }
             VK_RETURN => {
+                ui.editing = None;
+            }
+            // 1.1.0：Delete = 禁用这条快捷键（Backspace 仍恢复默认）。
+            VK_DELETE => {
+                if let Edit::Action(_) = target {
+                    apply_binding(ui, target, DISABLED);
+                    ui.message = Some("已禁用该快捷键（Backspace 恢复默认）".to_string());
+                } else {
+                    ui.message = Some("该行不支持禁用".to_string());
+                }
                 ui.editing = None;
             }
             VK_BACK => {
