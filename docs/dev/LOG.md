@@ -4183,3 +4183,18 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 ### 已知局限 / 下一步
 现代图片/相机 RAW 依赖系统已装 HEIF/AV1 扩展或 Raw Image Extension（缺则回退“不支持”）；tar 仅未压缩（gz/bz2/xz/zst/rar/7z 暂缓，后两类需解码器）；旧Office保真依赖目标机装 Office/WPS；字体 woff/woff2 需 brotli 未做；未 bump `Cargo.toml` 版本（发版时三处同步）。
+
+---
+
+## 2026-11-30 · 版本 1.15.6 + 打包策略调整（取消单独格式扩展包 zip）
+
+### 做什么
+- 版本号 1.15.5 → **1.15.6**：`Cargo.toml` `[workspace.package] version`、`crates/qlr-app/resources/qlrust.rc`（FILEVERSION/PRODUCTVERSION `1,15,6,0` + FileVersion/ProductVersion `"1.15.6.0"`）、`README.md` 下载名 `qlrust-1.15.6-win64.zip`，三处同步。
+- 打包策略调整：**不再单独发布“格式扩展包”zip**。格式扩展插件源码留在仓库 `crates/qlr-plugin-*`；正式发布包默认**不带**这些可选 dll。`scripts/pack.ps1` 删除 `-FormatPack` 分支，新增 `-WithOptionalPlugins`（仅本地测试构建时把 5 个可选 dll 一并拷进 `plugins\`）。旧 `dist\qlrust-format-pack-1.15.5-win64(.zip)` 已删除。`packaging/FORMAT_PACK_README.txt` 改为“可选插件自行构建”的说明。
+
+### 为什么
+用户要求：插件不单独发压缩包、直接放源库，发布新版跳过这些可选 dll；但测试构建仍需能带上插件，故用 `-WithOptionalPlugins` 显式开关，默认正式包保持精简。
+
+### 怎么验证
+- `cargo build --release` 通过；exe FileVersion/ProductVersion = `1.15.6.0`。
+- `scripts\pack.ps1 -WithOptionalPlugins -SkipBuild` 产 `dist\qlrust-1.15.6-win64\` + `.zip`（7,019,063 B，exe 4,171,264 B），plugins\ 含 demo/office + font/textfmt/image/tar/fidelity 共 7 个 dll。

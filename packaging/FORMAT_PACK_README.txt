@@ -1,27 +1,26 @@
-QLRust 格式扩展包（可选）
+QLRust 可选格式扩展插件
 ================================
 
-这是一个**独立于主安装包**的可选扩展包，用来给 QLRust 增加一批常见格式的预览。
-主安装包本身不带这些插件——只有在你需要时，才下载本包并解压覆盖到主程序目录。
+这些是 QLRust 的**可选格式扩展插件**，用来给主程序增加一批常见格式的预览。
+插件**源码就在仓库里**（`crates/qlr-plugin-*`，已登记为 workspace members）；正式发布包**不带**这些
+可选 dll，需要时自行 `cargo build --release` 构建，把 `target\release\qlr_plugin_*.dll` 复制进主程序的
+`plugins\` 目录（与 `qlrust.exe` 同级）即可启用。本地测试构建可直接用
+`scripts\pack.ps1 -WithOptionalPlugins`（会把这些 dll 一起打进 `plugins\`）。
 
-安装
+启用 / 卸载
 ----
 1. 关闭正在运行的 QLRust。
-2. 把本包解压，得到 `plugins\` 文件夹。
-3. 将 `plugins\` 里的 `*.dll` 复制到 QLRust 主程序的 `plugins\` 目录（与 `qlrust.exe` 同级的那个）。
+2. 把构建出的 `qlr_plugin_*.dll` 复制到主程序的 `plugins\` 目录：
    - 便携版：`<主程序目录>\plugins\`
-   - 安装版：`%LOCALAPPDATA%\QLRust\plugins\`（若不确定，找 `qlrust.exe` 所在目录下的 `plugins`）
-4. 重新启动 QLRust，直接用资源管理器空格预览对应文件即可。
+   - 安装版：`%LOCALAPPDATA%\QLRust\plugins\`
+3. 重新启动 QLRust，用资源管理器空格预览对应文件即可。
+4. 卸载：删除对应的 `*.dll` 即可，主程序不受影响。
 
-卸载
-----
-删除上一步复制进去的对应 `*.dll` 即可，主程序不受影响。
-
-随包提供的预览（按插件文件）
+各插件覆盖的格式（按插件文件）
 ----------------------------
 - `qlr_plugin_font.dll`      字体文件：`ttf / otf / ttc / otc` —— 显示字体家族名 + 字号阶梯样张。
 - `qlr_plugin_textfmt.dll`   文本类：字幕 `srt / vtt / ass / ssa / sub / smi`、邮件 `eml`、
-                             Bittorrent 种子 `torrent`、Windows 快捷方式 `lnk`。
+                             Bittorrent 种子 `torrent`、Windows 快捷方式 `lnk`（文本大纲）。
 - `qlr_plugin_image.dll`     现代图片 / 相机 RAW：`heic / heif / avif`、`cr2 / cr3 / nef / arw /
                              dng / raf / orf / rw2 / pef / raw` 等（用 Windows 自带 WIC 解码；
                              系统缺对应编解码器时优雅回退为“不支持”）。

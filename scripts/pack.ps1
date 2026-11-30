@@ -31,7 +31,7 @@ param(
     [string]$Pdfium = "",
     [switch]$NoPortable,
     [switch]$SkipBuild,
-    [switch]$FormatPack
+    [switch]$WithOptionalPlugins
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,53 +51,6 @@ try {
         Write-Host '  cargo build --release ...'
         & cargo build --release
         if ($LASTEXITCODE -ne 0) { throw "cargo build 失败（$LASTEXITCODE）" }
-    }
-
-    # ---------------------------------------------------------------
-    # -FormatPack：只打“格式扩展包”——与主包分开的可选下载。
-    # 内容是额外的预览插件（字体 / 字幕邮件种子快捷方式 / 图片 / tar / 旧 Office），
-    # 解压覆盖到主程序目录即可把 plugins\*.dll 并进 plugins\。主安装包**不带**这些。
-    # ---------------------------------------------------------------
-    if ($FormatPack) {
-        $name = "qlrust-format-pack-$Version-win64"
-        $out = Join-Path $repo "dist\$name"
-        if (Test-Path $out) { Remove-Item $out -Recurse -Force }
-        New-Item -ItemType Directory -Force -Path (Join-Path $out 'plugins') | Out-Null
-
-        $extDlls = @(
-            'qlr_plugin_font.dll',
-            'qlr_plugin_textfmt.dll',
-            'qlr_plugin_image.dll',
-            'qlr_plugin_tar.dll',
-            'qlr_plugin_fidelity.dll'
-        )
-        $copied = @()
-        foreach ($dll in $extDlls) {
-            $plugin = Join-Path $repo ('target\release\' + $dll)
-            if (-not (Test-Path $plugin)) { continue }
-            Copy-Item $plugin (Join-Path $out 'plugins')
-            $copied += $dll
-        }
-        if ($copied.Count -eq 0) { throw '没有可打包的格式扩展插件（先 cargo build --release）' }
-
-        $readme = Join-Path $repo 'packaging\FORMAT_PACK_README.txt'
-        if (Test-Path $readme) { Copy-Item $readme $out }
-
-        $sums = Get-ChildItem $out -Recurse -File | Sort-Object FullName | ForEach-Object {
-            $rel = $_.FullName.Substring($out.Length + 1) -replace '\\', '/'
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $rel"
-        }
-        $sums | Set-Content (Join-Path $out 'SHA256SUMS.txt') -Encoding utf8NoBOM
-        $sums | ForEach-Object { Write-Host "  $_" }
-
-        $zip = Join-Path $repo "dist\$name.zip"
-        if (Test-Path $zip) { Remove-Item $zip -Force }
-        Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal
-        Write-Host ("  格式扩展包：{0}" -f $out)
-        Write-Host ("   zip：{0}（{1:N0} 字节）" -f $zip, (Get-Item $zip).Length)
-        Write-Host ("   插件：{0}" -f ($copied -join ', '))
-        return
     }
 
     $exe = Join-Path $repo 'target\release\qlrust.exe'
@@ -122,8 +75,20 @@ try {
 
     Copy-Item $exe $out
     Copy-Item $Pdfium (Join-Path $out 'pdfium.dll')
-    # 插件：示例插件（视频占位图）+ Office/压缩包预览（插件 ABI 的第一个真实用例）
-    foreach ($dll in @('qlr_plugin_demo.dll', 'qlr_plugin_office.dll')) {
+    # 插件：示例插件（视频占位图）+ Office/压缩包预览（插件 ABI 的第一个真实用例）。
+    # 格式扩展插件（字体 / 文本类 / 图片 / tar / 旧Office 保真）源码在仓库里，但**正式发布不带**这些可选 dll。
+    # 本地测试构建加 -WithOptionalPlugins 才会一并打进 plugins\。
+    $bundled = @('qlr_plugin_demo.dll', 'qlr_plugin_office.dll')
+    if ($WithOptionalPlugins) {
+        $bundled += @(
+            'qlr_plugin_font.dll',
+            'qlr_plugin_textfmt.dll',
+            'qlr_plugin_image.dll',
+            'qlr_plugin_tar.dll',
+            'qlr_plugin_fidelity.dll'
+        )
+    }
+    foreach ($dll in $bundled) {
         $plugin = Join-Path $repo ('target\release\' + $dll)
         if (-not (Test-Path $plugin)) { continue }
         New-Item -ItemType Directory -Force -Path (Join-Path $out 'plugins') | Out-Null

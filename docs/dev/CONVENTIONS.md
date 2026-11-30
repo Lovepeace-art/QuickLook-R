@@ -2004,3 +2004,6 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 
 ## #193 tar 解析：目录名自带尾 `/`，别再补一个
 - ustar 里目录项 `name` 常以 `/` 结尾（如 `dir/`），若 `format!("d  {full}/")` 会得到 `dir//`。用 `full.trim_end_matches('/')` 再补一个 `/`。八进制尺寸字段可能被空格/NUL 包围（`parse_size` 要 skip 再 take_while）；GNU 大文件走 base-256（首字节 `&0x80`）。
+
+## #194 可选格式插件不随正式包发布
+- 格式扩展插件（font/textfmt/image/tar/fidelity）源码在仓库 `crates/qlr-plugin-*`，但**正式发布包默认不带**这些 dll（体积/依赖考量）。`scripts/pack.ps1` 默认只带 demo/office；本地测试构建用 `-WithOptionalPlugins` 额外拷入 5 个可选 dll。不再单独产出“格式扩展包”zip。

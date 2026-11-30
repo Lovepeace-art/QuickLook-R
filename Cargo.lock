@@ -421,7 +421,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qlr-app"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "qlr-core",
  "qlr-platform",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "qlr-core"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "libloading",
  "qlr-plugin-api",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "qlr-platform"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "qlr-core",
  "windows",
@@ -449,25 +449,25 @@ dependencies = [
 
 [[package]]
 name = "qlr-plugin-api"
-version = "1.15.5"
+version = "1.15.6"
 
 [[package]]
 name = "qlr-plugin-demo"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "qlr-plugin-api",
 ]
 
 [[package]]
 name = "qlr-plugin-fidelity"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "qlr-plugin-api",
 ]
 
 [[package]]
 name = "qlr-plugin-font"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "qlr-plugin-api",
  "windows",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "qlr-plugin-image"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "qlr-plugin-api",
  "windows",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "qlr-plugin-office"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "image",
  "qlr-plugin-api",
@@ -493,21 +493,21 @@ dependencies = [
 
 [[package]]
 name = "qlr-plugin-tar"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "qlr-plugin-api",
 ]
 
 [[package]]
 name = "qlr-plugin-textfmt"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "qlr-plugin-api",
 ]
 
 [[package]]
 name = "qlr-render"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "calamine",
  "image",
