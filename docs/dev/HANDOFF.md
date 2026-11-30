@@ -1077,7 +1077,7 @@ media 15 / mediashape 13。
 - **局限/下一步**：字符选区仅纯文本；code/HTML/docx/pptx 仅整篇 Ctrl+C（要扩展需分别为 span 行/rich run/docx/pptx 建 char 映射与命中）；文本区左键拖已改选字；未 bump `Cargo.toml` 版本（发版时三处同步）。
 
 ## 接力说明（2026-11-30 · 格式扩展包：独立可选插件）
-- **背景**：用户 m00829 演化后定：不做 Office 保真，改用**插件补“当前没有内置的常见格式”**，打包为**独立可选“格式扩展包”zip、主安装包不带**；现代图片用系统 WIC（不新增 Rust 依赖）；压缩包只做 tar（零依赖）。
+- **背景**：用户 m00829 演化后定：不做 Office 保真，改用**插件补“当前没有内置的常见格式”**，打包为**独立可选“格式扩展包”zip、主安装包不带**；现代图片与相机 RAW 用系统 WIC（不新增 Rust 依赖；RAW 依赖 Raw Image Extension/相机 WIC 编解码器，缺则回退）；压缩包只做 tar（零依赖）。
 - **完成（标记 1.15.6，未发版）**：新建 5 个插件 crate（根 `Cargo.toml` members 已加）：`crates/qlr-plugin-font`（ttf/otf/ttc/otc，GDI 私有载入画样张）、`crates/qlr-plugin-textfmt`（srt/vtt/ass/ssa/sub/smi/eml/torrent/lnk 文本大纲）、`crates/qlr-plugin-image`（heic/heif/avif，WIC）、`crates/qlr-plugin-tar`（tar 目录列表）、`crates/qlr-plugin-fidelity`（doc/dot/ppt/pot/pps/rtf/xps/oxps 认领扩展名走系统 IPreviewHandler）。`scripts/pack.ps1 -FormatPack` 产 `dist\qlrust-format-pack-1.15.5-win64.zip`（339,220 B）；新增 `packaging/FORMAT_PACK_README.txt`。详见 `docs/dev/LOG.md` 2026-11-30 第二条。
 - **回归**：`cargo test --workspace` 全绿（font 5+1、textfmt 10、image 3、tar 4、fidelity 2 新增；app 87+1、core 90、platform 65+4、render 186+8…）；fmt/clippy(-D warnings) 干净；端到端装载 `loaded=5 extensions=25 errors=[]`，字体 480×480、srt 大纲正常。
-- **局限/下一步**：现代图片依赖系统 HEIF/AV1 编解码（缺回退不支持）；tar 仅未压缩（gz/rar/7z 暂缓）；旧Office保真依赖本机 Office/WPS；woff/woff2 未做；未 bump 版本（发版时三处同步）；扩展包需在 Release 里作为独立资产上传。
+- **局限/下一步**：现代图片/相机 RAW 依赖系统 HEIF/AV1 编解码与 Raw Image Extension（缺回退不支持）；tar 仅未压缩（gz/rar/7z 暂缓）；旧Office保真依赖本机 Office/WPS；woff/woff2 未做；未 bump 版本（发版时三处同步）；扩展包需在 Release 里作为独立资产上传。

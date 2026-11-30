@@ -4160,18 +4160,18 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 ### 已知局限
 字符级选区仅覆盖纯文本（txt/log/md/csv）；code(spans)/HTML(runs)/docx/pptx 只能 Ctrl+C 复制整篇；文本区左键拖动已改为选字（不再整窗拖动）。
 
-## 2026-11-30 · 格式扩展包（独立可选插件）：字体 / 文本类 / 现代图片(WIC) / tar / 旧Office保真（标记 1.15.6，未发版）
+## 2026-11-30 · 格式扩展包（独立可选插件）：字体 / 文本类 / 现代图片+RAW(WIC) / tar / 旧Office保真（标记 1.15.6，未发版）
 
 ### 做什么
 用户 m00829 起演化：不做 Office 保真，改用**插件补“当前没有内置的常见格式”**，打包成**独立可选“格式扩展包”**（主安装包不带、随版本单独下载）。新建 5 个插件 crate，根 `Cargo.toml` members 追加：
 - `crates/qlr-plugin-font`（cdylib+rlib；`EXTENSIONS="ttf;otf;ttc;otc"`）：`read_font_meta` 解析 sfnt `name` 表（ttcf 取首 offset，platform 3>0>1）；`draw_sample` 用 `AddFontResourceExW(FONT_RESOURCE_CHARACTERISTICS(0x10))` 私有载入 + GDI 画字号阶梯 [18,22,28,34,44,56,72]px 样张→DIB→RGBA，`RemoveFontResourceExW` 卸载。
 - `crates/qlr-plugin-textfmt`（cdylib+rlib；`EXTENSIONS="srt;vtt;ass;ssa;sub;smi;eml;torrent;lnk"`）：只导出 `qlr_plugin_text`（render 恒 FAILED）。`subtitle_outline`（srt/vtt 块级 `-->`；ass/ssa 取 `Dialogue:` 字段）、`eml_outline`（头部折叠续行 + base64/QP/multipart 取首个 text/plain）、`torrent_outline`（bencode 解析 name/piece length/files/announce/comment/created by）、`lnk_outline`（SHELL_LINK_HEADER 0x4C + LinkInfo LocalBasePath/CommonPathSuffix + StringData）。
-- `crates/qlr-plugin-image`（cdylib+rlib；`EXTENSIONS="heic;heif;avif"`）：`decode_wic` 走 `CoCreateInstance(CLSID_WICImagingFactory)`→`CreateDecoderFromFilename`→`CreateBitmapScaler`(FANT)→`CreateFormatConverter`(32bppRGBA)→`CopyPixels`；render 内 `CoInitializeEx(APARTMENTTHREADED)`（S_FALSE 也 owned 收尾；RPC_E_CHANGED_MODE 复用不收尾）。
+- `crates/qlr-plugin-image`（cdylib+rlib；`EXTENSIONS="heic;heif;avif;cr2;cr3;nef;nrw;arw;srf;sr2;dng;raf;orf;rw2;pef;raw"`，含相机 RAW）：`decode_wic` 走 `CoCreateInstance(CLSID_WICImagingFactory)`→`CreateDecoderFromFilename`→`CreateBitmapScaler`(FANT)→`CreateFormatConverter`(32bppRGBA)→`CopyPixels`；render 内 `CoInitializeEx(APARTMENTTHREADED)`（S_FALSE 也 owned 收尾；RPC_E_CHANGED_MODE 复用不收尾）。
 - `crates/qlr-plugin-tar`（cdylib+rlib；`EXTENSIONS="tar"`）：`tar_outline_from_reader` 解析 512 字节头（八进制/base-256 尺寸、GNU 'L' 长名、PAX 'x'/'g'、typeflag 5 目录/2 符号链接），MAX_ENTRIES=2000，文本通道输出。
 - `crates/qlr-plugin-fidelity`（cdylib+rlib；`EXTENSIONS="doc;dot;ppt;pot;pps;rtf;xps;oxps"`）：**只认领扩展名**，render 恒 FAILED、无 text；宿主 `ShellBackend`（priority2）在 `has_handler && find_for_path` 时用系统 `IPreviewHandler`（prevhost）保真渲染；无 Office/WPS 则回退不支持。
 
 ### 为什么
-核心零依赖 + 体积预算（ADR-0004 / A8.5）：重解码器/引擎不进主进程主包；用插件把“缺的格式”以可选包形式补齐，用户按需下载。现代图片用系统 WIC（不新增 Rust 依赖）；压缩包先只做零依赖的 tar。插件 ABI 无法托管子窗口，故旧Office保真只能“认领扩展名 + 宿主 shellpreview”。
+核心零依赖 + 体积预算（ADR-0004 / A8.5）：重解码器/引擎不进主进程主包；用插件把“缺的格式”以可选包形式补齐，用户按需下载。现代图片与相机 RAW 都用系统 WIC（不新增 Rust 依赖；RAW 依赖系统 Raw Image Extension/相机 WIC 编解码器，缺则回退）；压缩包先只做零依赖的 tar。插件 ABI 无法托管子窗口，故旧Office保真只能“认领扩展名 + 宿主 shellpreview”。
 
 ### 打包
 `scripts/pack.ps1` 新增 `-FormatPack`：在 `dist\qlrust-format-pack-<ver>-win64\plugins\` 放 5 个 dll（缺则跳过、全缺 throw）+ `packaging\FORMAT_PACK_README.txt` + `SHA256SUMS.txt`，压成 `dist\qlrust-format-pack-<ver>-win64.zip`。主包分支不变（只带 demo/office）。
@@ -4182,4 +4182,4 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 端到端装载：临时集成测试把 `QLR_PLUGIN_DIR` 指向 5 个 dll → `PluginHost::scan` `loaded=5 extensions=25 errors=[]`；字体 `render(arial.ttf,480,480)` 得 480×480 RGBA（921600 B）；临时 `.srt` 的 `plugin.text()` 返回含“Hello subtitle”的大纲。验证后已删除该临时测试文件。
 
 ### 已知局限 / 下一步
-现代图片依赖系统已装 HEIF/AV1 扩展（缺则回退“不支持”）；tar 仅未压缩（gz/bz2/xz/zst/rar/7z 暂缓，后两类需解码器）；旧Office保真依赖目标机装 Office/WPS；字体 woff/woff2 需 brotli 未做；未 bump `Cargo.toml` 版本（发版时三处同步）。
+现代图片/相机 RAW 依赖系统已装 HEIF/AV1 扩展或 Raw Image Extension（缺则回退“不支持”）；tar 仅未压缩（gz/bz2/xz/zst/rar/7z 暂缓，后两类需解码器）；旧Office保真依赖目标机装 Office/WPS；字体 woff/woff2 需 brotli 未做；未 bump `Cargo.toml` 版本（发版时三处同步）。

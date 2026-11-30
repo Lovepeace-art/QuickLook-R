@@ -1,4 +1,4 @@
-//! QLRust 格式扩展插件：**现代图片（HEIC / HEIF / AVIF）**，用 Windows 自带 WIC 解码。
+//! QLRust 格式扩展插件：**现代图片（HEIC / HEIF / AVIF）与相机 RAW**，用 Windows 自带 WIC 解码。
 //!
 //! 为什么单独做插件：这些格式的解码器体积大 / 有授权问题，放进主程序会拖慢发布包。
 //! WIC 是 Windows 自带的图像组件——系统装了 HEIF/AV1 扩展就能解；没装就优雅回退为
@@ -24,8 +24,9 @@ use windows::Win32::System::Com::{
 };
 use windows::core::{Interface, PCWSTR};
 
-const NAME: &[u8] = "格式扩展：现代图片（HEIC/HEIF/AVIF）".as_bytes();
-const EXTS: &[u8] = b"heic;heif;avif";
+const NAME: &[u8] = "格式扩展：现代图片（HEIC/HEIF/AVIF/RAW）".as_bytes();
+// RAW 走系统 WIC（装了“Raw Image Extension”/相机厂商 WIC 编解码器才能解，否则回退失败）。
+const EXTS: &[u8] = b"heic;heif;avif;cr2;cr3;nef;nrw;arw;srf;sr2;dng;raf;orf;rw2;pef;raw";
 
 #[unsafe(no_mangle)]
 pub extern "C" fn qlr_plugin_info() -> QlrPluginInfo {
@@ -192,6 +193,10 @@ mod tests {
         let parsed = qlr_plugin_api::parse_extensions(exts);
         assert!(parsed.contains(&"heic".to_string()));
         assert!(parsed.contains(&"avif".to_string()));
+        // RAW：至少认领常见相机格式（能否解码取决于系统 WIC 编解码器）。
+        assert!(parsed.contains(&"cr2".to_string()));
+        assert!(parsed.contains(&"dng".to_string()));
+        assert!(parsed.contains(&"nef".to_string()));
     }
 
     #[test]
