@@ -4265,3 +4265,12 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 ### 怎么验证
 - `cargo test -p qlr-core -p qlr-platform -p qlr-app` 全绿（core 91、platform 67+4 ignored、app 88+1 ignored）；`cargo clippy --all-targets -D warnings` 零告警；`cargo fmt --all -- --check` 空；`cargo build --release` 通过。
+
+### 2026-12-04 · 插件管理 UI（禁用清单 + 重启生效）
+### 做了什么
+- `crates/qlr-core/src/plugins.rs`：新增 `DISABLED_FILE="plugins.disabled.txt"`；`PluginHost` 增 `disabled: Vec<String>` 字段与 `disabled()`；`scan()` 启动时读清单、命中的 DLL 跳过加载（不报错、不占 MAX_PLUGINS）；新增 `load_disabled(dir)` / `set_plugin_disabled(dir,file_name,bool)`；补单测 `disabled_list_roundtrips_and_scan_skips`。
+- `crates/qlr-app/src/settings.rs`：`Row` 加 `Plugin(usize)`/`OpenPluginDir`；新增「插件」分类（`plugin_rows()`/`plugin_display()`），列出每个已加载 DLL（文件名+接管几种扩展名+启用状态）；点插件行切换启用/禁用（写插件目录 `plugins.disabled.txt`，重启生效）；「打开插件目录」用 `qlr_platform::net::open_url` 打开 `plugins\`。
+### 为什么
+用户（m01857）："插件管理UI可以自己做"。进程内 DLL 运行时无法卸载，只能写禁用清单、重启生效。
+### 怎么验证
+- `cargo test --workspace` 全绿（core 92、platform 67+4、app 88+1…）；clippy(-D warnings)/fmt 干净；`cargo build --release` 通过。

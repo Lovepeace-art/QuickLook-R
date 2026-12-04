@@ -2027,3 +2027,9 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 - `crates/qlr-platform/src/autostart.rs` 只操作 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `QLRust` 值（REG_SZ，数据为**带引号的 exe 路径**，防目录含空格）。
 - 取消时 `RegDeleteValueW` 返回 `ERROR_FILE_NOT_FOUND(2)` 属正常（本来没设），按成功处理。
 - 设置保存时即时增删；启动时再按 `Config::auto_start` 校正一次 exe 路径（换目录/升级后指向新 exe）。`windows` crate 需开 `Win32_System_Registry` feature（`RegOpenKeyExW` 的 `uloptions`、`RegSetValueExW` 的 `reserved` 在 0.62 是 `Option<u32>`，传 `Some(0)`）。
+
+## #199 插件禁用靠"启动时跳过清单"，运行时无法卸载
+- 进程内 DLL `LoadLibrary` 后被占住，改不了名/删不掉；`plugins.disabled.txt`（每行一个 dll 文件名，`#` 注释）在 `PluginHost::scan` 启动时读一次，命中即跳过（不报错、不占 MAX_PLUGINS）。设置页写/删该文件，提示重启生效。
+
+## #200 设置页"插件"分类行按下标引用 `plugins::host()`
+- `Row::Plugin(usize)` 下标索引 `qlr_core::plugins::host().plugins()`（`host()` 进程级 OnceLock，只扫一次）；禁用状态每次 `load_disabled(host.dir())` 现读，保证点完立即反映。别在 `sections()` 里缓存行内容（会与 host 不同步）。

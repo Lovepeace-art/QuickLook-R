@@ -1,5 +1,8 @@
 # 进度（STATUS）
 
+> 更新时间：2026-12-04 · **插件管理 UI**：`crates/qlr-core/src/plugins.rs` 新增 `plugins.disabled.txt` 禁用清单（`DISABLED_FILE`/`load_disabled`/`set_plugin_disabled`，`scan()` 启动跳过被禁用 DLL）；设置页新增「插件」分类，列出已加载插件（DLL 文件名+扩展名数+启用状态），点行切换启用/禁用（重启生效），「打开插件目录」用 `net::open_url`。验证：`cargo test --workspace` 全绿（core 92、platform 67+4、app 88+1），clippy(-D)/fmt 干净，release 构建通过。
+>
+
 > 更新时间：2026-12-04 · **开机自启开关**：`Config` 新增 `auto_start`（默认 false）；`crates/qlr-platform/src/autostart.rs` 新增 `set_auto_start(bool)`（增/删 `HKCU\...\Run\QLRust = "<exe>"`，REG_SZ，取消时不存在也算成功）；设置页「窗口与启动」加「开机自启」开关，保存即时写注册表，启动时按配置校正 exe 路径。验证：core/platform/app 测试全绿（91 / 67+4 / 88+1），clippy(-D)/fmt 干净，release 构建通过。
 >
 

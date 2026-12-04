@@ -1102,3 +1102,8 @@ media 15 / mediashape 13。
 - **背景**：用户 m01857 要求“开机自启设置也可以做出来”。
 - **完成**：`Config::auto_start`（默认 false）；`crates/qlr-platform/src/autostart.rs::set_auto_start(bool)` 增/删 `HKCU\...\Run\QLRust="<exe>"`；`settings.rs` 「窗口与启动」加「开机自启」开关；`boot.rs` 启动时按配置校正 exe 路径。回归：core 91、platform 67+4、app 88+1 全绿，clippy(-D)/fmt 干净。
 - **下一步**：剩余批次按序推进——②插件管理UI ③性能长尾（折行量宽 GetTextExtentExPointW）④自动更新（下载/安装）⑤稳定性专项（多显示器/高DPI/UNC/超大文件）。
+
+### 接力说明（2026-12-04 · 插件管理 UI）
+- 插件禁用只能靠启动时跳过：`crates/qlr-core/src/plugins.rs` 的 `scan()` 读 `plugins/plugins.disabled.txt`（每行一个 dll 文件名），命中的不加载；设置页「插件」分类点一行即写/删该文件，提示"重启后生效"。
+- 进程内 `LoadLibrary` 的 DLL 运行时无法卸载/改名，所以没有"立即卸载"。
+- 「打开插件目录」走 `qlr_platform::net::open_url(dir)`（ShellExecuteW）。

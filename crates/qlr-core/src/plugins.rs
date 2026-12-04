@@ -29,6 +29,12 @@ const MAX_DLL_BYTES: u64 = 64 * 1024 * 1024;
 /// 插件文本输出（大纲）的字节上限，超过就 `free` 后当作没有文本。
 const MAX_TEXT_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
+/// 插件禁用清单的文件名（放在插件目录里，每行一个 DLL 文件名）。
+///
+/// 进程内 DLL 一旦被 `LoadLibrary` 就被占住、没法在运行时改名/删除，所以"禁用插件"
+/// 只能靠**启动时跳过加载**：写一行到这个清单，下次启动就不再加载它，重启后生效。
+pub const DISABLED_FILE: &str = "plugins.disabled.txt";
+
 /// 插件渲染出来的一张图（宿主自己的类型，与 ABI 解耦）。
 #[derive(Clone, Debug)]
 pub struct PluginImage {
@@ -196,6 +202,8 @@ pub struct PluginHost {
     plugins: Vec<Plugin>,
     errors: Vec<String>,
     dir: PathBuf,
+    /// 启动时从 `plugins.disabled.txt` 读到、因而**被跳过**的 DLL 文件名（小写原样）。
+    disabled: Vec<String>,
 }
 
 impl PluginHost {
@@ -203,10 +211,13 @@ impl PluginHost {
     ///
     /// 目录不存在 = 没有插件（正常情况：用户没装插件），不报错。
     pub fn scan(dir: &Path) -> Self {
+        // 禁用清单：启动时读一次，命中的 DLL 不加载（进程内 DLL 无法运行时卸载）。
+        let disabled = load_disabled(dir);
         let mut host = PluginHost {
             plugins: Vec::new(),
             errors: Vec::new(),
             dir: dir.to_path_buf(),
+            disabled: disabled.clone(),
         };
         let Ok(entries) = std::fs::read_dir(dir) else {
             return host;
@@ -225,6 +236,11 @@ impl PluginHost {
         // 只接受 plugins 目录内的真实文件：符号链接指到目录外的一律拒绝（防 DLL 劫持）。
         let dir_canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         for file in files {
+            // 被 plugins.disabled.txt 禁用的：直接跳过，不算错误、也不占 MAX_PLUGINS。
+            let base_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if disabled.iter().any(|d| d.eq_ignore_ascii_case(base_name)) {
+                continue;
+            }
             if host.plugins.len() >= MAX_PLUGINS {
                 host.errors.push(format!(
                     "{}：插件数量已达上限 {MAX_PLUGINS}，已忽略",
@@ -300,6 +316,58 @@ impl PluginHost {
     /// 已注册扩展名总数（去重前）。
     pub fn extension_count(&self) -> usize {
         self.plugins.iter().map(|p| p.extensions.len()).sum()
+    }
+
+    /// 启动时因禁用清单而被跳过的 DLL 文件名。
+    pub fn disabled(&self) -> &[String] {
+        &self.disabled
+    }
+}
+
+/// 读取禁用清单（每行一个 DLL 文件名；忽略空行和 `#` 开头的注释）。
+pub fn load_disabled(dir: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(dir.join(DISABLED_FILE)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// 增/删某个 DLL 的禁用状态，写回 `plugins.disabled.txt`。重启后生效。
+///
+/// 清单空了就删掉文件（保持目录干净）。`file_name` 只取文件名，不接受路径。
+pub fn set_plugin_disabled(dir: &Path, file_name: &str, disabled: bool) -> std::io::Result<()> {
+    let file_name = file_name.trim();
+    if file_name.is_empty() {
+        return Ok(());
+    }
+    let mut names = load_disabled(dir);
+    let exists = names.iter().any(|n| n.eq_ignore_ascii_case(file_name));
+    if disabled && !exists {
+        names.push(file_name.to_string());
+    } else if !disabled && exists {
+        names.retain(|n| !n.eq_ignore_ascii_case(file_name));
+    }
+    names.sort();
+    let path = dir.join(DISABLED_FILE);
+    if names.is_empty() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    } else {
+        let mut body = String::from(
+            "# 每行一个插件 DLL 文件名（如 qlr_plugin_demo.dll）即禁用；删掉这行/本文件即恢复。\n",
+        );
+        for n in &names {
+            body.push_str(n);
+            body.push('\n');
+        }
+        std::fs::write(&path, body)
     }
 }
 
@@ -484,6 +552,29 @@ mod tests {
             "错误信息应说明是 DLL 过大：{:?}",
             host.errors()
         );
+        std::fs::remove_file(&file).ok();
+    }
+
+    #[test]
+    fn disabled_list_roundtrips_and_scan_skips() {
+        let dir = temp_dir("disabled");
+        let file = dir.join("demo.dll");
+        std::fs::write(&file, b"not a PE file").unwrap();
+        // 加进禁用清单 → scan 直接跳过，连 load 都不尝试（不产生 errors）。
+        set_plugin_disabled(&dir, "demo.dll", true).expect("写禁用清单");
+        assert!(load_disabled(&dir).iter().any(|n| n == "demo.dll"));
+        let host = PluginHost::scan(&dir);
+        assert!(host.plugins().is_empty());
+        assert!(
+            host.errors().is_empty(),
+            "禁用插件不应尝试加载：{:?}",
+            host.errors()
+        );
+        assert_eq!(host.disabled().len(), 1);
+        assert_eq!(host.disabled()[0], "demo.dll");
+        // 取消禁用 → 清单空、文件被删。
+        set_plugin_disabled(&dir, "demo.dll", false).expect("清禁用清单");
+        assert!(load_disabled(&dir).is_empty());
         std::fs::remove_file(&file).ok();
     }
 }

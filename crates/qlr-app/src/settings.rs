@@ -77,6 +77,10 @@ enum Row {
     AutoReload,
     /// 开机自动启动（点一下开/关）。写回 `Config::auto_start`，即时增删注册表 Run 项。
     AutoStart,
+    /// 某个已加载插件（按下标索引 `qlr_core::plugins::host().plugins()`）。点一下切换启用/禁用。
+    Plugin(usize),
+    /// 打开插件目录（点一下用资源管理器打开）。
+    OpenPluginDir,
     Note(&'static str),
 }
 
@@ -153,6 +157,11 @@ fn sections() -> Vec<Section> {
     });
 
     secs.push(Section {
+        title: "插件",
+        rows: plugin_rows(),
+    });
+
+    secs.push(Section {
         title: "更新",
         rows: vec![
             Row::UpdateCheck,
@@ -187,6 +196,53 @@ fn sections() -> Vec<Section> {
     });
 
     secs
+}
+
+/// “插件”分类的行：每个已加载插件一行 + “打开插件目录” + 说明。
+///
+/// 插件是进程内 DLL，运行时无法卸载，所以这里只控制**下次启动**是否加载
+/// （写 `plugins.disabled.txt`）。行按下标引用 `qlr_core::plugins::host()` 的列表。
+fn plugin_rows() -> Vec<Row> {
+    let host = qlr_core::plugins::host();
+    let mut rows: Vec<Row> = (0..host.plugins().len()).map(Row::Plugin).collect();
+    if rows.is_empty() {
+        rows.push(Row::Note(
+            "（插件目录里没有加载到插件；把 DLL 放进 plugins\\ 后重启即可）",
+        ));
+    }
+    rows.push(Row::OpenPluginDir);
+    rows.push(Row::Note(
+        "点插件行切换启用/禁用（写 plugins.disabled.txt，重启后生效）。",
+    ));
+    rows.push(Row::Note(
+        "被禁用的插件启动时不再加载；删掉该行或该文件即恢复。",
+    ));
+    rows
+}
+
+/// 插件行的左右两列文字：`（DLL 文件名（接管几种扩展名）, 启用状态）`。
+fn plugin_display(i: usize) -> (String, String) {
+    let host = qlr_core::plugins::host();
+    let Some(p) = host.plugins().get(i) else {
+        return ("    （插件已卸载）".to_string(), String::new());
+    };
+    let fname = p
+        .file()
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("（未知）");
+    let disabled = qlr_core::plugins::load_disabled(host.dir())
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(fname));
+    let state = if disabled {
+        "已禁用 · 重启生效"
+    } else {
+        "已启用"
+    };
+    (
+        format!("    {fname}（{} 种）", p.extensions().len()),
+        state.to_string(),
+    )
 }
 
 /// 设置窗客户区宽度（物理像素）：左栏 + 右侧内容区（够放左名称 + 172 DIP 值列）。
@@ -460,6 +516,23 @@ fn paint(hwnd: HWND) {
                     Row::AutoStart => out.push((
                         "    开机自启".to_string(),
                         if ui.auto_start { "开" } else { "关" }.to_string(),
+                        window::TextStyle::Normal,
+                        window::TextStyle::Code,
+                        false,
+                    )),
+                    Row::Plugin(i) => {
+                        let (left, right) = plugin_display(i);
+                        out.push((
+                            left,
+                            right,
+                            window::TextStyle::Normal,
+                            window::TextStyle::Code,
+                            false,
+                        ));
+                    }
+                    Row::OpenPluginDir => out.push((
+                        "    打开插件目录".to_string(),
+                        "打开".to_string(),
                         window::TextStyle::Normal,
                         window::TextStyle::Code,
                         false,
@@ -749,6 +822,55 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
                         "开机自启：{}",
                         if ui.auto_start { "开" } else { "关" }
                     ));
+                }
+            });
+            window::invalidate(hwnd);
+            return;
+        }
+        // 插件：点一下切换启用/禁用（写 plugins.disabled.txt，重启后生效）。
+        Row::Plugin(i) => {
+            let host = qlr_core::plugins::host();
+            let dir = host.dir().to_path_buf();
+            if let Some(p) = host.plugins().get(i) {
+                let fname = p
+                    .file()
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let cur = qlr_core::plugins::load_disabled(&dir)
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&fname));
+                let res = qlr_core::plugins::set_plugin_disabled(&dir, &fname, !cur);
+                let next = if cur { "已启用" } else { "已禁用" };
+                UI.with(|cell| {
+                    if let Some(ui) = cell.borrow_mut().as_mut() {
+                        ui.editing = None;
+                        ui.message = Some(match res {
+                            Ok(()) => format!("插件「{fname}」：{next}（重启后生效）"),
+                            Err(e) => format!("写入插件禁用清单失败：{e}"),
+                        });
+                    }
+                });
+            }
+            window::invalidate(hwnd);
+            return;
+        }
+        // 打开插件目录：用资源管理器打开 `plugins\`。
+        Row::OpenPluginDir => {
+            let dir = qlr_core::plugins::host()
+                .dir()
+                .to_string_lossy()
+                .into_owned();
+            let ok = qlr_platform::net::open_url(&dir);
+            UI.with(|cell| {
+                if let Some(ui) = cell.borrow_mut().as_mut() {
+                    ui.editing = None;
+                    ui.message = Some(if ok {
+                        format!("已打开插件目录：{dir}")
+                    } else {
+                        format!("打不开插件目录：{dir}")
+                    });
                 }
             });
             window::invalidate(hwnd);
