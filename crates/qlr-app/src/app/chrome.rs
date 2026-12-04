@@ -551,8 +551,8 @@ pub(crate) fn scrollbar_drag_at(hwnd: HWND, lparam: LPARAM) -> bool {
     true
 }
 
-/// 顶栏是否显示"缩小 / 放大"按钮：只有文本类与 Office（文本/文档/演示/表格）需要调字号；
-/// 图片 / PDF 用右键拖拽或滚轮缩放，不在顶栏给按钮。
+/// 顶栏是否显示"缩小 / 放大"按钮：**只有文本类**（文本/Markdown/HTML/代码，它们都是
+/// `Canvas::Text`）才按字号真缩放。图片/PDF/Office 不再在顶栏给按钮（窗口大小用鼠标拖边即可）。
 fn zoom_available() -> bool {
     with_state(|s| {
         s.last_path
@@ -561,16 +561,26 @@ fn zoom_available() -> bool {
             .map(|k| {
                 matches!(
                     k,
-                    format::Kind::Text
-                        | format::Kind::Markdown
-                        | format::Kind::Document
-                        | format::Kind::Presentation
-                        | format::Kind::Sheet
+                    format::Kind::Text | format::Kind::Markdown | format::Kind::Html
                 )
             })
             .unwrap_or(false)
     })
     .unwrap_or(false)
+}
+
+/// 顶栏"放大/缩小文字"：只改文本类字号（窗口不变），改完清折行缓存并按新宽度重排。
+///
+/// 字号由 `window::set_text_zoom_permille` 全局持有（文本绘制与折行测量同源读它），
+/// 这里只需调整倍数；折行缓存按"行号"存且量宽按旧字号算过，必须先清掉再重绘。
+fn adjust_text_zoom(hwnd: HWND, factor: f32) {
+    let before = window::text_zoom_permille();
+    let target = (before as f32 * factor).round() as u32;
+    let after = window::set_text_zoom_permille(target);
+    if after != before {
+        with_state(|s| s.wrap_cache.clear());
+        window::invalidate(hwnd);
+    }
 }
 
 /// 顶栏/目录/滚动条的点击。返回 `true` 表示这次点击已被消费（不要再去拖窗口）。
@@ -629,11 +639,11 @@ pub(crate) fn on_chrome_click(hwnd: HWND, lparam: LPARAM) -> bool {
             let has_page = with_state(|s| s.pages.is_some()).unwrap_or(false);
             let (zoom_out, zoom_in) = window::chrome_zoom_rects(client, has_page);
             if point_in(x, y, zoom_in) {
-                super::input::set_zoom(1.25);
+                adjust_text_zoom(hwnd, 1.25);
                 return true;
             }
             if point_in(x, y, zoom_out) {
-                super::input::set_zoom(0.8);
+                adjust_text_zoom(hwnd, 0.8);
                 return true;
             }
         }

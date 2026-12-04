@@ -949,6 +949,8 @@ pub(crate) fn set_content(content: Option<Arc<Canvas>>) {
         s.sheet_resize = None;
         // 折行缓存是按"行号"存的，换内容必须整本作废（否则会拿旧文件的折行结果画新文件）。
         s.wrap_cache.clear();
+        // 换文件把文本字号缩放复位到 100%：不同文件不该继承上一个的缩放。
+        qlr_platform::window::set_text_zoom_permille(1000);
         // docx：拿到实际页数后补进 `State.pages`，并把当前页码夹到合法范围。
         if let Some(total) = doc_pages {
             s.pages = Some(total.max(1));

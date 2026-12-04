@@ -153,17 +153,21 @@ pub fn create_preview_window(class: &str, title: &str) -> windows::core::Result<
 /// 创建设置窗口（1.0.7）：**普通可激活窗口**（带标题栏、能收键盘）。
 ///
 /// 和预览窗刻意相反：预览窗 `WS_EX_NOACTIVATE` 是为了不抢资源管理器的焦点，
-/// 而设置页必须拿焦点才能"点一行、直接按新键"。样式用 `WS_OVERLAPPED | WS_CAPTION |
-/// WS_SYSMENU`（0x00C00000 | 0x00080000 | 0x00080000 的常见组合）：
-/// 有标题栏和关闭按钮，但不允许改大小（设置项是固定行数的两列表格）。
+/// 而设置页必须拿焦点才能"点一行、直接按新键"。样式用 `WS_CAPTION | WS_SYSMENU`：
+/// 有标题栏和关闭按钮，但不允许改大小。
+///
+/// 1.15.6：改用 `WS_EX_APPWINDOW | WS_EX_TOPMOST`——`WS_EX_TOOLWINDOW` 会让设置窗
+/// **不出现在任务栏**（用户报障"设置页打开时任务栏没有显示"），并在创建时即置顶
+/// （用户要求"设置直接置顶"）。APPWINDOW 强制出任务栏按钮，TOPMOST 让其常在最前。
 pub fn create_settings_window(class: &str, title: &str) -> windows::core::Result<HWND> {
-    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+    const WS_EX_TOPMOST: u32 = 0x0000_0008;
     const WS_CAPTION: u32 = 0x00C0_0000; // WS_BORDER | WS_DLGFRAME
     const WS_SYSMENU: u32 = 0x0008_0000;
     create_window(
         class,
         title,
-        WINDOW_EX_STYLE(WS_EX_TOOLWINDOW),
+        WINDOW_EX_STYLE(WS_EX_APPWINDOW | WS_EX_TOPMOST),
         WINDOW_STYLE(WS_CAPTION | WS_SYSMENU),
     )
 }

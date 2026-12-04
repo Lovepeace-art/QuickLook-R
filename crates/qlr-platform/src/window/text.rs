@@ -3,6 +3,7 @@
 //! 每块只多一行 `use super::*;`，函数体一字未改。
 
 use super::*;
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows::Win32::Graphics::Gdi::{CreatePen, LineTo, MoveToEx, PS_SOLID};
 
 /// 文本客户区的底色（不透明）。文本预览不再走亚克力：亚克力会把字和背景混色，
@@ -14,9 +15,35 @@ pub fn text_padding_top() -> i32 {
     dpi::cpx(16)
 }
 
+/// 运行时"文字缩放"（千分比，1000 = 100%）。**只**作用于文本/Markdown/代码/HTML 的字号与
+/// 行高，不影响图片/PDF/Office。顶栏"放大/缩小文字"按钮改的就是它。
+///
+/// 为什么不复用 `dpi::cpx`：cpx 还被表格/目录/PPT 等共用，动它会把这些一起缩放；
+/// 用户要的是"文本类型文件里边的文字放大缩小"，所以单独留一个只给文本用的倍数。
+static TEXT_ZOOM_PERMILLE: AtomicU32 = AtomicU32::new(1000);
+
+/// 当前文字缩放（千分比）。
+pub fn text_zoom_permille() -> u32 {
+    TEXT_ZOOM_PERMILLE.load(Ordering::Relaxed)
+}
+
+/// 设置文字缩放（千分比），夹到 50%–400%，并清字体缓存让下次按新字号重建。
+pub fn set_text_zoom_permille(p: u32) -> u32 {
+    let p = p.clamp(500, 4000);
+    TEXT_ZOOM_PERMILLE.store(p, Ordering::Relaxed);
+    fonts_invalidate();
+    p
+}
+
+/// 把像素值按当前文字缩放倍数换算（行高/字号都过它）。
+fn zoom_px(v: i32) -> i32 {
+    (v as i64 * TEXT_ZOOM_PERMILLE.load(Ordering::Relaxed) as i64 / 1000) as i32
+}
+
 /// 文本行高（像素）。**必须与 `qlr-app` 的 `line_height()` 一致**：那边用它算可见行数。
+/// 随文字缩放一起变，两处继续同源，可见行数才不会和实际行距错位。
 pub fn line_height() -> i32 {
-    dpi::cpx(24)
+    zoom_px(dpi::cpx(24)).max(1)
 }
 
 /// 行号栏宽度（像素）。行号靠右对齐画在这一栏里，正文从栏右侧开始。
@@ -98,7 +125,7 @@ impl TextStyle {
             TextStyle::Keyword | TextStyle::Str | TextStyle::Comment | TextStyle::Number => 14,
             _ => 15,
         };
-        dpi::cpx(dip)
+        zoom_px(dpi::cpx(dip)).max(1)
     }
 
     pub(crate) fn weight(self) -> i32 {

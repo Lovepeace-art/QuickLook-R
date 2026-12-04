@@ -121,13 +121,13 @@ fn sections_with(query: &str) -> Vec<Section> {
         "按住它移动鼠标 = 放大镜；按住它滚轮 = 调整倍数（1.5×–8×）",
     ));
     shortcut.push(Row::Note(
-        "左键拖动 = 移动窗口；画面比窗口大时拖动 = 平移画面",
+        "左键拖动 = 移动窗口（文本/图片/PDF 都能拖）；放大后的画面用方向键・PageUp·PageDown 平移",
     ));
     shortcut.push(Row::Note(
-        "右键拖动 = 图片/PDF 缩放；文本/Markdown 上 = 按行滚动",
+        "右键上下拖 = 文本/Markdown 按行滚动（图片/PDF 的右键缩放已取消）",
     ));
     shortcut.push(Row::Note(
-        "滚轮 = 文本滚动；图片/PDF 缩放或上下滚动，到边翻页",
+        "滚轮 = 文本上下滚（一格 3 行）；图片放得下时缩放、放大后可上下滑；PDF 页内滚动、到边翻页",
     ));
     secs.push(Section {
         title: "快捷键",
