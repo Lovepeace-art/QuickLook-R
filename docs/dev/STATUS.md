@@ -1,5 +1,8 @@
 # 进度（STATUS）
 
+> 更新时间：2026-12-04 · **设置界面重构（快捷键/高级/格式后端/插件/更新与启动）+ 格式后端类型扩展 + 顶栏文本/office 缩放按钮（1.15.6）**：①设置分页由 11 组压缩为 5 组——「快捷键」= 全局/浏览 9 个动作 + 放大镜/鼠标说明；「高级」= 图片缩放 + 预渲染性能；「格式后端」= 新增搜索框按类型名实时过滤；「插件」；「更新与启动」= 更新/置顶/热键/开机自启/内容缩放/自动重载。②`crates/qlr-core/src/config.rs` `BACKEND_KINDS` 由 4 项扩为 11 项（新增 图片/文本/Markdown/SVG/HTML/音频/视频/表格/文档/演示文稿/PDF，均可原生/保真切换）。③设置窗口高度按最长分类动态计算并夹到 `window::work_area`。④内置顶栏在页码左侧新增「− / +」缩放按钮（文本/Markdown/文档/演示文稿/表格启用），调 `input::set_zoom(0.8/1.25)`。验证：`cargo fmt/check/clippy(-D warnings)` 干净，`cargo test --workspace` 全绿 0 failed（app 90+1、core 94、platform 68+4、render 186+8…）；`pack.ps1 -Version 1.15.6` 出包 `dist\qlrust-1.15.6-win64.zip`（6,705,860 B，exe 4,217,344 B / 1.15.6.0）。局限：office「放大」为整页缩放非改字号；设置页未加滚动（5 组一屏已够）；真机视觉待用户验收。
+>
+
 > 更新时间：2026-12-04 · **插件管理 UI**：`crates/qlr-core/src/plugins.rs` 新增 `plugins.disabled.txt` 禁用清单（`DISABLED_FILE`/`load_disabled`/`set_plugin_disabled`，`scan()` 启动跳过被禁用 DLL）；设置页新增「插件」分类，列出已加载插件（DLL 文件名+扩展名数+启用状态），点行切换启用/禁用（重启生效），「打开插件目录」用 `net::open_url`。验证：`cargo test --workspace` 全绿（core 92、platform 67+4、app 88+1），clippy(-D)/fmt 干净，release 构建通过。
 >
 

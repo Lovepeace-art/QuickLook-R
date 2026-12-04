@@ -1118,3 +1118,7 @@ media 15 / mediashape 13。
 - **背景**：用户 m01857“稳定性可以继续做”；此前接力的“下一步：稳定性专项（多显示器/高DPI/UNC/超大文件）”。
 - **完成**：四类护栏核查确认在 1.8.3/1.0.13 已就位（多显示器 `window/mod.rs::work_area`+`clamp_into`、高DPI `dpi.rs` PerMonitorV2、长路径 manifest `longPathAware`、超大文件 sniff 512B / READ_LIMIT 8MB / MAX_LINES 200k / MAX_IMAGE_PIXELS 50M）；本次补唯一缺口——`net::download_to_file` 失败删半成品 + 新增 `download_rejects_bad_url_without_creating_file` 单测。验证 platform `--lib` 68 passed / 4 ignored，fmt/clippy(-D) 干净。
 - **下一步**：①-⑤ 全部完成；用户真机验收 1.15.6（含可选插件）后再打 tag/正式发布；设置项内容待用户调整一版后统一排布。
+
+## 接力说明（2026-12-04 · 设置界面重构 + 顶栏缩放 1.15.6）
+
+设置分页已合并为 5 组（快捷键/高级/格式后端/插件/更新与启动），`BACKEND_KINDS` 扩到 11 类型，格式后端页新增搜索框；内置顶栏对文本/office 在页码左侧加「− / +」缩放（`input::set_zoom`）。测试/打包/版本见 STATUS 同日横幅。下一步：交用户实机验收；如需继续可给设置页加滚动、office 真逐字号缩放。

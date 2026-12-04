@@ -4304,3 +4304,21 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 ### 怎么验证
 - `cargo test -p qlr-platform --lib` = 68 passed / 4 ignored（含新 `download_rejects_bad_url_without_creating_file`）；`cargo fmt --all -- --check` 空；`cargo clippy --all-targets -p qlr-platform -p qlr-core -p qlr-app -- -D warnings` 零告警。
 
+
+## 2026-12-04 · 设置界面重构 + 格式后端扩展 + 顶栏文本/office 缩放（1.15.6）
+
+### 做了什么
+- 设置页 11 组合并为 5 组：快捷键（全局/浏览 9 个动作 + 放大镜/鼠标说明）、高级（图片缩放 + 预渲染）、格式后端（新增搜索框 + 11 类型）、插件、更新与启动（更新/置顶/热键/开机自启/内容缩放/自动重载）。
+- `crates/qlr-core/src/config.rs` `BACKEND_KINDS` 4→11：新增 图片/文本/Markdown/SVG/HTML/音频/视频/表格（原已有 文档/演示文稿/PDF），每类可原生↔保真切换（`backend.rs::resolve` 复用 `prefers_shell`）。
+- 设置窗口高度按当前最长分类动态计算，并用 `window::work_area` 夹到工作区内。
+- 平台 `window/chrome.rs` 新增 `ChromeButton::ZoomIn/ZoomOut`、`Chrome.zoom`、`chrome_zoom_rects`；应用 `app/chrome.rs` 新增 `zoom_available()`，对 Text/Markdown/Document/Presentation/Sheet 在页码左侧显示「− / +」，点击调 `input::set_zoom(0.8/1.25)`。
+
+### 为什么
+- 用户要求把四组扁平设置合并成「快捷键/高级/更新与启动」，格式后端要覆盖所有已支持类型并支持搜索，文本/office 顶栏要有快捷字号缩放。
+
+### 怎么验证
+- `cargo fmt --all` 通过；`cargo check/clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 90+1ignored、core 94、platform 68+4、plugin-api 4、demo 7、tar 2、textfmt 5+1、image 3、office 11、fidelity 4、font 10、render 186+8、fuzz 1、malformed 9）；新增单测 `backend_section_has_search_and_filters`、`sections_group_into_five_pages`。
+- `pack.ps1 -Version 1.15.6` → `dist\qlrust-1.15.6-win64.zip` 6,705,860 B，exe 4,217,344 B（1.15.6.0）。
+
+### 已知未做
+- office「放大」为整页/窗口缩放，非逐字号；设置页未加垂直滚动（当前 5 组一屏可容）；真机视觉待用户验收。
