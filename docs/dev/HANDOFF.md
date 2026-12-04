@@ -1122,3 +1122,8 @@ media 15 / mediashape 13。
 ## 接力说明（2026-12-04 · 设置界面重构 + 顶栏缩放 1.15.6）
 
 设置分页已合并为 5 组（快捷键/高级/格式后端/插件/更新与启动），`BACKEND_KINDS` 扩到 11 类型，格式后端页新增搜索框；内置顶栏对文本/office 在页码左侧加「− / +」缩放（`input::set_zoom`）。测试/打包/版本见 STATUS 同日横幅。下一步：交用户实机验收；如需继续可给设置页加滚动、office 真逐字号缩放。
+## 接力说明（2026-12-04 · 设置窗置顶/进任务栏 + 文本真字号缩放）
+
+- 已完成并本地打包 1.15.6（未 push、未发布 GitHub）。当前 `main` 最新提交 `03d5918`（缩放换文件复位修正），其前 `9a7a69e`（本轮主改动），再前 `35fa36e`（1.15.6 设置重构）。
+- 关键落点：`qlr-platform/src/window/text.rs` 的 `TEXT_ZOOM_PERMILLE` + `text_zoom_permille/set_text_zoom_permille`；`qlr-platform/src/window/mod.rs::create_settings_window` 的 `WS_EX_APPWINDOW|WS_EX_TOPMOST`；`qlr-app/src/app/chrome.rs::zoom_available/adjust_text_zoom`；`qlr-app/src/app/show.rs` 换文件才复位缩放。
+- 待办：真机验收文本缩放与设置页置顶/任务栏；如需发版再决定 push + `gh release`。

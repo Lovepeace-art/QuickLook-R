@@ -1,5 +1,8 @@
 # 进度（STATUS）
 
+> 更新时间：2026-12-04 · **设置窗进任务栏+置顶、顶栏±改文本类真字号缩放（1.15.6 续修）**：①设置窗 `crates/qlr-platform/src/window/mod.rs::create_settings_window` 扩展样式 `WS_EX_TOOLWINDOW` → `WS_EX_APPWINDOW|WS_EX_TOPMOST`——恢复任务栏按钮并创建即置顶（用户报障"设置页打开时任务栏没有显示"，要求"设置直接置顶"）。②内置顶栏「− / +」仅对文本类（文本/Markdown/HTML/代码 = `Canvas::Text`）显示，改为**真字号缩放**：`crates/qlr-platform/src/window/text.rs` 新增 `TEXT_ZOOM_PERMILLE`（默认 1000）+ `text_zoom_permille()`/`set_text_zoom_permille()`（clamp 50%–400%），`TextStyle::height()` 与 `line_height()` 随缩放，`crates/qlr-app/src/app/chrome.rs::adjust_text_zoom` 改倍数后清折行缓存 + `fonts_invalidate` + invalidate 重排；图片/PDF/Office 不再显示该按钮（窗口尺寸用鼠标拖边）。③文本缩放仅在**真正换文件**时复位 100%（`show.rs` 比较 `last_path`），拖边改尺寸的重渲染保留缩放。④更新设置页过期说明：右键拖动不再缩放图片/PDF（仅文本按行滚动）、滚轮行为、左键拖动仅移动窗口。验证：`cargo fmt/check/clippy(-D warnings)` 干净；`cargo test --workspace` 全绿 0 failed（app 90+1、core 94、platform 68+4、render 186+8…）；`pack.ps1 -Version 1.15.6` 重出 `dist\qlrust-1.15.6-win64.zip`（6,706,688 B，exe 4,219,392 B / 1.15.6.0）。局限：文本缩放为全局单值（非按文件记忆），换文件即回 100%。
+>
+
 > 更新时间：2026-12-04 · **设置界面重构（快捷键/高级/格式后端/插件/更新与启动）+ 格式后端类型扩展 + 顶栏文本/office 缩放按钮（1.15.6）**：①设置分页由 11 组压缩为 5 组——「快捷键」= 全局/浏览 9 个动作 + 放大镜/鼠标说明；「高级」= 图片缩放 + 预渲染性能；「格式后端」= 新增搜索框按类型名实时过滤；「插件」；「更新与启动」= 更新/置顶/热键/开机自启/内容缩放/自动重载。②`crates/qlr-core/src/config.rs` `BACKEND_KINDS` 由 4 项扩为 11 项（新增 图片/文本/Markdown/SVG/HTML/音频/视频/表格/文档/演示文稿/PDF，均可原生/保真切换）。③设置窗口高度按最长分类动态计算并夹到 `window::work_area`。④内置顶栏在页码左侧新增「− / +」缩放按钮（文本/Markdown/文档/演示文稿/表格启用），调 `input::set_zoom(0.8/1.25)`。验证：`cargo fmt/check/clippy(-D warnings)` 干净，`cargo test --workspace` 全绿 0 failed（app 90+1、core 94、platform 68+4、render 186+8…）；`pack.ps1 -Version 1.15.6` 出包 `dist\qlrust-1.15.6-win64.zip`（6,705,860 B，exe 4,217,344 B / 1.15.6.0）。局限：office「放大」为整页缩放非改字号；设置页未加滚动（5 组一屏已够）；真机视觉待用户验收。
 >
 

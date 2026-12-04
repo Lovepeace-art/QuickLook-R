@@ -4322,3 +4322,16 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 ### 已知未做
 - office「放大」为整页/窗口缩放，非逐字号；设置页未加垂直滚动（当前 5 组一屏可容）；真机视觉待用户验收。
+## 2026-12-04 · 设置窗进任务栏+置顶、顶栏±改文本类真字号缩放（1.15.6 续修）
+
+做了什么：
+- 设置窗扩展样式 `WS_EX_TOOLWINDOW` → `WS_EX_APPWINDOW|WS_EX_TOPMOST`（`qlr-platform/window/mod.rs::create_settings_window`），恢复任务栏按钮并创建即置顶。
+- `qlr-platform/window/text.rs` 增 `TEXT_ZOOM_PERMILLE` + `text_zoom_permille()/set_text_zoom_permille()`（clamp 50%–400%），`TextStyle::height()` 与 `line_height()` 随缩放；`qlr-app/app/chrome.rs::adjust_text_zoom` 改倍数→清折行缓存+`fonts_invalidate`+invalidate；`zoom_available()` 收窄为 Text/Markdown/Html。
+- 文本缩放仅在真正换文件时复位（`show.rs` 比较 `last_path`）；`set_content` 不再无条件复位。
+- `settings.rs` 更新过期说明三条（右键滚动/滚轮/左键拖动）。
+
+为什么：用户报“设置页打开任务栏没显示”并要求设置直接置顶；顶栏 ± 几乎全失效，且用户要的是文本文件里文字放大缩小、窗口尺寸用鼠标拖动即可；旧说明“右键拖动缩放”已失效。
+
+怎么验证：`cargo fmt/check/clippy(-D warnings)` 干净；`cargo test --workspace` 全绿 0 failed（app 90+1 / core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.6` 出包 `dist\qlrust-1.15.6-win64.zip` 6,706,688 B / exe 4,219,392 B / 1.15.6.0。
+
+已知未做：文本缩放为全局单值，换文件回 100%（未按文件记忆）；真机视觉待用户验收。
