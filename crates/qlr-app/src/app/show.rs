@@ -819,6 +819,11 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
     // 这期间旧处理器已经卸掉、新的一帧还没来，整窗重画就会露出占位文字页（割裂感）。
     let hold = shell_wanted && with_state(|s| s.visible && s.last_path.is_some()).unwrap_or(false);
     with_state(|s| s.hold_frame = hold);
+    // 文本字号缩放只在“真正换文件”时复位到 100%；同一文件的重渲染（拖边改尺寸等）保留当前缩放。
+    let prev_path = with_state(|s| s.last_path.clone()).flatten();
+    if prev_path.as_deref() != target.as_deref() {
+        window::set_text_zoom_permille(1000);
+    }
     with_state(|s| s.last_path = target.clone());
     // 留一条可断言的日志：验证脚本靠"这一行出现在 `SHELL 预览已接管` 之前"证明上面那个顺序。
     if let Some(p) = target.as_deref() {
