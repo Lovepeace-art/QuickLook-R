@@ -4274,3 +4274,16 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 用户（m01857）："插件管理UI可以自己做"。进程内 DLL 运行时无法卸载，只能写禁用清单、重启生效。
 ### 怎么验证
 - `cargo test --workspace` 全绿（core 92、platform 67+4、app 88+1…）；clippy(-D warnings)/fmt 干净；`cargo build --release` 通过。
+
+---
+
+## 2026-12-04 · 自动更新支持下载与校验安装包
+
+### 做什么
+- `crates/qlr-core/src/update.rs`：`UpdateManifest` 增 `download_url`/`size`；`RawManifest` 增 `assets`（`RawAsset{name,browser_download_url,size,digest}`），`parse` 优先挑名字含 `win64` 的 `.zip` 资产作为直链，`digest` 形如 `sha256:...` 时归一化为 `sha256`；新增纯 Rust `sha256_hex()`（零依赖）。补单测：`sha256_matches_reference_vectors`、`github_assets_pick_win64_zip`。
+- `crates/qlr-platform/src/net.rs`：新增 `download_to_file(url,dest,timeout_ms,max_bytes) -> Result<u64,String>`（WinHttp 流式写盘、跟随 302 重定向 `WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS`、超上限中止并删除半成品）。
+- `crates/qlr-app/src/app/update.rs`：手动检查（`check_or_open`/`manual_check`）发现新版本且清单带直链时，后台 `download_to_file` → 有 `sha256` 则校验 → 打开 `updates` 目录并托盘提示；校验失败/下载失败回退打开下载页。启动静默检查仍只提示、不自动下载。
+
+### 为什么
+用户（m01857）：“自动更新可以继续做”。原实现只“检查→打开下载页”，无法下载/安装。因**无代码签名、in-process 内容**，仍**不静默自替换**：下载到 `data_dir\updates\` 后由用户退出解压覆盖。
+

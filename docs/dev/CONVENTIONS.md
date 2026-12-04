@@ -2033,3 +2033,10 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 
 ## #200 设置页"插件"分类行按下标引用 `plugins::host()`
 - `Row::Plugin(usize)` 下标索引 `qlr_core::plugins::host().plugins()`（`host()` 进程级 OnceLock，只扫一次）；禁用状态每次 `load_disabled(host.dir())` 现读，保证点完立即反映。别在 `sections()` 里缓存行内容（会与 host 不同步）。
+
+## #201 自动更新只“下载到 updates 目录”，绝不静默自替换
+- 本项目无代码签名、预览内容是 in-process 的，进程内替换 exe/被占 dll 会坏。`crates/qlr-app/src/app/update.rs` 只下载安装包到 `qlr_core::paths::data_dir()/updates/`、校验、打开目录，让用户退出后手动解压覆盖。
+- 下载走 `crates/qlr-platform/src/net.rs::download_to_file`：WinHttp 流式写盘（64KB/块），必须 `WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY(108), &WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS(0))` 才能跟随 GitHub 资产 302；超 `max_bytes` 中止并 `remove_file` 半成品。
+
+## #202 GitHub releases/latest 的资产解析
+- `assets[].browser_download_url` 才是直链，`html_url` 只是发布页；挑资产优先 `name` 含 `win64` 的 `.zip`，退化到任意 `.zip`、再退化到首个有 url 的资产。`digest` 字段形如 `"sha256:<hex>"`，剥前缀转小写进 `sha256`。`sha256_hex` 为自写纯 Rust 实现（不引第三方）。

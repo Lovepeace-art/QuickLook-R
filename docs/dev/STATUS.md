@@ -1803,3 +1803,9 @@ PDF 每次预览把全文件读 3 遍、md/html 全文排版、锁中毒三套�
   `target\release\UserData\logs\app.log` 的 `WRAP` / `SLOWWRAP` 行。
 - 新增夹具 `target/bench-text/longlines.txt`（25,240,000 B，6648 行 × 约 340 字）——原来没有
   "长段落"这类文档的夹具，`big_100mb.txt` 全是短行，量不出这个问题。
+
+---
+
+## 2026-12-04 · 自动更新下载/校验（1.15.6 未发版）
+- `UpdateManifest` 增直链资产 `download_url`/`size`（GitHub `assets` 优先 `win64` zip，`digest`→sha256）；`net::download_to_file` 流式下载（跟随 302）；手动检查发现新版本即下载到 `data_dir\updates\` 并 SHA256 校验，失败回退下载页。仍**不静默自替换**（无签名 + in-process）。
+- 回归：`cargo test -p qlr-core -p qlr-platform -p qlr-app` → core 94、platform 67+4 ignored、app 88+1 ignored 全绿；clippy(-D)/fmt 干净。

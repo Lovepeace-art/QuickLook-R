@@ -66,6 +66,12 @@ unsafe extern "system" {
         dw_number_of_bytes_to_read: u32,
         lpdw_number_of_bytes_read: *mut u32,
     ) -> i32;
+    fn WinHttpSetOption(
+        h_internet: *mut c_void,
+        dw_option: u32,
+        lp_buffer: *mut c_void,
+        dw_buffer_length: u32,
+    ) -> i32;
     fn WinHttpCloseHandle(h_internet: *mut c_void) -> i32;
 }
 
@@ -87,6 +93,9 @@ const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 const SW_SHOWNORMAL: i32 = 1;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+// 跟随重定向（GitHub release 资产会 302 到 objects.githubusercontent.com）。
+const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 108;
+const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: u32 = 0;
 
 /// 拆解后的 URL。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,6 +232,122 @@ pub fn get_string(url: &str, timeout_ms: u32) -> Result<String, String> {
 
         let _ = WinHttpCloseHandle(session);
         result
+    }
+}
+
+/// 下载 URL 到本地文件（流式写盘，不整包进内存）。成功返回写入字节数。
+///
+/// 用于自动更新的安装包下载；`max_bytes` 是安全上限，超过即中止并删除半成品。
+pub fn download_to_file(
+    url: &str,
+    dest: &std::path::Path,
+    timeout_ms: u32,
+    max_bytes: u64,
+) -> Result<u64, String> {
+    let u = split_url(url)?;
+    let agent = to_wide("QLRust-Update/1");
+    let host = to_wide(&u.host);
+    let path = to_wide(&u.path);
+    let timeout = timeout_ms.min(i32::MAX as u32) as i32;
+    let mut file = std::fs::File::create(dest).map_err(|e| format!("创建文件失败：{e}"))?;
+
+    unsafe {
+        let session = WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        if session.is_null() {
+            return Err("WinHttpOpen 失败".to_string());
+        }
+
+        let result = (|| -> Result<u64, String> {
+            let _ = WinHttpSetTimeouts(session, timeout, timeout, timeout, timeout);
+            let conn = WinHttpConnect(session, host.as_ptr(), u.port, 0);
+            if conn.is_null() {
+                return Err("WinHttpConnect 失败".to_string());
+            }
+            let flags = if u.secure { WINHTTP_FLAG_SECURE } else { 0 };
+            let req = WinHttpOpenRequest(
+                conn,
+                std::ptr::null(),
+                path.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                flags,
+            );
+            if req.is_null() {
+                let _ = WinHttpCloseHandle(conn);
+                return Err("WinHttpOpenRequest 失败".to_string());
+            }
+
+            let outcome = (|| -> Result<u64, String> {
+                let mut policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+                let _ = WinHttpSetOption(
+                    req,
+                    WINHTTP_OPTION_REDIRECT_POLICY,
+                    &mut policy as *mut u32 as *mut c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                if WinHttpSendRequest(req, std::ptr::null(), 0, std::ptr::null_mut(), 0, 0, 0) == 0
+                {
+                    return Err("WinHttpSendRequest 失败".to_string());
+                }
+                if WinHttpReceiveResponse(req, std::ptr::null_mut()) == 0 {
+                    return Err("WinHttpReceiveResponse 失败".to_string());
+                }
+                let mut status: u32 = 0;
+                let mut len: u32 = std::mem::size_of::<u32>() as u32;
+                let _ = WinHttpQueryHeaders(
+                    req,
+                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    std::ptr::null(),
+                    &mut status as *mut u32 as *mut c_void,
+                    &mut len,
+                    std::ptr::null_mut(),
+                );
+                if !(200..300).contains(&status) {
+                    return Err(format!("HTTP 状态码 {status}"));
+                }
+                use std::io::Write;
+                let mut total: u64 = 0;
+                let mut chunk = [0u8; 65536];
+                loop {
+                    let mut read: u32 = 0;
+                    let ok = WinHttpReadData(
+                        req,
+                        chunk.as_mut_ptr() as *mut c_void,
+                        chunk.len() as u32,
+                        &mut read,
+                    );
+                    if ok == 0 || read == 0 {
+                        break;
+                    }
+                    total += read as u64;
+                    if total > max_bytes {
+                        return Err(format!("下载超过上限 {max_bytes} 字节"));
+                    }
+                    file.write_all(&chunk[..read as usize])
+                        .map_err(|e| format!("写文件失败：{e}"))?;
+                }
+                Ok(total)
+            })();
+
+            let _ = WinHttpCloseHandle(req);
+            let _ = WinHttpCloseHandle(conn);
+            outcome
+        })();
+
+        let _ = WinHttpCloseHandle(session);
+        let out = result;
+        drop(file);
+        if out.is_err() {
+            let _ = std::fs::remove_file(dest);
+        }
+        out
     }
 }
 

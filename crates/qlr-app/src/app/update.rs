@@ -47,16 +47,77 @@ pub(crate) fn manual_check(host: HWND, config: Config) {
     spawn_check(host, config, true);
 }
 
-/// 托盘「检查更新」的完整语义：已有可用版本 → 打开下载页；否则现场查一次。
+/// 托盘「检查更新」的完整语义：若已发现带直链的可用版本，就在后台下载；
+/// 否则现场重新检查一次（检查里会按需下载或打开下载页）。
 pub(crate) fn check_or_open(host: HWND, config: Config) {
     if let Some(m) = available()
-        && !m.url.is_empty()
-        && qlr_platform::net::open_url(&m.url)
+        && let Some(durl) = m.download_url.clone()
     {
-        log_info!(SCOPE, "已打开下载页：{}", m.url);
+        let host_raw = host.0 as isize;
+        std::thread::spawn(move || {
+            let host = HWND(host_raw as *mut core::ffi::c_void);
+            download_and_verify(host, &m, &durl);
+        });
         return;
     }
     manual_check(host, config);
+}
+
+/// 下载更新包 →（若有 SHA256）校验 → 提示路径。失败则回退打开下载页。
+fn download_and_verify(host: HWND, m: &upd::UpdateManifest, durl: &str) {
+    let name = durl
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("qlrust-{}.zip", m.version.trim_start_matches('v')));
+    let dir = qlr_core::paths::data_dir().join("updates");
+    let _ = std::fs::create_dir_all(&dir);
+    let dest = dir.join(&name);
+    tray::notify(
+        host,
+        TRAY_ID,
+        "开始下载更新",
+        &format!("v{} 正在下载…", m.version),
+    );
+    match qlr_platform::net::download_to_file(durl, &dest, 120_000, 512 * 1024 * 1024) {
+        Ok(bytes) => {
+            let verified = match (&m.sha256, std::fs::read(&dest)) {
+                (Some(want), Ok(data)) => upd::sha256_hex(&data).eq_ignore_ascii_case(want),
+                (None, _) => true,
+                (Some(_), Err(_)) => false,
+            };
+            if verified {
+                log_info!(SCOPE, "更新已下载：{}（{} 字节）", dest.display(), bytes);
+                let _ = qlr_platform::net::open_url(&dir.to_string_lossy());
+                tray::notify(
+                    host,
+                    TRAY_ID,
+                    "更新已下载",
+                    &format!("v{} 已下载到 updates 目录，退出后解压覆盖", m.version),
+                );
+            } else {
+                let _ = std::fs::remove_file(&dest);
+                log_warn!(SCOPE, "更新包 SHA256 校验失败，已删除");
+                if !m.url.is_empty() {
+                    let _ = qlr_platform::net::open_url(&m.url);
+                }
+                tray::notify(
+                    host,
+                    TRAY_ID,
+                    "更新校验失败",
+                    "下载的更新包校验不通过，已打开下载页",
+                );
+            }
+        }
+        Err(e) => {
+            log_warn!(SCOPE, "下载更新失败：{e}");
+            if !m.url.is_empty() {
+                let _ = qlr_platform::net::open_url(&m.url);
+            }
+            tray::notify(host, TRAY_ID, "下载失败", "已为你打开下载页，可手动下载");
+        }
+    }
 }
 
 fn spawn_check(host: HWND, config: Config, interactive: bool) {
@@ -88,21 +149,35 @@ fn spawn_check(host: HWND, config: Config, interactive: bool) {
                         }
                         log_info!(
                             SCOPE,
-                            "自动更新：发现新版本 {}（当前 {}），下载页 {}",
+                            "自动更新：发现新版本 {}（当前 {}），直链 {} / 页面 {}",
                             m.version,
                             version::VERSION,
+                            m.download_url.as_deref().unwrap_or("（无）"),
                             if m.url.is_empty() {
-                                "（清单未给 url）"
+                                "（无）"
                             } else {
                                 &m.url
                             }
                         );
-                        tray::notify(
-                            host,
-                            TRAY_ID,
-                            "QLRust 有新版本",
-                            &format!("v{} 可用，右键托盘 → 检查更新 打开下载页", m.version),
-                        );
+                        if interactive && let Some(durl) = m.download_url.clone() {
+                            download_and_verify(host, &m, &durl);
+                        } else if interactive && !m.url.is_empty() {
+                            // 清单没有直链资产（如自托管只给了页面）：打开下载页。
+                            let _ = qlr_platform::net::open_url(&m.url);
+                            tray::notify(
+                                host,
+                                TRAY_ID,
+                                "检查更新",
+                                &format!("v{} 可用，已打开下载页", m.version),
+                            );
+                        } else {
+                            tray::notify(
+                                host,
+                                TRAY_ID,
+                                "QLRust 有新版本",
+                                &format!("v{} 可用，右键托盘 → 检查更新", m.version),
+                            );
+                        }
                     } else if interactive {
                         let msg = if newer && skipped {
                             format!("v{} 已被你跳过", m.version)

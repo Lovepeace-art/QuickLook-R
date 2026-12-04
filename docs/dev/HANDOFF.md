@@ -1107,3 +1107,9 @@ media 15 / mediashape 13。
 - 插件禁用只能靠启动时跳过：`crates/qlr-core/src/plugins.rs` 的 `scan()` 读 `plugins/plugins.disabled.txt`（每行一个 dll 文件名），命中的不加载；设置页「插件」分类点一行即写/删该文件，提示"重启后生效"。
 - 进程内 `LoadLibrary` 的 DLL 运行时无法卸载/改名，所以没有"立即卸载"。
 - 「打开插件目录」走 `qlr_platform::net::open_url(dir)`（ShellExecuteW）。
+
+## 接力说明（2026-12-04 · 自动更新下载/校验）
+- **背景**：用户 m01857“自动更新可以继续做”。原实现只检查→打开下载页。
+- **完成**：`qlr_core::update` 增 `download_url`/`size` 与 GitHub `assets` 解析（优先 win64 zip）+ 纯 Rust `sha256_hex`；`qlr_platform::net::download_to_file` 流式下载（跟随 302）；`qlr_app::app::update` 手动检查发现新版本即后台下载→SHA256 校验→打开 `updates` 目录/托盘提示，失败回退下载页。仍不静默自替换（无代码签名 + in-process）。
+- **回归**：core 94、platform 67+4、app 88+1 全绿；clippy(-D)/fmt 干净。
+- **下一步**：稳定性专项（多显示器/高DPI/UNC/超大文件）。
