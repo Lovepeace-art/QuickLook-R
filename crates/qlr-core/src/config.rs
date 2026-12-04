@@ -198,6 +198,13 @@ pub struct Config {
     /// 预览会自己刷新，不用重新按空格。默认关：轮询虽轻，但多数人文件不会被改。
     pub auto_reload: bool,
 
+    /// 开机自动启动（登录后随系统启动 QLRust，托盘常驻）。1.15.6 新增。
+    ///
+    /// 打开时在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 写一条
+    /// `QLRust = "<exe 路径>"`；关闭时删掉该项。只写当前用户 HKCU，不写计划任务、
+    /// 不请求管理员权限。启动时会按本字段校正一次注册表（换目录/升级后指向新 exe）。
+    pub auto_start: bool,
+
     /// 快捷键绑定（1.0.7 起可配置，见 `qlr_core::keymap`）。
     ///
     /// 整段缺失时用默认值（`#[serde(default)]` 在这个字段上由 `Hotkeys::default()` 兜底），
@@ -304,6 +311,7 @@ impl Default for Config {
             hold_key_ms: 0,
             hotkey_enabled: true,
             auto_reload: false,
+            auto_start: false,
             hotkeys: Hotkeys::default(),
             image_zoom_percent: 100,
             content_scale_percent: 0,
@@ -598,6 +606,15 @@ mod tests {
         assert!(!c.auto_reload, "旧配置没有 auto_reload 时应默认 false");
         let c2: Config = serde_json::from_str(r#"{"auto_reload":true}"#).unwrap();
         assert!(c2.auto_reload);
+    }
+
+    /// 开机自启字段：默认 false；老配置缺字段也默认 false；能往返。
+    #[test]
+    fn auto_start_defaults_false_and_survives_old_configs() {
+        let c: Config = serde_json::from_str(r#"{"topmost":false}"#).unwrap();
+        assert!(!c.auto_start, "旧配置没有 auto_start 时应默认 false");
+        let c2: Config = serde_json::from_str(r#"{"auto_start":true}"#).unwrap();
+        assert!(c2.auto_start);
     }
 
     #[test]

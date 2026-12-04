@@ -2022,3 +2022,8 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 - `crates/qlr-platform/src/window/chrome.rs::draw_pin_lock()` 用 `RoundRect`(锁体) + `Arc`(锁梁) + `Ellipse`/`Rectangle`(钥匙孔) 画“阻止关闭”的锁形图标，替代原来的汉字 `锁`。
 - GDI 细节：`Arc(hdc,l,t,r,b, x1,y1,x2,y2)` 从起始点到终点**逆时针**画椭圆弧——要上半圈就从“右中(右,中y)”到“左中(左,中y)”；画钢笔线用 `CreatePen(PS_SOLID,w,color)` `SelectObject` 后 `Arc`，用完 `SelectObject` 还原并 `DeleteObject`。
 - 钥匙孔用**按钮当前底色** `bg` 填（`fill_solid`/`Ellipse`），这样在普通黑底、悬停灰 `CHROME_HOVER_RGB`、锁定琥珀 `CHROME_PIN_RGB` 上都像“被掏空”，不会出现白洞。
+
+## #198 开机自启只写 HKCU Run，不做计划任务/不请求管理员
+- `crates/qlr-platform/src/autostart.rs` 只操作 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `QLRust` 值（REG_SZ，数据为**带引号的 exe 路径**，防目录含空格）。
+- 取消时 `RegDeleteValueW` 返回 `ERROR_FILE_NOT_FOUND(2)` 属正常（本来没设），按成功处理。
+- 设置保存时即时增删；启动时再按 `Config::auto_start` 校正一次 exe 路径（换目录/升级后指向新 exe）。`windows` crate 需开 `Win32_System_Registry` feature（`RegOpenKeyExW` 的 `uloptions`、`RegSetValueExW` 的 `reserved` 在 0.62 是 `Option<u32>`，传 `Some(0)`）。

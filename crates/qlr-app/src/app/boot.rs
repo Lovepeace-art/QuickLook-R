@@ -26,6 +26,12 @@ pub fn run() -> ExitCode {
     let level = Level::from_env_or(level_from_str(&config.log_level));
     let _ = log::init(level, &paths::log_file());
 
+    // 开机自启（1.15.6）：配置要求自启时，校正 HKCU Run 项指向当前 exe（换目录/升级后自动修正）。
+    if config.auto_start {
+        let ok = qlr_platform::autostart::set_auto_start(true);
+        log_info!(SCOPE, "开机自启：已同步注册表 Run 项 ok={ok}");
+    }
+
     log_info!(SCOPE, "=== 启动 {} ===", version::banner());
     // 崩溃兜底（1.2.0）：先装 hook（越早越好，后面任何 panic 都能留下 dmp），
     // 再报告"上次是不是崩过"。

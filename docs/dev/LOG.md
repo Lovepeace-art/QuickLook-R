@@ -4248,3 +4248,20 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 ### 怎么验证
 - `cargo build --release -p qlr-app` 通过；`cargo fmt --all -- --check` 空；`cargo clippy -p qlr-platform --all-targets -- -D warnings` 零告警；`cargo test -p qlr-platform` = 65 passed / 4 ignored。
 - 真机截图（`_bench/preview_full.png`、`_bench/preview_lock_zoom.png` 6× 放大）：顶栏右侧清晰显示“开锁”图标 + `↗` + `×`，未破坏标题与布局。
+
+---
+
+## 2026-12-04 · 新增「开机自启」开关
+
+### 做什么
+- `crates/qlr-core/src/config.rs` 新增 `auto_start: bool`（默认 `false`，`#[serde(default)]`），补单测 `auto_start_defaults_false_and_survives_old_configs`。
+- 新平台模块 `crates/qlr-platform/src/autostart.rs`：`pub fn set_auto_start(bool) -> bool` 增/删 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `QLRust` 值（REG_SZ，带引号 exe 路径）；取消时值不存在（`ERROR_FILE_NOT_FOUND=2`）也算成功；`run_value()` 纯函数（2 个单测校验引号）。
+- `crates/qlr-app/src/settings.rs` 在「窗口与启动」分类加「开机自启」开关行（开/关，`Row::AutoStart`），点一下切换、保存时写回 `Config::auto_start` 并即时调用 `set_auto_start`。
+- `crates/qlr-app/src/app/boot.rs`：启动时若 `config.auto_start` 为真，再校正一次 Run 项指向当前 exe（换目录/升级后自动修正）。
+- `crates/qlr-platform/Cargo.toml` 为 `windows` 增开 `Win32_System_Registry` feature（是已有依赖的门面开关，不算新增依赖）。
+
+### 为什么
+用户（m01857）：“开机自启设置也可以做出来”。
+
+### 怎么验证
+- `cargo test -p qlr-core -p qlr-platform -p qlr-app` 全绿（core 91、platform 67+4 ignored、app 88+1 ignored）；`cargo clippy --all-targets -D warnings` 零告警；`cargo fmt --all -- --check` 空；`cargo build --release` 通过。

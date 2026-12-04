@@ -1097,3 +1097,8 @@ media 15 / mediashape 13。
 - **背景**：用户 m01628 要求 QLRust 设置页“设置之间加浅色框做区分、设置项更明显”，并问“还必须做什么 / 对照 QuickLook 原版”。
 - **完成**：`crates/qlr-platform/src/window/settings.rs` 右侧列表改为**每条设置一张浅色圆角卡片**（分组=设置项+其后说明行；编辑中变色），名称更深色 `0x001F2329`，值改“键帽胶囊”；行高 28→32（绘制/命中共用 `settings_row_height()`）。`cargo test --workspace`、`clippy --all-targets --workspace -D warnings`、`fmt --all -- --check` 全绿；`qlrust.exe --settings` 截图见 `_bench/settings_new.png`、`_bench/settings_backend.png`。详见 LOG 2026-12-04。
 - **下一步**：底部提示行偏长会被省略号截断，可改折行/缩字号；其余“必须项”建议见对话中的「对照 QuickLook 原版」差距分析。
+
+## 接力说明（2026-12-04 · 开机自启开关）
+- **背景**：用户 m01857 要求“开机自启设置也可以做出来”。
+- **完成**：`Config::auto_start`（默认 false）；`crates/qlr-platform/src/autostart.rs::set_auto_start(bool)` 增/删 `HKCU\...\Run\QLRust="<exe>"`；`settings.rs` 「窗口与启动」加「开机自启」开关；`boot.rs` 启动时按配置校正 exe 路径。回归：core 91、platform 67+4、app 88+1 全绿，clippy(-D)/fmt 干净。
+- **下一步**：剩余批次按序推进——②插件管理UI ③性能长尾（折行量宽 GetTextExtentExPointW）④自动更新（下载/安装）⑤稳定性专项（多显示器/高DPI/UNC/超大文件）。

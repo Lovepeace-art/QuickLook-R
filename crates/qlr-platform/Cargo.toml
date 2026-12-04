@@ -8,4 +8,4 @@ description = "QLRust 平台层：Win32 窗口/材质/托盘/单实例（只做 
 
 [dependencies]
 qlr-core.workspace = true
-windows.workspace = true
+windows = { workspace = true, features = ["Win32_System_Registry"] }

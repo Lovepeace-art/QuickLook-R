@@ -75,6 +75,8 @@ enum Row {
     ContentScale,
     /// 文件被外部改动时自动重载（点一下开/关）。写回 `Config::auto_reload`。
     AutoReload,
+    /// 开机自动启动（点一下开/关）。写回 `Config::auto_start`，即时增删注册表 Run 项。
+    AutoStart,
     Note(&'static str),
 }
 
@@ -167,6 +169,8 @@ fn sections() -> Vec<Section> {
             Row::Note("预览窗口是否置顶（下一次打开预览起生效）。"),
             Row::HotkeyEnabled,
             Row::Note("启用全局空格热键；关掉后只能用托盘 / 命令行触发（重启后生效）。"),
+            Row::AutoStart,
+            Row::Note("开机自动启动：登录后随系统启动 QLRust（托盘常驻；只写当前用户 Run 项）。"),
             Row::ContentScale,
             Row::Note(
                 "正文/列表的内容缩放：自动 = 跟随系统 DPI，其余按百分比放大缩小（重启后生效）。",
@@ -190,7 +194,7 @@ fn window_width() -> i32 {
     window::settings_sidebar_width() + dpi::px(560)
 }
 
-/// 设置窗客户区高度（物理像素）：固定 430 DIP，最高分类（窗口与启动 6 行）也放得下。
+/// 设置窗客户区高度（物理像素）：固定 430 DIP，最高分类（窗口与启动 8 行）也放得下。
 fn window_height() -> i32 {
     dpi::px(430)
 }
@@ -222,6 +226,8 @@ struct Ui {
     content_scale: u32,
     /// 文件被外部改动时自动重载；保存时写回 `Config::auto_reload`。
     auto_reload: bool,
+    /// 开机自动启动；保存时写回 `Config::auto_start` 并即时增删注册表 Run 项。
+    auto_start: bool,
     /// 当前显示的分类（左栏选中项的下标，2026-11-23 两栏布局）。
     section: usize,
     /// 底部提示：按键冲突、保存失败、"已恢复默认"等。
@@ -253,6 +259,7 @@ pub fn open(host: HWND, config: &Config) {
                     ui.hotkey_enabled = config.hotkey_enabled;
                     ui.content_scale = config.content_scale_percent;
                     ui.auto_reload = config.auto_reload;
+                    ui.auto_start = config.auto_start;
                     ui.section = ui.section.min(sections().len().saturating_sub(1));
                     ui.editing = None;
                     ui.zoom_buffer.clear();
@@ -297,6 +304,7 @@ fn create(host: HWND, config: &Config, path: PathBuf) -> windows::core::Result<(
             hotkey_enabled: config.hotkey_enabled,
             content_scale: config.content_scale_percent,
             auto_reload: config.auto_reload,
+            auto_start: config.auto_start,
             section: 0,
             zoom_buffer: String::new(),
             message: None,
@@ -445,6 +453,13 @@ fn paint(hwnd: HWND) {
                     Row::AutoReload => out.push((
                         "    自动重载".to_string(),
                         if ui.auto_reload { "开" } else { "关" }.to_string(),
+                        window::TextStyle::Normal,
+                        window::TextStyle::Code,
+                        false,
+                    )),
+                    Row::AutoStart => out.push((
+                        "    开机自启".to_string(),
+                        if ui.auto_start { "开" } else { "关" }.to_string(),
                         window::TextStyle::Normal,
                         window::TextStyle::Code,
                         false,
@@ -724,6 +739,21 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
             window::invalidate(hwnd);
             return;
         }
+        // 开机自启：点一下开/关，保存时立即增删 HKCU Run 项。
+        Row::AutoStart => {
+            UI.with(|cell| {
+                if let Some(ui) = cell.borrow_mut().as_mut() {
+                    ui.auto_start = !ui.auto_start;
+                    ui.editing = None;
+                    ui.message = Some(format!(
+                        "开机自启：{}",
+                        if ui.auto_start { "开" } else { "关" }
+                    ));
+                }
+            });
+            window::invalidate(hwnd);
+            return;
+        }
         Row::Note(_) => return,
     };
     UI.with(|cell| {
@@ -928,6 +958,7 @@ fn save_and_close(hwnd: HWND) {
             ui.hotkey_enabled,
             ui.content_scale,
             ui.auto_reload,
+            ui.auto_start,
         ))
     });
     let Some((
@@ -944,6 +975,7 @@ fn save_and_close(hwnd: HWND) {
         hotkey_enabled,
         content_scale,
         auto_reload,
+        auto_start,
     )) = saved
     else {
         return;
@@ -960,8 +992,14 @@ fn save_and_close(hwnd: HWND) {
     config.hotkey_enabled = hotkey_enabled;
     config.content_scale_percent = content_scale;
     config.auto_reload = auto_reload;
+    config.auto_start = auto_start;
     match config.save(&path) {
         Ok(()) => {
+            // 同步开机自启注册表项（打开设置原样保存也会校正一次 exe 路径）。
+            let auto_ok = qlr_platform::autostart::set_auto_start(auto_start);
+            if !auto_ok && auto_start {
+                log_warn!(SCOPE, "开机自启：写注册表 Run 项失败");
+            }
             log_info!(
                 SCOPE,
                 "设置已保存 → {} ({})",

@@ -1,5 +1,8 @@
 # 进度（STATUS）
 
+> 更新时间：2026-12-04 · **开机自启开关**：`Config` 新增 `auto_start`（默认 false）；`crates/qlr-platform/src/autostart.rs` 新增 `set_auto_start(bool)`（增/删 `HKCU\...\Run\QLRust = "<exe>"`，REG_SZ，取消时不存在也算成功）；设置页「窗口与启动」加「开机自启」开关，保存即时写注册表，启动时按配置校正 exe 路径。验证：core/platform/app 测试全绿（91 / 67+4 / 88+1），clippy(-D)/fmt 干净，release 构建通过。
+>
+
 > 更新时间：2026-12-04 · **设置页视觉分组**：`crates/qlr-platform/src/window/settings.rs` 右侧列表改为“每条设置一张浅色圆角卡片”（`CARD_BG_RGB=0x00F7F8FA`/`CARD_BORDER_RGB=0x00E4E7EC`/编辑中 `CARD_EDIT_BG_RGB=0x00EAF2FE`），设置项名称用更深字色 `ITEM_TEXT_RGB=0x001F2329`，右侧“值”改为键帽胶囊（`GetTextExtentPoint32W` 量宽 + 圆角底框）；行高 28→32。验证：workspace build/test/clippy/fmt 全绿；`qlrust.exe --settings` 截图为证。
 >
 
