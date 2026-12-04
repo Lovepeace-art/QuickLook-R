@@ -1127,3 +1127,8 @@ media 15 / mediashape 13。
 - 已完成并本地打包 1.15.6（未 push、未发布 GitHub）。当前 `main` 最新提交 `03d5918`（缩放换文件复位修正），其前 `9a7a69e`（本轮主改动），再前 `35fa36e`（1.15.6 设置重构）。
 - 关键落点：`qlr-platform/src/window/text.rs` 的 `TEXT_ZOOM_PERMILLE` + `text_zoom_permille/set_text_zoom_permille`；`qlr-platform/src/window/mod.rs::create_settings_window` 的 `WS_EX_APPWINDOW|WS_EX_TOPMOST`；`qlr-app/src/app/chrome.rs::zoom_available/adjust_text_zoom`；`qlr-app/src/app/show.rs` 换文件才复位缩放。
 - 待办：真机验收文本缩放与设置页置顶/任务栏；如需发版再决定 push + `gh release`。
+## 接力说明（2026-12-04 · 已发布 GitHub Release v1.15.6）
+
+- 已发布 v1.15.6 → https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.6 ；tag `v1.15.6` → `fff8e14`；`main` 已推送同步；资产 `qlrust-1.15.6-win64.zip` 6,706,688 B。
+- 推送备注：本机 git schannel 报 `SEC_E_NO_CREDENTIALS`，改用 `git -c http.sslBackend=openssl -c "http.extraHeader=AUTHORIZATION: basic <b64(x-access-token:<gh auth token>)>"`；`gh` 命令需把 GitHubDesktop 的 `git\cmd` 加进 PATH 且在仓库目录内运行（否则 not a git repository）。
+- 版本三处同步已核验。

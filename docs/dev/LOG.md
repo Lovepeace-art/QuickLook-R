@@ -4335,3 +4335,14 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 怎么验证：`cargo fmt/check/clippy(-D warnings)` 干净；`cargo test --workspace` 全绿 0 failed（app 90+1 / core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.6` 出包 `dist\qlrust-1.15.6-win64.zip` 6,706,688 B / exe 4,219,392 B / 1.15.6.0。
 
 已知未做：文本缩放为全局单值，换文件回 100%（未按文件记忆）；真机视觉待用户验收。
+## 2026-12-04 · 发布 GitHub Release v1.15.6
+
+做了什么：
+- 推送 `main`（`45e9190..fff8e14`，含 `9a7a69e`/`03d5918`/`fff8e14`）；创建并推送 annotated tag `v1.15.6` → `fff8e14`。
+- `gh release create v1.15.6 dist\qlrust-1.15.6-win64.zip --title "QLRust v1.15.6" --notes-file … --verify-tag --latest` → https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.6 ；资产 `qlrust-1.15.6-win64.zip` 6,706,688 B，`isDraft=false / isPrerelease=false / Latest`。
+- 说明按 v1.15.5 版式（中英双语 + 新增功能/体验优化/问题修复/其他变更 + 每条 by @Lovepeace-art + 末尾 Full Changelog compare/v1.15.5...v1.15.6）。
+- 版本三处同步核验：`Cargo.toml` 1.15.6 / `qlrust.rc` 1,15,6,0 且 "1.15.6.0" / README 下载行 `qlrust-1.15.6-win64.zip`。
+
+为什么：用户要求提交 GitHub 并发布 1.15.6，说明参考上一版。
+
+怎么验证：`gh release view v1.15.6 --json` 显示 isDraft=false、asset state=uploaded；`git status` 干净、main 与 origin 同步。
