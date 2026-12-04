@@ -4232,3 +4232,19 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 ### 怎么验证
 - `cargo build --release` 通过；`cargo fmt --all -- --check` 空；`cargo clippy --all-targets --workspace -- -D warnings` 零告警；`cargo test --workspace` 全绿（app 88+1、core 90、platform 65+4、render 186+8…）。
 - `qlrust.exe --settings` 截图（`_bench/settings_new.png` / `_bench/settings_backend.png`）：每条设置一张浅色卡片、名称更深、值带胶囊，说明行同卡内。
+
+---
+
+## 2026-12-04 · 预览顶栏「锁定/阻止关闭」按钮改画矢量锁形图标
+
+### 做什么
+- `crates/qlr-platform/src/window/chrome.rs` 顶栏按钮原先用汉字 `锁` 当图标；新增 `draw_pin_lock()` 用 GDI 画一把**矢量锁**：填充圆角锁体（`RoundRect`）+ 半圆锁梁（`Arc`）+ 底色掏空的钥匙孔（`Ellipse`+`Rectangle`）。
+- 状态区分：未锁定画**偏右开口**的锁梁（提示可点）；已锁定（`chrome.pinned`）画**闭合**锁梁，且原有琥珀底色 `CHROME_PIN_RGB` 继续表示激活。悬停/锁定底色经 `bg` 传入，钥匙孔用它掏空，任何底色上都干净。
+- `↗`（外部打开）与 `×`（关闭）仍是文字字形，未动。
+
+### 为什么
+用户（m01857）：“其他程序打开我们已经有箭头了，但是你要把锁定的按钮优化一下，画一个锁出来”。
+
+### 怎么验证
+- `cargo build --release -p qlr-app` 通过；`cargo fmt --all -- --check` 空；`cargo clippy -p qlr-platform --all-targets -- -D warnings` 零告警；`cargo test -p qlr-platform` = 65 passed / 4 ignored。
+- 真机截图（`_bench/preview_full.png`、`_bench/preview_lock_zoom.png` 6× 放大）：顶栏右侧清晰显示“开锁”图标 + `↗` + `×`，未破坏标题与布局。

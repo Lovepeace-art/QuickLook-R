@@ -3,6 +3,10 @@
 //! 每块只多一行 `use super::*;`，函数体一字未改。
 
 use super::*;
+use windows::Win32::Graphics::Gdi::{
+    Arc, CreatePen, CreateSolidBrush, DeleteObject, Ellipse, PS_NULL, PS_SOLID, Rectangle,
+    RoundRect, SelectObject,
+};
 
 /// 顶栏高度（像素）。
 pub fn chrome_height() -> i32 {
@@ -203,24 +207,33 @@ pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
     }
 
     for (button, rect, glyph) in [
-        (ChromeButton::Pin, rects.pin, "锁"),
+        (ChromeButton::Pin, rects.pin, ""),
         (ChromeButton::External, rects.external, "↗"),
         (ChromeButton::Close, rects.close, "×"),
     ] {
         // 锁按钮的底色表示"锁定状态"而不是悬停（开着就一直亮着）。
-        if chrome.hover == Some(button) {
+        let bg = if chrome.hover == Some(button) {
             fill_solid(hdc, rect, CHROME_HOVER_RGB);
+            CHROME_HOVER_RGB
         } else if button == ChromeButton::Pin && chrome.pinned {
             fill_solid(hdc, rect, CHROME_PIN_RGB);
+            CHROME_PIN_RGB
+        } else {
+            CHROME_BG_RGB
+        };
+        if button == ChromeButton::Pin {
+            // 画一把真正的锁（矢量），不再拿汉字"锁"当图标。
+            draw_pin_lock(hdc, rect, CHROME_FG_RGB, bg, chrome.pinned);
+        } else {
+            draw_line(
+                hdc,
+                rect,
+                glyph,
+                TextStyle::Normal,
+                CHROME_FG_RGB,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
         }
-        draw_line(
-            hdc,
-            rect,
-            glyph,
-            TextStyle::Normal,
-            CHROME_FG_RGB,
-            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-        );
     }
 
     // 悬停提示：贴在按钮下方，压在内容区上。自己做是因为原生 tooltip 要额外的
@@ -280,4 +293,68 @@ pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
     }
 
     rects.content
+}
+
+/// 画"阻止关闭/锁定"按钮上的**锁形图标**（矢量，替代原来的汉字"锁"）。
+///
+/// `bg` 是当前按钮底色：钥匙孔用底色"掏空"，这样在悬停灰/锁定琥珀上都干净。
+/// `locked` 决定锁梁闭合程度：未锁画偏右的开口梁（提示"可点"），已锁画闭合梁。
+fn draw_pin_lock(hdc: HDC, rect: RECT, fg: u32, bg: u32, locked: bool) {
+    unsafe {
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) / 2 + dpi::px(1);
+        let body_w = dpi::px(13);
+        let body_h = dpi::px(9);
+        let bl = cx - body_w / 2;
+        let br = cx + body_w / 2;
+        let bt = cy - dpi::px(1);
+        let bb = bt + body_h;
+
+        // 锁体：填充圆角矩形，无边框。
+        let brush = CreateSolidBrush(COLORREF(fg));
+        let null_pen = CreatePen(PS_NULL, 0, COLORREF(0));
+        let old_b = SelectObject(hdc, brush.into());
+        let old_p = SelectObject(hdc, null_pen.into());
+        let _ = RoundRect(hdc, bl, bt, br, bb, dpi::px(2), dpi::px(2));
+        SelectObject(hdc, old_b);
+        SelectObject(hdc, old_p);
+        let _ = DeleteObject(brush.into());
+        let _ = DeleteObject(null_pen.into());
+
+        // 锁梁：半圆（GDI `Arc` 用当前画笔画描边）。
+        let shackle_w = dpi::px(8);
+        let shackle_h = dpi::px(6);
+        let shift = if locked { 0 } else { dpi::px(3) };
+        let sl = cx - shackle_w / 2 + shift;
+        let sr = cx + shackle_w / 2 + shift;
+        let s_top = bt - shackle_h;
+        let s_bot = bt + shackle_h;
+        let pen_w = dpi::px(2).max(1);
+        let arc_pen = CreatePen(PS_SOLID, pen_w, COLORREF(fg));
+        let old_p2 = SelectObject(hdc, arc_pen.into());
+        // 从"右中"(sr,bt) 逆时针经顶部到"左中"(sl,bt)：只画上半圈。
+        let _ = Arc(hdc, sl, s_top, sr, s_bot, sr, bt, sl, bt);
+        SelectObject(hdc, old_p2);
+        let _ = DeleteObject(arc_pen.into());
+
+        // 钥匙孔：小圆 + 竖槽，用底色掏空。
+        let kr = dpi::px(2);
+        let key_cy = bt + body_h / 2 - dpi::px(1);
+        let key_brush = CreateSolidBrush(COLORREF(bg));
+        let key_pen = CreatePen(PS_NULL, 0, COLORREF(0));
+        let kb = SelectObject(hdc, key_brush.into());
+        let kp = SelectObject(hdc, key_pen.into());
+        let _ = Ellipse(hdc, cx - kr, key_cy - kr, cx + kr, key_cy + kr);
+        let _ = Rectangle(
+            hdc,
+            cx - dpi::px(1),
+            key_cy,
+            cx + dpi::px(1),
+            bb - dpi::px(2),
+        );
+        SelectObject(hdc, kb);
+        SelectObject(hdc, kp);
+        let _ = DeleteObject(key_brush.into());
+        let _ = DeleteObject(key_pen.into());
+    }
 }
