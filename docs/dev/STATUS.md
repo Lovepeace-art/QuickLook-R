@@ -1809,3 +1809,7 @@ PDF 每次预览把全文件读 3 遍、md/html 全文排版、锁中毒三套�
 ## 2026-12-04 · 自动更新下载/校验（1.15.6 未发版）
 - `UpdateManifest` 增直链资产 `download_url`/`size`（GitHub `assets` 优先 `win64` zip，`digest`→sha256）；`net::download_to_file` 流式下载（跟随 302）；手动检查发现新版本即下载到 `data_dir\updates\` 并 SHA256 校验，失败回退下载页。仍**不静默自替换**（无签名 + in-process）。
 - 回归：`cargo test -p qlr-core -p qlr-platform -p qlr-app` → core 94、platform 67+4 ignored、app 88+1 ignored 全绿；clippy(-D)/fmt 干净。
+
+## 2026-12-04 · 稳定性专项（核查 + 下载清理护栏）
+- 核查多显示器(`window/mod.rs::work_area`+`clamp_into`)、高DPI(`dpi.rs` PerMonitorV2 + `GetDpiForWindow`)、长路径(manifest `longPathAware`)、超大文件(sniff 512B / READ_LIMIT 8MB / MAX_LINES 200k / MAX_IMAGE_PIXELS 50M) 四类护栏均已在 1.8.3/1.0.13 就位。
+- 补唯一缺口：`net::download_to_file` 失败时删除空半成品文件；新增单测 `download_rejects_bad_url_without_creating_file`。验证：platform `--lib` 68 passed / 4 ignored，fmt/clippy(-D) 干净。

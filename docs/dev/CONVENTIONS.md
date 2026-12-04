@@ -2040,3 +2040,9 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 
 ## #202 GitHub releases/latest 的资产解析
 - `assets[].browser_download_url` 才是直链，`html_url` 只是发布页；挑资产优先 `name` 含 `win64` 的 `.zip`，退化到任意 `.zip`、再退化到首个有 url 的资产。`digest` 字段形如 `"sha256:<hex>"`，剥前缀转小写进 `sha256`。`sha256_hex` 为自写纯 Rust 实现（不引第三方）。
+
+## #203 下载失败必须删掉半成品文件
+- `crates/qlr-platform/src/net.rs::download_to_file` 的每个失败分支（open/connect/send/status/超 `max_bytes`/读写出错）都要 `let _ = std::fs::remove_file(dest);` 再返回 `Err`，别把 0 字节或半截安装包留在 `data_dir\updates\`，否则用户会误以为下载成功。
+
+## #204 稳定性四类护栏的落点（别再重复造）
+- 多显示器：`crates/qlr-platform/src/window/mod.rs::work_area()`（`MonitorFromWindow(MONITOR_DEFAULTTONEAREST)` + `GetMonitorInfoW` 的 `rcWork`）+ `clamp_into`；高 DPI：`crates/qlr-platform/src/dpi.rs`（PerMonitorV2，`enter()` 真查 `GetDpiForWindow`）；长路径：`crates/qlr-app/resources/qlrust.manifest` 的 `longPathAware=true`；超大文件：`format::kind_for_path` 512B 有界 sniff、`crates/qlr-render/src/text.rs` READ_LIMIT=8MB/MAX_LINES=200_000、`crates/qlr-render/src/image_view.rs` MAX_IMAGE_PIXELS=50_000_000。新增读取路径时先看这四处是否覆盖。

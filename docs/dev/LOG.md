@@ -4287,3 +4287,20 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 ### 为什么
 用户（m01857）：“自动更新可以继续做”。原实现只“检查→打开下载页”，无法下载/安装。因**无代码签名、in-process 内容**，仍**不静默自替换**：下载到 `data_dir\updates\` 后由用户退出解压覆盖。
 
+---
+
+## 2026-12-04 · 稳定性专项（核查 + 下载清理护栏）
+
+### 做什么
+- 核查多显示器 / 高 DPI / 长路径 / 超大文件四类护栏（1.8.3/1.0.13 已基本就位，本次只补缺口）：
+  - 多显示器：`crates/qlr-platform/src/window/mod.rs::work_area` 用 `MonitorFromWindow(MONITOR_DEFAULTTONEAREST)` + `GetMonitorInfoW` 取 `rcWork`；`clamp_into` 夹回工作区；`resize_around_center`/`centered_rect`/`natural_rect_scaled` 均基于 work_area。
+  - 高 DPI：`crates/qlr-platform/src/dpi.rs` 建窗前启用 PerMonitorV2，`enter(hwnd)` 每次 `GetDpiForWindow` 真查；`crates/qlr-app/resources/qlrust.manifest` 已 `dpiAwareness=PerMonitorV2` + `longPathAware=true`。
+  - 超大文件：`format::kind_for_path` 有界 sniff 只读 512B；`crates/qlr-render/src/text.rs` READ_LIMIT=8MB、MAX_LINES=200_000；`crates/qlr-render/src/image_view.rs` MAX_IMAGE_PIXELS=50_000_000。
+- 修缺口：`crates/qlr-platform/src/net.rs::download_to_file` 在 `WinHttpOpen` 失败时以前会留下空文件——改为失败分支 `let _ = std::fs::remove_file(dest);` 再返回 Err。新增单测 `download_rejects_bad_url_without_creating_file`（`ftp://` 前后端都不初始化，断言目标文件不存在、返回 Err）。
+
+### 为什么
+用户（m01857）：“稳定性可以继续做”。多屏换位、缩放到 200%、`\\server` 共享、超大文件是最易出问题的真实环境；下载半成品文件留盘是本次新增自动更新功能暴露的实缺口。
+
+### 怎么验证
+- `cargo test -p qlr-platform --lib` = 68 passed / 4 ignored（含新 `download_rejects_bad_url_without_creating_file`）；`cargo fmt --all -- --check` 空；`cargo clippy --all-targets -p qlr-platform -p qlr-core -p qlr-app -- -D warnings` 零告警。
+

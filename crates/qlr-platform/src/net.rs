@@ -249,7 +249,7 @@ pub fn download_to_file(
     let host = to_wide(&u.host);
     let path = to_wide(&u.path);
     let timeout = timeout_ms.min(i32::MAX as u32) as i32;
-    let mut file = std::fs::File::create(dest).map_err(|e| format!("创建文件失败：{e}"))?;
+    let cap = if max_bytes == 0 { u64::MAX } else { max_bytes };
 
     unsafe {
         let session = WinHttpOpen(
@@ -262,6 +262,13 @@ pub fn download_to_file(
         if session.is_null() {
             return Err("WinHttpOpen 失败".to_string());
         }
+        let mut file = match std::fs::File::create(dest) {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = WinHttpCloseHandle(session);
+                return Err(format!("创建文件失败：{e}"));
+            }
+        };
 
         let result = (|| -> Result<u64, String> {
             let _ = WinHttpSetTimeouts(session, timeout, timeout, timeout, timeout);
@@ -327,8 +334,8 @@ pub fn download_to_file(
                         break;
                     }
                     total += read as u64;
-                    if total > max_bytes {
-                        return Err(format!("下载超过上限 {max_bytes} 字节"));
+                    if total > cap {
+                        return Err(format!("下载超过上限 {cap} 字节"));
                     }
                     file.write_all(&chunk[..read as usize])
                         .map_err(|e| format!("写文件失败：{e}"))?;
@@ -397,5 +404,17 @@ mod tests {
     fn split_rejects_missing_scheme() {
         assert!(split_url("example.com/x").is_err());
         assert!(split_url("ftp://example.com").is_err());
+    }
+
+    #[test]
+    fn download_rejects_bad_url_without_creating_file() {
+        let dir = std::env::temp_dir().join("qlr_net_dl_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join("should_not_exist.bin");
+        let _ = std::fs::remove_file(&dest);
+        let r = download_to_file("ftp://example.com/x.zip", &dest, 1000, 1024);
+        assert!(r.is_err(), "非 http/https 应当直接报错");
+        assert!(!dest.exists(), "URL 非法时不应留下空文件");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
