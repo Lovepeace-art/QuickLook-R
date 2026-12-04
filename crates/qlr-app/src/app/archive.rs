@@ -416,6 +416,8 @@ pub(crate) fn paint_archive(hwnd: HWND) {
                 "阻止关闭（开了就不能取消）"
             }
         }
+        window::ChromeButton::ZoomIn => "放大文字",
+        window::ChromeButton::ZoomOut => "缩小文字",
     });
     // 拖边/缩放后投影要跟上（和文本通道同样的道理，见 repaint 里的注释）。
     sync_shadow();
@@ -445,6 +447,7 @@ pub(crate) fn paint_archive(hwnd: HWND) {
         hint,
         toast: toast.as_deref(),
         pinned,
+        zoom: false,
     };
     // 滚动条（1.7.3）：`paint_overlays` 里的那条按 `scroll_info()`（文本行/PDF 页）算，
     // 压缩包的"内容单位"是展平后的行，所以单独画一条；并和列表内容画进同一块内存 DC、

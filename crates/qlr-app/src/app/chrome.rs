@@ -551,6 +551,28 @@ pub(crate) fn scrollbar_drag_at(hwnd: HWND, lparam: LPARAM) -> bool {
     true
 }
 
+/// 顶栏是否显示"缩小 / 放大"按钮：只有文本类与 Office（文本/文档/演示/表格）需要调字号；
+/// 图片 / PDF 用右键拖拽或滚轮缩放，不在顶栏给按钮。
+fn zoom_available() -> bool {
+    with_state(|s| {
+        s.last_path
+            .as_deref()
+            .map(format::kind_for_path)
+            .map(|k| {
+                matches!(
+                    k,
+                    format::Kind::Text
+                        | format::Kind::Markdown
+                        | format::Kind::Document
+                        | format::Kind::Presentation
+                        | format::Kind::Sheet
+                )
+            })
+            .unwrap_or(false)
+    })
+    .unwrap_or(false)
+}
+
 /// 顶栏/目录/滚动条的点击。返回 `true` 表示这次点击已被消费（不要再去拖窗口）。
 pub(crate) fn on_chrome_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let (x, y) = client_xy(lparam);
@@ -601,6 +623,19 @@ pub(crate) fn on_chrome_click(hwnd: HWND, lparam: LPARAM) -> bool {
             }
             window::invalidate(hwnd);
             return true;
+        }
+        // 文本 / Office：顶栏的"缩小 / 放大"字号按钮（挂在页码框/锁按钮左侧）。
+        if zoom_available() {
+            let has_page = with_state(|s| s.pages.is_some()).unwrap_or(false);
+            let (zoom_out, zoom_in) = window::chrome_zoom_rects(client, has_page);
+            if point_in(x, y, zoom_in) {
+                super::input::set_zoom(1.25);
+                return true;
+            }
+            if point_in(x, y, zoom_out) {
+                super::input::set_zoom(0.8);
+                return true;
+            }
         }
         let has_page = with_state(|s| s.pages.is_some()).unwrap_or(false);
         if has_page && point_in(x, y, rects.page) {
@@ -793,6 +828,16 @@ pub(crate) fn update_hover(hwnd: HWND, lparam: LPARAM) -> bool {
             Some(window::ChromeButton::External)
         } else if point_in(x, y, rects.pin) {
             Some(window::ChromeButton::Pin)
+        } else if zoom_available() {
+            let has_page = with_state(|s| s.pages.is_some()).unwrap_or(false);
+            let (zoom_out, zoom_in) = window::chrome_zoom_rects(client, has_page);
+            if point_in(x, y, zoom_in) {
+                Some(window::ChromeButton::ZoomIn)
+            } else if point_in(x, y, zoom_out) {
+                Some(window::ChromeButton::ZoomOut)
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -839,6 +884,8 @@ pub(crate) fn repaint(hwnd: HWND) {
             window::ChromeButton::External => "在其他应用打开",
             window::ChromeButton::Close => "关闭预览",
             window::ChromeButton::Pin => "阻止关闭",
+            window::ChromeButton::ZoomIn => "放大文字",
+            window::ChromeButton::ZoomOut => "缩小文字",
         });
         let toast = current_toast();
         let chrome = window::Chrome {
@@ -848,6 +895,7 @@ pub(crate) fn repaint(hwnd: HWND) {
             hint,
             toast: toast.as_deref(),
             pinned: with_state(|s| s.pinned).unwrap_or(false),
+            zoom: zoom_available(),
         };
         window::paint_chrome_strip(hwnd, &chrome);
         return;
@@ -878,6 +926,8 @@ pub(crate) fn repaint(hwnd: HWND) {
             window::ChromeButton::External => "在其他应用打开",
             window::ChromeButton::Close => "关闭预览",
             window::ChromeButton::Pin => "阻止关闭",
+            window::ChromeButton::ZoomIn => "放大文字",
+            window::ChromeButton::ZoomOut => "缩小文字",
         });
         let toast = current_toast();
         let chrome = window::Chrome {
@@ -887,6 +937,7 @@ pub(crate) fn repaint(hwnd: HWND) {
             hint,
             toast: toast.as_deref(),
             pinned: with_state(|s| s.pinned).unwrap_or(false),
+            zoom: zoom_available(),
         };
         // 传空 rows：只把底色和顶栏画出来，内容区留给子窗口。
         window::paint_doc(hwnd, Some(&chrome), None, &[]);
@@ -914,6 +965,8 @@ pub(crate) fn repaint(hwnd: HWND) {
                 "阻止关闭（开了就不能取消）"
             }
         }
+        window::ChromeButton::ZoomIn => "放大文字",
+        window::ChromeButton::ZoomOut => "缩小文字",
     });
     let page = page_total.map(|total| window::PageBox {
         current: page_now as u32,
@@ -928,6 +981,7 @@ pub(crate) fn repaint(hwnd: HWND) {
         hint,
         toast: toast.as_deref(),
         pinned,
+        zoom: zoom_available(),
     };
     let layout = frame(hwnd);
 

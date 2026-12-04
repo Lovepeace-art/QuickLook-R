@@ -46,6 +46,10 @@ pub fn page_box_w() -> i32 {
 /// 顶栏上可以点的三个按钮。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChromeButton {
+    /// 缩小正文字号（仅文本 / Office 顶栏显示，见 [`Chrome::zoom`]）。
+    ZoomOut,
+    /// 放大正文字号（仅文本 / Office 顶栏显示）。
+    ZoomIn,
     /// 用系统默认程序打开这个文件（`ShellExecute`）。
     External,
     /// 关闭预览（备用入口：Esc 之外的鼠标路径）。
@@ -77,6 +81,8 @@ pub struct Chrome<'a> {
     pub toast: Option<&'a str>,
     /// "阻止关闭"是否已开启（开启了就给按钮上高亮底色，用户能看出窗口被锁住）。
     pub pinned: bool,
+    /// 是否显示"缩小 / 放大"两个字号按钮（文本 / Office 才显示；图片/PDF 不需要）。
+    pub zoom: bool,
 }
 
 /// 顶栏各块的位置。绘制与命中测试都从 [`chrome_rects`] 取，避免两处各算一遍。
@@ -130,6 +136,33 @@ pub fn chrome_rects(rc: RECT) -> ChromeRects {
     }
 }
 
+/// 文本 / Office 顶栏的"缩小 / 放大"两个字号按钮位置，返回 `(缩小, 放大)`。
+///
+/// 贴在页码框左边（`has_page` 为真时）或"锁"按钮左边（无页码时）。两者紧挨成一
+/// 组，跟右侧那排图标按钮区分开。绘制与命中测试共用本函数，避免各算一遍。
+pub fn chrome_zoom_rects(rc: RECT, has_page: bool) -> (RECT, RECT) {
+    let rects = chrome_rects(rc);
+    let base_left = if has_page {
+        rects.page.left
+    } else {
+        rects.pin.left
+    };
+    let right_edge = base_left - dpi::px(6);
+    let zoom_in = RECT {
+        left: right_edge - chrome_button_w(),
+        top: rc.top,
+        right: right_edge,
+        bottom: rc.top + chrome_height(),
+    };
+    let zoom_out = RECT {
+        left: zoom_in.left - chrome_button_w(),
+        top: rc.top,
+        right: zoom_in.left,
+        bottom: rc.top + chrome_height(),
+    };
+    (zoom_out, zoom_in)
+}
+
 /// 只重画顶栏那一条，**内容区一个像素都不碰**（1.7.6）。
 ///
 /// 用途：换文件时把内容区"冻"在上一帧，等新内容真的画出来再覆盖。中间那一两百毫秒
@@ -167,7 +200,15 @@ pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
     // 1.7.4 修：以前**无条件**按页码框的位置收，非 PDF（Office/图片/文本）白扣
     // 94+10+12 ≈ 116px —— 窄窗里长文件名必被 `DT_END_ELLIPSIS` 截成半截，
     // 240px 宽的窗口甚至算出反向矩形（`right < left`，DrawTextW 什么都不画）。
-    let title_right = if chrome.page.is_some() {
+    // 缩放按钮（仅文本/Office）：两个按钮挂在页码框（无页码则锁按钮）左侧。
+    let zoom_rects = if chrome.zoom {
+        Some(chrome_zoom_rects(rc, chrome.page.is_some()))
+    } else {
+        None
+    };
+    let title_right = if let Some((zoom_out, _)) = zoom_rects {
+        zoom_out.left - 12
+    } else if chrome.page.is_some() {
         rects.page.left - 12
     } else {
         rects.pin.left - 12
@@ -204,6 +245,25 @@ pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
             CHROME_FG_RGB,
             DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
         );
+    }
+
+    if let Some((zoom_out, zoom_in)) = zoom_rects {
+        for (button, rect, glyph) in [
+            (ChromeButton::ZoomOut, zoom_out, "-"),
+            (ChromeButton::ZoomIn, zoom_in, "+"),
+        ] {
+            if chrome.hover == Some(button) {
+                fill_solid(hdc, rect, CHROME_HOVER_RGB);
+            }
+            draw_line(
+                hdc,
+                rect,
+                glyph,
+                TextStyle::Normal,
+                CHROME_FG_RGB,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
+        }
     }
 
     for (button, rect, glyph) in [
@@ -243,6 +303,14 @@ pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
             ChromeButton::External => rects.external,
             ChromeButton::Close => rects.close,
             ChromeButton::Pin => rects.pin,
+            ChromeButton::ZoomIn | ChromeButton::ZoomOut => {
+                let (zoom_out, zoom_in) = chrome_zoom_rects(rc, chrome.page.is_some());
+                if button == ChromeButton::ZoomIn {
+                    zoom_in
+                } else {
+                    zoom_out
+                }
+            }
         };
         let text_w = measure_line(hdc, hint, TextStyle::Normal);
         let width = text_w + 18;

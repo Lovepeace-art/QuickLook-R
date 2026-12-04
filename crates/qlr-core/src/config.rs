@@ -133,12 +133,20 @@ impl BackendPref {
 
 /// 设置页里可按格式切换后端的固定清单：`(format::Kind::name(), 显示名)`。
 ///
-/// 只收「有内置渲染、值得做保真对照」的族；长尾（无内置）统一由
-/// `shell_for_unsupported` 一个开关控制，避免每加一种格式就往设置页塞一行。
+/// 收「有内置渲染、可与系统壳对照」的全部族：图片 / 文本 / Markdown / SVG / HTML /
+/// 音频 / 视频 / 表格 / 文档 / 演示 / PDF。长尾（无内置渲染）仍由
+/// `shell_for_unsupported` 一个开关统一控制。条目顺序即设置页展示顺序。
 pub const BACKEND_KINDS: &[(&str, &str)] = &[
+    ("image", "图片（png/jpg/gif/webp…）"),
+    ("text", "文本 / 源码 / 日志"),
+    ("markdown", "Markdown"),
+    ("svg", "SVG 矢量图"),
+    ("html", "HTML"),
+    ("audio", "音频"),
+    ("video", "视频"),
+    ("sheet", "电子表格（xlsx）"),
     ("document", "Word 文档（docx）"),
     ("presentation", "演示文稿（pptx）"),
-    ("sheet", "电子表格（xlsx）"),
     ("pdf", "PDF"),
 ];
 

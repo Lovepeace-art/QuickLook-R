@@ -12,9 +12,12 @@
 //! 这样"配置只有一个写者"，而"谁装钩子"也仍然只有宿主一处。
 //!
 //! 2026-11-23：改成**左侧分类栏 + 右侧单页**两栏布局。旧版把所有分组拼成一张
-//! 超长单栏，10 个分组把窗口撑到 1100+ 物理像素高，1080p 屏上底部（更新 / 窗口与
-//! 启动 / 文件）被挤出屏幕且无法滚动。现在每次只画一个分类的若干行，窗口固定 430
-//! DIP 高，任何分类都放得下。
+//! 超长单栏，10 个分组把窗口撑到 1100+ 物理像素高，1080p 屏上底部被挤出屏幕且
+//! 无法滚动。现在每次只画一个分类的若干行。
+//!
+//! 2026-12-04：分类重排为 5 组——快捷键（全局+浏览+放大镜+鼠标）、高级（预览+性能）、
+//! 格式后端（新增搜索框，后端类型覆盖图片/文本/视频等全部可渲染族）、插件、
+//! 更新与启动（更新+窗口+启动+内容缩放+自动重载）。窗口高度按最长分类动态计算。
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -27,7 +30,8 @@ use qlr_platform::window;
 use qlr_platform::dpi;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_PAINT,
+    DefWindowProcW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_PAINT,
 };
 
 const SCOPE: &str = "settings";
@@ -56,6 +60,8 @@ enum Edit {
 /// 不再有 `Spacer` / `Header` —— 分组标题改由左栏和右侧标题承担。
 #[derive(Clone, Copy)]
 enum Row {
+    /// 格式后端页顶部的搜索框：输入文字按类型名筛选下面的后端行。
+    Search,
     Item(Action),
     LensHold,
     ImageZoom,
@@ -90,59 +96,68 @@ struct Section {
     rows: Vec<Row>,
 }
 
-/// 全部分类。顺序 = 左栏从上到下的顺序。
+/// 全部分类（未过滤）。顺序 = 左栏从上到下的顺序。
 ///
-/// 说明性文字（鼠标手势）**不占动作 id**：它们不是可改的键，写成 `Note`
+/// 说明性文字（鼠标手势等）**不占动作 id**：它们不是可改的键，写成 `Note`
 /// 既不会误点也不会被当成配置项存进 `config.json`。
 fn sections() -> Vec<Section> {
+    sections_with("")
+}
+
+/// 全部分类，但「格式后端」页的后端行按 `query` 过滤（其它分类不受影响）。
+///
+/// 搜索框固定排在格式后端页最上面；只保留 label 或 kind 含 `query` 的后端行，
+/// 没有任何匹配时补一行提示。`sections()` 就是 `query` 为空时的结果。
+fn sections_with(query: &str) -> Vec<Section> {
     let mut secs: Vec<Section> = Vec::new();
 
-    // 两个快捷键分类：全局 / 浏览。
+    // 快捷键：全局 + 浏览的全部动作，外加放大镜开关与鼠标手势说明（同页展示）。
+    let mut shortcut: Vec<Row> = Vec::new();
     for category in Category::ALL {
-        let rows = category.actions().into_iter().map(Row::Item).collect();
-        secs.push(Section {
-            title: category.label(),
-            rows,
-        });
+        shortcut.extend(category.actions().into_iter().map(Row::Item));
     }
-
+    shortcut.push(Row::LensHold);
+    shortcut.push(Row::Note(
+        "按住它移动鼠标 = 放大镜；按住它滚轮 = 调整倍数（1.5×–8×）",
+    ));
+    shortcut.push(Row::Note(
+        "左键拖动 = 移动窗口；画面比窗口大时拖动 = 平移画面",
+    ));
+    shortcut.push(Row::Note(
+        "右键拖动 = 图片/PDF 缩放；文本/Markdown 上 = 按行滚动",
+    ));
+    shortcut.push(Row::Note(
+        "滚轮 = 文本滚动；图片/PDF 缩放或上下滚动，到边翻页",
+    ));
     secs.push(Section {
-        title: "放大镜",
-        rows: vec![
-            Row::LensHold,
-            Row::Note("按住它移动鼠标 = 放大镜；按住它滚轮 = 调整倍数（1.5×–8×）"),
-        ],
+        title: "快捷键",
+        rows: shortcut,
     });
 
+    // 高级：预览（图片初始缩放）+ 性能（预渲染）合成一页。
     secs.push(Section {
-        title: "鼠标",
-        rows: vec![
-            Row::Note("左键拖动 = 移动窗口；画面比窗口大时拖动 = 平移画面"),
-            Row::Note("右键拖动 = 图片/PDF 缩放；文本/Markdown 上 = 按行滚动"),
-            Row::Note("滚轮 = 文本滚动；图片/PDF 缩放或上下滚动，到边翻页"),
-        ],
-    });
-
-    secs.push(Section {
-        title: "预览",
+        title: "高级",
         rows: vec![
             Row::ImageZoom,
             Row::Note("图片按这个比例开窗（100% = 原图像素），窗口最大不超过工作区"),
-        ],
-    });
-
-    secs.push(Section {
-        title: "性能",
-        rows: vec![
             Row::Prewarm,
             Row::Note("预渲染：窗口收着时先把选中的文件画好，按空格更快（点这行换档）。"),
             Row::Note("自适应 = 最近 5 分钟用过才预热；总是 = 选中就预热；关 = 不预热。"),
         ],
     });
 
-    let mut backend = Vec::new();
+    // 格式后端：搜索框 + （过滤后）各格式后端 + 未知格式开关 + 说明。
+    let q = query.trim().to_lowercase();
+    let mut backend: Vec<Row> = vec![Row::Search];
+    let mut matched = 0usize;
     for &(key, label) in BACKEND_KINDS {
-        backend.push(Row::Backend(key, label));
+        if q.is_empty() || key.to_lowercase().contains(&q) || label.to_lowercase().contains(&q) {
+            backend.push(Row::Backend(key, label));
+            matched += 1;
+        }
+    }
+    if matched == 0 && !q.is_empty() {
+        backend.push(Row::Note("（没有匹配的文件类型）"));
     }
     backend.push(Row::ShellUnsupported);
     backend.push(Row::Note(
@@ -161,19 +176,14 @@ fn sections() -> Vec<Section> {
         rows: plugin_rows(),
     });
 
+    // 更新与启动：更新 + 窗口 + 启动 + 内容缩放 + 自动重载合成一页。
     secs.push(Section {
-        title: "更新",
+        title: "更新与启动",
         rows: vec![
             Row::UpdateCheck,
             Row::Note(
                 "启动时检查新版本；发现后弹托盘提示，点『检查更新』打开下载页，不自动下载替换。",
             ),
-        ],
-    });
-
-    secs.push(Section {
-        title: "窗口与启动",
-        rows: vec![
             Row::Topmost,
             Row::Note("预览窗口是否置顶（下一次打开预览起生效）。"),
             Row::HotkeyEnabled,
@@ -184,12 +194,6 @@ fn sections() -> Vec<Section> {
             Row::Note(
                 "正文/列表的内容缩放：自动 = 跟随系统 DPI，其余按百分比放大缩小（重启后生效）。",
             ),
-        ],
-    });
-
-    secs.push(Section {
-        title: "文件",
-        rows: vec![
             Row::AutoReload,
             Row::Note("预览的文件被外部改动时自动重新加载（800 ms 轮询；默认关）。"),
         ],
@@ -250,9 +254,18 @@ fn window_width() -> i32 {
     window::settings_sidebar_width() + dpi::px(560)
 }
 
-/// 设置窗客户区高度（物理像素）：固定 430 DIP，最高分类（窗口与启动 8 行）也放得下。
+/// 设置窗客户区高度（物理像素）：按「最长的分类」算一次（每页只显示一个分类），
+/// 保证所有分类都能一屏放下；行数含末尾固定的空行 + 提示行。
 fn window_height() -> i32 {
-    dpi::px(430)
+    let max_rows = sections()
+        .iter()
+        .map(|s| s.rows.len() + 2)
+        .max()
+        .unwrap_or(8) as i32;
+    window::settings_padding_top()
+        + window::settings_title_height()
+        + max_rows * window::settings_row_height()
+        + dpi::px(20)
 }
 
 struct Ui {
@@ -286,6 +299,10 @@ struct Ui {
     auto_start: bool,
     /// 当前显示的分类（左栏选中项的下标，2026-11-23 两栏布局）。
     section: usize,
+    /// 格式后端页搜索框里的文字（按类型名 / kind 过滤后端行）。
+    search_query: String,
+    /// 搜索框是否处于输入焦点（点一下激活，Esc/Enter 退出）。
+    search_active: bool,
     /// 底部提示：按键冲突、保存失败、"已恢复默认"等。
     message: Option<String>,
 }
@@ -318,6 +335,8 @@ pub fn open(host: HWND, config: &Config) {
                     ui.auto_start = config.auto_start;
                     ui.section = ui.section.min(sections().len().saturating_sub(1));
                     ui.editing = None;
+                    ui.search_query.clear();
+                    ui.search_active = false;
                     ui.zoom_buffer.clear();
                     ui.message = None;
                 }
@@ -341,7 +360,11 @@ fn create(host: HWND, config: &Config, path: PathBuf) -> windows::core::Result<(
     let _ = window::register_class(CLASS, Some(wndproc));
     let hwnd = window::create_settings_window(CLASS, TITLE)?;
 
-    window::set_client_size(hwnd, window_width(), window_height());
+    // 高度按最长分类算，但不超过工作区（work_area 已排除任务栏），小屏不至于顶出屏幕。
+    let wa = window::work_area(hwnd);
+    let max_h = (wa.bottom - wa.top) - dpi::px(8);
+    let height = window_height().min(max_h).max(dpi::px(320));
+    window::set_client_size(hwnd, window_width(), height);
     window::center_on_work_area(hwnd);
 
     UI.with(|cell| {
@@ -362,6 +385,8 @@ fn create(host: HWND, config: &Config, path: PathBuf) -> windows::core::Result<(
             auto_reload: config.auto_reload,
             auto_start: config.auto_start,
             section: 0,
+            search_query: String::new(),
+            search_active: false,
             zoom_buffer: String::new(),
             message: None,
         })
@@ -398,6 +423,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 on_key(hwnd, wparam.0 as u16);
                 LRESULT(0)
             }
+            WM_CHAR => {
+                on_char(hwnd, wparam.0 as u32);
+                LRESULT(0)
+            }
             WM_CLOSE => {
                 // 关窗 = 保存（用户已经改完、直接点右上角是常见操作）。
                 save_and_close(hwnd);
@@ -420,12 +449,23 @@ fn paint(hwnd: HWND) {
         let Some(ui) = guard.as_ref() else {
             return (Vec::new(), Vec::new(), String::new());
         };
-        let secs = sections();
+        let secs = sections_with(&ui.search_query);
         let idx = ui.section.min(secs.len().saturating_sub(1));
         let mut out: Vec<(String, String, window::TextStyle, window::TextStyle, bool)> = Vec::new();
         if let Some(sec) = secs.get(idx) {
             for &row in &sec.rows {
                 match row {
+                    Row::Search => out.push((
+                        "    搜索文件类型".to_string(),
+                        if ui.search_active || !ui.search_query.is_empty() {
+                            ui.search_query.clone()
+                        } else {
+                            "输入类型名快速筛选…".to_string()
+                        },
+                        window::TextStyle::Normal,
+                        window::TextStyle::Code,
+                        ui.search_active,
+                    )),
                     Row::Item(action) => out.push((
                         format!("    {}", action.label()),
                         value_text(ui, Edit::Action(action)),
@@ -658,6 +698,7 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
                     if let Some(ui) = cell.borrow_mut().as_mut() {
                         ui.section = idx;
                         ui.editing = None;
+                        ui.search_active = false;
                         ui.message = None;
                     }
                 });
@@ -673,7 +714,13 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
     if index < 0 {
         return;
     }
-    let secs = sections();
+    let query = UI.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|ui| ui.search_query.clone())
+            .unwrap_or_default()
+    });
+    let secs = sections_with(&query);
     let section = UI
         .with(|cell| cell.borrow().as_ref().map(|ui| ui.section).unwrap_or(0))
         .min(secs.len().saturating_sub(1));
@@ -685,6 +732,18 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
         return;
     };
     let target = match row {
+        // 搜索框：点一下进入输入焦点（不是改键，字符走 WM_CHAR）。
+        Row::Search => {
+            UI.with(|cell| {
+                if let Some(ui) = cell.borrow_mut().as_mut() {
+                    ui.search_active = true;
+                    ui.editing = None;
+                    ui.message = None;
+                }
+            });
+            window::invalidate(hwnd);
+            return;
+        }
         Row::Item(action) => Edit::Action(action),
         Row::LensHold => Edit::LensHold,
         Row::ImageZoom => Edit::ImageZoom,
@@ -899,6 +958,20 @@ fn on_key(hwnd: HWND, vk: u16) {
         let Some(ui) = guard.as_mut() else {
             return;
         };
+        // 格式后端搜索框输入态：Esc/Enter 退出，Backspace 退格；其它可打印字符走 WM_CHAR。
+        if ui.search_active {
+            match vk {
+                VK_ESCAPE | VK_RETURN => {
+                    ui.search_active = false;
+                    ui.message = None;
+                }
+                VK_BACK => {
+                    ui.search_query.pop();
+                }
+                _ => {}
+            }
+            return;
+        }
         let Some(target) = ui.editing else {
             match vk {
                 VK_RETURN => wants_save = true,
@@ -1001,6 +1074,24 @@ fn on_key(hwnd: HWND, vk: u16) {
         window::destroy(hwnd);
         return;
     }
+    window::invalidate(hwnd);
+}
+
+/// 搜索框的字符输入：只收可打印字符（含中文，靠 IME 走 WM_CHAR），控制字符忽略。
+fn on_char(hwnd: HWND, ch: u32) {
+    let Some(c) = char::from_u32(ch) else {
+        return;
+    };
+    if c.is_control() {
+        return;
+    }
+    UI.with(|cell| {
+        if let Some(ui) = cell.borrow_mut().as_mut() {
+            if ui.search_active && ui.search_query.chars().count() < 60 {
+                ui.search_query.push(c);
+            }
+        }
+    });
     window::invalidate(hwnd);
 }
 
@@ -1214,5 +1305,52 @@ mod tests {
         let rh = window::settings_row_height();
         let y2 = ctop + rh + 3;
         assert_eq!((y2 - ctop) / rh, 1);
+    }
+
+    #[test]
+    fn backend_section_has_search_and_filters() {
+        // 未过滤：搜索框在最前，后端行数 = BACKEND_KINDS 全部。
+        let all = sections_with("");
+        let backend = all
+            .iter()
+            .find(|s| s.title == "格式后端")
+            .expect("应有格式后端分类");
+        assert!(matches!(backend.rows.first(), Some(Row::Search)));
+        let n_all = backend
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::Backend(..)))
+            .count();
+        assert_eq!(n_all, BACKEND_KINDS.len());
+        // 过滤 "pdf"：只剩 PDF 一行。
+        let filtered = sections_with("pdf");
+        let backend = filtered.iter().find(|s| s.title == "格式后端").unwrap();
+        let n_pdf = backend
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::Backend(..)))
+            .count();
+        assert_eq!(n_pdf, 1);
+        // 过滤不存在的东西：仍保留搜索框，后端行 0，并有提示。
+        let none = sections_with("zzz-not-a-kind");
+        let backend = none.iter().find(|s| s.title == "格式后端").unwrap();
+        assert!(matches!(backend.rows.first(), Some(Row::Search)));
+        assert_eq!(
+            backend
+                .rows
+                .iter()
+                .filter(|r| matches!(r, Row::Backend(..)))
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn sections_group_into_five_pages() {
+        let titles: Vec<&str> = sections().iter().map(|s| s.title).collect();
+        assert_eq!(
+            titles,
+            vec!["快捷键", "高级", "格式后端", "插件", "更新与启动"]
+        );
     }
 }
