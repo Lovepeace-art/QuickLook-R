@@ -4215,3 +4215,20 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - `cargo build --release -p qlr-app` 通过；`cargo fmt --all -- --check` 空；`cargo clippy -p qlr-app --all-targets -- -D warnings` 零告警；`cargo test -p qlr-app` = 88 passed / 1 ignored（新增 `legacy_fidelity_ext_targets_rtf`）。
 - 本机（沙箱无交互桌面）实测 `demo.rtf`：`SHELL 预览不可用 …（退回插件卡片）` → 记 broken → `RENDER text bytes=99` 正常落回文本，不再空白/插件失败。
 - 真实交互桌面若 Office/WPS 提供 `.rtf` 处理器则 `SHELL 预览已接管`，Word 排版显示。
+
+---
+
+## 2026-12-04 · 设置页：浅色卡片分组 + 设置项更醒目
+
+### 做什么
+- `crates/qlr-platform/src/window/settings.rs` 重写右侧列表绘制：把每一组「设置项 + 其说明行」包进一张**浅色圆角卡片**（`CARD_BG_RGB=0x00F7F8FA`、`CARD_BORDER_RGB=0x00E4E7EC`，编辑中高亮为 `CARD_EDIT_BG_RGB=0x00EAF2FE`），卡片之间留缝，视觉上把设置项分隔开。
+- 设置项名称用更深的字色 `ITEM_TEXT_RGB=0x001F2329`（比说明行更“跳”），左侧内缩 `dpi::px(8)`。
+- 右侧“值”改成**键帽胶囊**：先用 `GetTextExtentPoint32W` 量宽，画 `VALUE_CHIP_BG_RGB=0x00EFF4FF`/`VALUE_CHIP_BORDER_RGB=0x00D4E0F3` 圆角底+边框，再 `DrawTextW` 画字。
+- `settings_row_height` 28 → 32，行更透气（命中测试 `on_click` 与绘制共用同一函数，仍对齐）。
+
+### 为什么
+用户（m01628）要求“设置之间需要有个浅色框做区分，设置项需要再明显一点”。
+
+### 怎么验证
+- `cargo build --release` 通过；`cargo fmt --all -- --check` 空；`cargo clippy --all-targets --workspace -- -D warnings` 零告警；`cargo test --workspace` 全绿（app 88+1、core 90、platform 65+4、render 186+8…）。
+- `qlrust.exe --settings` 截图（`_bench/settings_new.png` / `_bench/settings_backend.png`）：每条设置一张浅色卡片、名称更深、值带胶囊，说明行同卡内。

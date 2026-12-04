@@ -1,5 +1,8 @@
 # 进度（STATUS）
 
+> 更新时间：2026-12-04 · **设置页视觉分组**：`crates/qlr-platform/src/window/settings.rs` 右侧列表改为“每条设置一张浅色圆角卡片”（`CARD_BG_RGB=0x00F7F8FA`/`CARD_BORDER_RGB=0x00E4E7EC`/编辑中 `CARD_EDIT_BG_RGB=0x00EAF2FE`），设置项名称用更深字色 `ITEM_TEXT_RGB=0x001F2329`，右侧“值”改为键帽胶囊（`GetTextExtentPoint32W` 量宽 + 圆角底框）；行高 28→32。验证：workspace build/test/clippy/fmt 全绿；`qlrust.exe --settings` 截图为证。
+>
+
 > 更新时间：2026-11-30 · **`.rtf` 走系统保真（带失败回退）**：`crates/qlr-app/src/app/backend.rs` 加 `legacy_fidelity_ext()`（rtf），`resolve` 在 `.rtf` 且本机 `shellpreview::has_handler` 时强制走 `SHELL`（Word/WPS 排版）；新增 `SHELL_BROKEN`+`mark_shell_unavailable()`，`show.rs` 中 `open_shell_preview` 失败则记入并回落**原生文本**（不空白）。回归：app 88 passed/1 ignored，fmt/clippy(-D warnings) 干净。局限：真实保真依赖目标机装 Office/WPS。
 >
 

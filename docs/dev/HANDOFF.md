@@ -1092,3 +1092,8 @@ media 15 / mediashape 13。
 - **背景**：用户测试后要求 `.rtf` 也走系统保真；同时反馈字体“无效”（实为其预览了插件 dll / 用了无插件的 `qlrust-dev`）。
 - **完成**：`crates/qlr-app/src/app/backend.rs` 新增 `legacy_fidelity_ext()`（rtf）+ `resolve()` 中“本机有处理器则强制 SHELL”；新增 `SHELL_BROKEN`+`mark_shell_unavailable()`，`crates/qlr-app/src/app/show.rs` 在 `open_shell_preview` 失败时记 broken 并回落原生文本。回归 app 88 passed/1 ignored，fmt/clippy 干净。
 - **验证/说明**：沙箱无交互桌面，`.rtf` 走不到真机 Word 保真（`SHELL 预览不可用`→回落文本 bytes=99 正常）；真机若装 Office/WPS 应 `SHELL 预览已接管`。字体插件实测正常（ttf/otf/ttc ink>0，截图为证），用户此前是预览了 `.dll` 而非真字体。
+
+## 接力说明（2026-12-04 · 设置页浅色卡片分组）
+- **背景**：用户 m01628 要求 QLRust 设置页“设置之间加浅色框做区分、设置项更明显”，并问“还必须做什么 / 对照 QuickLook 原版”。
+- **完成**：`crates/qlr-platform/src/window/settings.rs` 右侧列表改为**每条设置一张浅色圆角卡片**（分组=设置项+其后说明行；编辑中变色），名称更深色 `0x001F2329`，值改“键帽胶囊”；行高 28→32（绘制/命中共用 `settings_row_height()`）。`cargo test --workspace`、`clippy --all-targets --workspace -D warnings`、`fmt --all -- --check` 全绿；`qlrust.exe --settings` 截图见 `_bench/settings_new.png`、`_bench/settings_backend.png`。详见 LOG 2026-12-04。
+- **下一步**：底部提示行偏长会被省略号截断，可改折行/缩字号；其余“必须项”建议见对话中的「对照 QuickLook 原版」差距分析。

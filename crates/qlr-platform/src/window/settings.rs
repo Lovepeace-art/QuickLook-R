@@ -6,10 +6,12 @@
 //! 解决"行数太多、整窗比屏幕还高、底部设置项够不到"的显示问题。
 
 use super::*;
+use windows::Win32::Graphics::Gdi::{CreatePen, PS_SOLID, RoundRect};
 
 /// 设置页的行高（像素）。比预览页的 24 大一点：设置项要能用鼠标点，热区太小难点。
+/// 2026-12-04：28 → 32，让每条设置上下更透气（命中测试与绘制共用本函数，仍然对齐）。
 pub fn settings_row_height() -> i32 {
-    dpi::px(28)
+    dpi::px(32)
 }
 
 /// 设置页内容距客户区顶部的留白。
@@ -53,6 +55,49 @@ const SIDEBAR_SEL_BG_RGB: u32 = 0x00FEF0E8;
 const SIDEBAR_ACCENT_RGB: u32 = 0x00EB6F2F;
 /// 左右分栏之间的细分隔线。
 const SIDEBAR_DIVIDER_RGB: u32 = 0x00E6E4E3;
+
+// 2026-12-04：设置项之间用「浅色卡片」分隔，每张卡片 = 一条设置 + 它下面的说明。
+// 卡片只在视觉上内缩，行高与命中测试不变（`qlr-app` 仍按 `settings_row_height()` 换算）。
+const CARD_BG_RGB: u32 = 0x00F7F8FA;
+const CARD_BORDER_RGB: u32 = 0x00E4E7EC;
+const CARD_EDIT_BG_RGB: u32 = 0x00EAF2FE;
+const VALUE_CHIP_BG_RGB: u32 = 0x00EFF4FF;
+const VALUE_CHIP_BORDER_RGB: u32 = 0x00D4E0F3;
+/// 设置项名称用更深的字色，比说明文字更"跳"出来。
+const ITEM_TEXT_RGB: u32 = 0x001F2329;
+
+/// 一条设置的"起始行"（名称行）；它后面紧跟的说明行（`Quote`）归属同一张卡片。
+fn is_setting_starter(row: &SettingsRow<'_>) -> bool {
+    !row.left.is_empty() && row.style.as_index() != TextStyle::Quote.as_index()
+}
+
+/// 空行（尾部的占位行）用来结束当前卡片，避免把底部提示也框进去。
+fn is_blank_row(row: &SettingsRow<'_>) -> bool {
+    row.left.is_empty()
+}
+
+/// 画一个浅色圆角卡片（填充 + 1px 边框）。
+fn fill_round_rect(hdc: HDC, rc: &RECT, bg: u32, border: u32) {
+    unsafe {
+        let brush = CreateSolidBrush(COLORREF(bg));
+        let pen = CreatePen(PS_SOLID, 1, COLORREF(border));
+        let old_b = SelectObject(hdc, brush.into());
+        let old_p = SelectObject(hdc, pen.into());
+        let _ = RoundRect(
+            hdc,
+            rc.left,
+            rc.top,
+            rc.right,
+            rc.bottom,
+            dpi::px(10),
+            dpi::px(10),
+        );
+        SelectObject(hdc, old_b);
+        SelectObject(hdc, old_p);
+        let _ = DeleteObject(brush.into());
+        let _ = DeleteObject(pen.into());
+    }
+}
 
 /// 设置页的一行：左边是名称，右边是值（右对齐）。
 ///
@@ -284,34 +329,72 @@ pub fn paint_settings_two_pane(
                 SelectObject(hdc, old);
             }
 
-            // ---- 右侧行 ----
-            let mut ry = cy + settings_title_height();
-            let highlight = CreateSolidBrush(COLORREF(SETTINGS_HIGHLIGHT_RGB));
-            for row in rows {
-                if row.highlight && !row.left.is_empty() {
-                    let band = RECT {
-                        left: cx - dpi::px(8),
-                        top: ry,
-                        right: right_full,
-                        bottom: ry + settings_row_height(),
-                    };
-                    FillRect(hdc, &band, highlight);
+            // ---- 右侧卡片（每条设置一张浅色圆角卡片做分隔）----
+            let row_h = settings_row_height();
+            let content_top = cy + settings_title_height();
+            let row_top = |i: usize| content_top + i as i32 * row_h;
+            let inset_x = dpi::px(10);
+            let mut groups: Vec<(usize, usize)> = Vec::new();
+            let mut gi = 0usize;
+            while gi < rows.len() {
+                if is_setting_starter(&rows[gi]) {
+                    let s = gi;
+                    let mut e = gi + 1;
+                    while e < rows.len() && !is_setting_starter(&rows[e]) && !is_blank_row(&rows[e])
+                    {
+                        e += 1;
+                    }
+                    groups.push((s, e));
+                    gi = e;
+                } else {
+                    gi += 1;
                 }
+            }
+            for (s, e) in groups {
+                let top = row_top(s) + dpi::px(3);
+                let bottom = row_top(e) - dpi::px(3);
+                if bottom - top < dpi::px(6) {
+                    continue;
+                }
+                let card = RECT {
+                    left: cx - inset_x,
+                    top,
+                    right: right_full + inset_x,
+                    bottom,
+                };
+                let editing = rows[s..e].iter().any(|r| r.highlight);
+                let (bg, border) = if editing {
+                    (CARD_EDIT_BG_RGB, VALUE_CHIP_BORDER_RGB)
+                } else {
+                    (CARD_BG_RGB, CARD_BORDER_RGB)
+                };
+                fill_round_rect(hdc, &card, bg, border);
+            }
+
+            // ---- 右侧行文本（名称更深色；值做成"键帽"胶囊）----
+            let mut ry = content_top;
+            for row in rows {
+                let starter = is_setting_starter(row);
                 if !row.left.is_empty() {
                     let font = set.get(row.style);
                     let old = SelectObject(hdc, font.into());
-                    SetTextColor(hdc, COLORREF(row.style.color()));
+                    let color = if starter {
+                        ITEM_TEXT_RGB
+                    } else {
+                        row.style.color()
+                    };
+                    SetTextColor(hdc, COLORREF(color));
                     let mut buf: Vec<u16> = row.left.encode_utf16().collect();
                     let right_edge = if row.right.is_empty() {
                         right_full
                     } else {
-                        right_full - 180
+                        right_full - dpi::px(180)
                     };
                     let mut rect = RECT {
-                        left: cx,
+                        left: cx + if starter { dpi::px(8) } else { 0 },
                         top: ry,
                         right: right_edge,
-                        bottom: ry + settings_row_height(),
+                        bottom: ry + row_h,
                     };
                     DrawTextW(
                         hdc,
@@ -324,13 +407,24 @@ pub fn paint_settings_two_pane(
                 if !row.right.is_empty() {
                     let font = set.get(row.value_style);
                     let old = SelectObject(hdc, font.into());
-                    SetTextColor(hdc, COLORREF(row.value_style.color()));
                     let mut buf: Vec<u16> = row.right.encode_utf16().collect();
-                    let mut rect = RECT {
-                        left: right_full - 172,
-                        top: ry,
+                    let mut sz = SIZE::default();
+                    let _ = GetTextExtentPoint32W(hdc, &buf, &mut sz);
+                    let pad = dpi::px(8);
+                    let chip_w = (sz.cx + pad * 2).max(dpi::px(48));
+                    let chip = RECT {
+                        left: right_full - chip_w,
+                        top: ry + dpi::px(4),
                         right: right_full,
-                        bottom: ry + settings_row_height(),
+                        bottom: ry + row_h - dpi::px(4),
+                    };
+                    fill_round_rect(hdc, &chip, VALUE_CHIP_BG_RGB, VALUE_CHIP_BORDER_RGB);
+                    SetTextColor(hdc, COLORREF(row.value_style.color()));
+                    let mut rect = RECT {
+                        left: chip.left + pad,
+                        top: ry,
+                        right: right_full - pad,
+                        bottom: ry + row_h,
                     };
                     DrawTextW(
                         hdc,
@@ -340,9 +434,8 @@ pub fn paint_settings_two_pane(
                     );
                     SelectObject(hdc, old);
                 }
-                ry += settings_row_height();
+                ry += row_h;
             }
-            let _ = DeleteObject(highlight.into());
         });
 
         let _ = EndPaint(hwnd, &ps);

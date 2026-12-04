@@ -2012,3 +2012,8 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 - `.rtf` 是纯 ASCII 标记，`sniff` 会判成 `Kind::Text`，`NativeBackend`（`viewer_for(Text)`）会抢在 `ShellBackend` 前，导致只能看原始标记。要保真：在 `crates/qlr-app/src/app/backend.rs::resolve` 里对“legacy 扩展名且本机 `shellpreview::has_handler`”直接返回 `SHELL`（本文件用 `legacy_fidelity_ext()`，当前仅 `rtf`）。
 - 必须留回退：`crates/qlr-app/src/app/show.rs` 里 `open_shell_preview` 失败时调 `backend::mark_shell_unavailable(path)`（写进程级 `SHELL_BROKEN` 集合）再 `request_render`，`resolve` 对该扩展名不再强求保真 → 回落原生文本。否则处理器起不来会留空白/插件失败卡片。
 - 与 #191 的区别：那些格式（doc/ppt/xps）`viewer_for` 为空、天然落到 `ShellBackend`；`.rtf` 是**已有原生 viewer** 的格式，需专门豁免。
+
+## #196 设置页行高是绘制与命中测试的公共基准
+- `crates/qlr-platform/src/window/settings.rs::settings_row_height()` 同时被绘制与 `crates/qlr-app/src/settings.rs::on_click` 的 `index = local_y / settings_row_height()` 使用，**不能只改一处**，否则点击错位。改行高两处都走该函数（现状已如此）。
+- 设置页按“设置项(style Normal) + 其后说明行(style Quote)”成组画浅色圆角卡片，空行（`left` 空）结束分组；卡片只做视觉内缩（`inset_x = dpi::px(10)`），不改变行高与命中几何。
+- 圆角卡片用 `CreateSolidBrush` + `CreatePen(PS_SOLID,1)` + `RoundRect` 画；在 edition 2024 里 unsafe 调用要显式 `unsafe {}` 块（`unsafe fn` 体内也不例外），因此 `fill_round_rect` 做成安全 `fn`、内部包 `unsafe`。
