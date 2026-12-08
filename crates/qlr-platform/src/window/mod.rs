@@ -217,6 +217,9 @@ pub fn show_at(hwnd: HWND, rect: RECT, topmost: bool) {
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        // 预览窗是无边框 popup（WS_POPUP + WM_NCCALCSIZE 返回 0），系统不会自动圆角；
+        // 每次显示都重新下发圆角偏好，避免 DWM 在某些呈现路径下把圆角丢掉。
+        let _ = crate::win11::round_corners(hwnd);
         let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
     }
 }

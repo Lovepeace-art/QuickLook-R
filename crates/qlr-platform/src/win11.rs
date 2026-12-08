@@ -133,6 +133,16 @@ pub fn clear_backdrop(hwnd: HWND) -> bool {
     is_windows11() && set_int(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, 1) // DWMSBT_NONE
 }
 
+/// 只设置圆角（`DWMWCP_ROUND`），不碰 backdrop。
+///
+/// 用于“系统没有自动圆角”的普通窗口：Win11 只对**可调整大小（带 `WS_THICKFRAME`）**
+/// 的顶层窗口按默认策略自动圆角；像设置窗这种固定尺寸（`WS_CAPTION|WS_SYSMENU`
+/// 但不含 `WS_THICKFRAME`）的窗口默认是直角。显式下发 `DWMWA_WINDOW_CORNER_PREFERENCE`
+/// 可强制圆角，且不改窗口尺寸行为。Win10 上属性不存在，返回 false（静默）。
+pub fn round_corners(hwnd: HWND) -> bool {
+    is_windows11() && set_int(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND)
+}
+
 fn set_int(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: i32) -> bool {
     unsafe { DwmSetWindowAttribute(hwnd, attribute, (&raw const value).cast(), 4).is_ok() }
 }

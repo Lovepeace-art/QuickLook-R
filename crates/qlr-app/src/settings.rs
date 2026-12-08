@@ -366,6 +366,8 @@ fn create(host: HWND, config: &Config, path: PathBuf) -> windows::core::Result<(
     let height = window_height().min(max_h).max(dpi::px(320));
     window::set_client_size(hwnd, window_width(), height);
     window::center_on_work_area(hwnd);
+    // Win11：设置窗是固定尺寸（无 WS_THICKFRAME），系统默认不自动圆角，显式让 DWM 圆角。
+    qlr_platform::win11::round_corners(hwnd);
 
     UI.with(|cell| {
         *cell.borrow_mut() = Some(Ui {
