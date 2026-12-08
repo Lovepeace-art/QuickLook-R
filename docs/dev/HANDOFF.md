@@ -1138,3 +1138,4 @@ media 15 / mediashape 13。
 - 背景：用户 m01833“圆角在win11上失效了”。根因=1.15.6 为恢复任务栏+置顶把设置窗扩展样式改为 `WS_EX_APPWINDOW|WS_EX_TOPMOST`，而设置窗是固定尺寸（`WS_CAPTION|WS_SYSMENU`、无 `WS_THICKFRAME`），Win11 只对可调整大小顶层窗口自动圆角 → 变直角。
 - 改动：`crates/qlr-platform/src/win11.rs` 新增 `round_corners`；`crates/qlr-app/src/settings.rs::create` 与 `crates/qlr-platform/src/window/mod.rs::show_at` 调用；版本升 1.15.7（Cargo.toml / qlrust.rc / README 三处同步），本地已打包 `dist\qlrust-1.15.7-win64.zip` 6,706,677 B / exe 4,219,904 B。
 - 待办：用户真机验收设置窗/预览窗圆角；**未 push、未发布 v1.15.7**（等用户确认后再决定 push + `gh release`）。
+> 接力说明（2026-12-08 · 1.15.7 追加：格式后端显示扩展名）：设置页「格式后端」每个类型行下方新增一行灰色扩展名（`Row::BackendExt` + `extensions_hint`，>12 个显示“…等 N 种”），不可点；搜索框改为也匹配扩展名（输入 png/docx 命中）。改动文件：`crates/qlr-core/src/format.rs`（`kind_from_name`）、`crates/qlr-app/src/settings.rs`。测试：workspace 全绿 0 failed。

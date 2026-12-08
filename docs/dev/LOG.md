@@ -4358,3 +4358,14 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 为什么：1.15.6 为恢复任务栏+置顶把设置窗扩展样式从 `WS_EX_TOOLWINDOW` 改为 `WS_EX_APPWINDOW|WS_EX_TOPMOST`；设置窗是固定尺寸（`WS_CAPTION|WS_SYSMENU`、无 `WS_THICKFRAME`），Win11 只对可调整大小的顶层窗口自动圆角，于是变直角。显式下发 DWM 圆角偏好即可在保留新样式的同时恢复圆角。
 
 怎么验证：`cargo fmt/check/clippy(-D warnings)` 干净；`cargo test --workspace` 全绿 0 failed；`pack.ps1 -Version 1.15.7` 出包 `dist\qlrust-1.15.7-win64.zip` 6,706,677 B / exe 4,219,904 B / 1.15.7.0。
+## 2026-12-08 · 设置页「格式后端」显示扩展名 + 搜索按扩展名（1.15.7 追加）
+
+做了什么：
+- `crates/qlr-core/src/format.rs` 新增 `pub fn kind_from_name(name: &str) -> Option<Kind>`（由 `Kind::name()` 反查）。
+- `crates/qlr-app/src/settings.rs`：`Row` 新增 `BackendExt(&'static str)`；`sections_with` 在每个 `Row::Backend` 之后 push 一条 `Row::BackendExt(key)`；`paint` 用 `extensions_hint(key)` 生成 `.png  .jpg …`（>12 个显示“…等 N 种”）作为 `Quote` 灰字说明行；`on_click` 对 `BackendExt` 直接 return（不可点）。
+- 搜索框过滤从「kind / 中文名子串」扩展为**同时匹配该类扩展名**（输入 `png`、`docx` 也能命中对应类型）。
+- 测试 `backend_section_has_search_and_filters` 增加断言：`sections_with("png")` 的后端行包含 `image`。
+
+为什么：用户要求「格式后端」不要只写中文名称，要在下面把扩展名写出来（如 .png）；顺带让搜索框能按扩展名找类型。
+
+怎么验证：`cargo fmt --all` 干净；`cargo clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 90+1 / core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.7` 重新出包。
