@@ -289,6 +289,11 @@ pub fn extensions(kind: Kind) -> &'static [&'static str] {
     }
 }
 
+/// 由 [`Kind::name`] 反查 `Kind`（配置里的 key 就是 name）。
+pub fn kind_from_name(name: &str) -> Option<Kind> {
+    KINDS.iter().copied().find(|k| k.name() == name)
+}
+
 /// 内置能预览的全部类别（顺序即注册表顺序，文档与脚本共用）。
 pub const KINDS: &[Kind] = &[
     Kind::Image,

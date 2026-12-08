@@ -69,6 +69,8 @@ enum Row {
     Prewarm,
     /// 某个格式类别的后端（内置 / 保真，1.15.x）：`(kind.name(), 显示名)`，点一下换档。
     Backend(&'static str, &'static str),
+    /// 紧跟在 `Backend` 下方的一行，列出该类别的扩展名（如 `.png .jpg …`）；不可点。
+    BackendExt(&'static str),
     /// 未知格式是否也交给系统预览处理器（长尾格式"先套用原版"的开关）。
     ShellUnsupported,
     /// 启动时自动检查新版本（1.15.x）：点一下开关。
@@ -151,8 +153,20 @@ fn sections_with(query: &str) -> Vec<Section> {
     let mut backend: Vec<Row> = vec![Row::Search];
     let mut matched = 0usize;
     for &(key, label) in BACKEND_KINDS {
-        if q.is_empty() || key.to_lowercase().contains(&q) || label.to_lowercase().contains(&q) {
+        let ext_match = qlr_core::format::kind_from_name(key)
+            .map(|kind| {
+                qlr_core::format::extensions(kind)
+                    .iter()
+                    .any(|e| e.to_lowercase().contains(&q))
+            })
+            .unwrap_or(false);
+        if q.is_empty()
+            || key.to_lowercase().contains(&q)
+            || label.to_lowercase().contains(&q)
+            || ext_match
+        {
             backend.push(Row::Backend(key, label));
+            backend.push(Row::BackendExt(key));
             matched += 1;
         }
     }
@@ -508,6 +522,13 @@ fn paint(hwnd: HWND) {
                         window::TextStyle::Code,
                         false,
                     )),
+                    Row::BackendExt(key) => out.push((
+                        format!("       {}", extensions_hint(key)),
+                        String::new(),
+                        window::TextStyle::Quote,
+                        window::TextStyle::Normal,
+                        false,
+                    )),
                     Row::ShellUnsupported => out.push((
                         "    其他格式（未知）".to_string(),
                         if ui.shell_for_unsupported {
@@ -640,6 +661,31 @@ fn paint(hwnd: HWND) {
         })
         .collect();
     window::paint_settings_two_pane(hwnd, &items, &title, &rows);
+}
+
+/// 某格式类别支持的扩展名，拼成 `.png .jpg …`；未知类别返回空串。
+///
+/// 用于在「格式后端」页每条后端名下方补一行扩展名（1.15.7）。
+fn extensions_hint(key: &str) -> String {
+    let Some(kind) = qlr_core::format::kind_from_name(key) else {
+        return String::new();
+    };
+    let exts = qlr_core::format::extensions(kind);
+    if exts.is_empty() {
+        return String::new();
+    }
+    // 文本/源码类扩展名可能有近百个，取前 12 个 + 总数，避免一行过长被省略号吞掉尾巴。
+    const SHOW: usize = 12;
+    let mut s = exts
+        .iter()
+        .take(SHOW)
+        .map(|e| format!(".{e}"))
+        .collect::<Vec<_>>()
+        .join("  ");
+    if exts.len() > SHOW {
+        s.push_str(&format!("  …等 {} 种", exts.len()));
+    }
+    s
 }
 
 /// 值那一列显示什么：正在改键的行显示提示语，其余显示当前绑定。
@@ -937,6 +983,8 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
             window::invalidate(hwnd);
             return;
         }
+        // 扩展名说明行（跟在每个后端名下面）：纯展示，点了什么都不做。
+        Row::BackendExt(_) => return,
         Row::Note(_) => return,
     };
     UI.with(|cell| {
@@ -1333,6 +1381,16 @@ mod tests {
             .filter(|r| matches!(r, Row::Backend(..)))
             .count();
         assert_eq!(n_pdf, 1);
+        // 按扩展名也能搜到对应类型（输入 "png" 应命中 image）。
+        let by_ext = sections_with("png");
+        let backend = by_ext.iter().find(|s| s.title == "格式后端").unwrap();
+        assert!(
+            backend
+                .rows
+                .iter()
+                .any(|r| matches!(r, Row::Backend(k, _) if *k == "image")),
+            "按扩展名 png 应筛出图片行"
+        );
         // 过滤不存在的东西：仍保留搜索框，后端行 0，并有提示。
         let none = sections_with("zzz-not-a-kind");
         let backend = none.iter().find(|s| s.title == "格式后端").unwrap();
