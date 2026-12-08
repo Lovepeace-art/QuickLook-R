@@ -4346,3 +4346,15 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 为什么：用户要求提交 GitHub 并发布 1.15.6，说明参考上一版。
 
 怎么验证：`gh release view v1.15.6 --json` 显示 isDraft=false、asset state=uploaded；`git status` 干净、main 与 origin 同步。
+
+## 2026-12-08 · 修复 Win11 圆角失效（1.15.7）
+
+做了什么：
+- `crates/qlr-platform/src/win11.rs` 新增 `pub fn round_corners(hwnd)->bool`：只 `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND)`，不碰 backdrop；Win10 属性不存在返回 false。
+- `crates/qlr-app/src/settings.rs::create`：创建设置窗并居中后调用 `qlr_platform::win11::round_corners(hwnd)`。
+- `crates/qlr-platform/src/window/mod.rs::show_at`：显示预览窗后也重下发一次 `crate::win11::round_corners(hwnd)`（预览窗是无边框 popup，本就靠 DWM 圆角）。
+- 版本升 1.15.7：`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc`（FILEVERSION+PRODUCTVERSION `1,15,7,0` 及 FileVersion/ProductVersion `"1.15.7.0"`）/ README 下载行，三处同步。
+
+为什么：1.15.6 为恢复任务栏+置顶把设置窗扩展样式从 `WS_EX_TOOLWINDOW` 改为 `WS_EX_APPWINDOW|WS_EX_TOPMOST`；设置窗是固定尺寸（`WS_CAPTION|WS_SYSMENU`、无 `WS_THICKFRAME`），Win11 只对可调整大小的顶层窗口自动圆角，于是变直角。显式下发 DWM 圆角偏好即可在保留新样式的同时恢复圆角。
+
+怎么验证：`cargo fmt/check/clippy(-D warnings)` 干净；`cargo test --workspace` 全绿 0 failed；`pack.ps1 -Version 1.15.7` 出包 `dist\qlrust-1.15.7-win64.zip` 6,706,677 B / exe 4,219,904 B / 1.15.7.0。
