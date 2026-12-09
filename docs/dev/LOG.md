@@ -4369,3 +4369,25 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 为什么：用户要求「格式后端」不要只写中文名称，要在下面把扩展名写出来（如 .png）；顺带让搜索框能按扩展名找类型。
 
 怎么验证：`cargo fmt --all` 干净；`cargo clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 90+1 / core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.7` 重新出包。
+
+## 2026-12-09 · 自动更新改为「下载→校验→自动覆盖安装→重启」（1.15.8）
+
+做了什么：
+- `crates/qlr-core/src/ipc.rs`：新增 `pub const WM_QLR_APPLY_UPDATE: u32 = 0x8000 + 0x59;`（后台线程 PostMessage 通知 UI 线程退出以替换程序）。
+- `crates/qlr-app/src/app/boot.rs`：wndproc 增 `ipc::WM_QLR_APPLY_UPDATE` 分支 → `quit()`（UI 线程优雅退出，先落盘位置再 `PostQuitMessage`）。
+- `crates/qlr-app/src/app/update.rs`：`download_and_verify` 校验通过后不再"打开 updates 文件夹 + 提示手动解压"，改为 `apply_update()`：
+  - `extract_zip()` 用 workspace `zip` crate 解压到 `updates\staging-<ver>`（`enclosed_name()` 防 zip-slip）；
+  - `spawn_updater()` 写 `updates\apply-update.ps1` 并 `Command::new("powershell.exe") … creation_flags(0x0800_0000)`（CREATE_NO_WINDOW）拉起，传 `-WaitPid/-Staging/-Target/-Exe`；
+  - 脚本逻辑：等主进程 PID 退出（最多约 20 s）→ `robocopy $Staging $Target /E /R:1 /W:1`（**/E 复制不镜像，保留 UserData**）→ `Start-Process` 启动新版 → 删 staging；
+  - 完成后 `window::post(host, ipc::WM_QLR_APPLY_UPDATE)`；失败则回退旧的手动解压提示。
+  - 后台静默检查（`interactive=false`）保持只弹托盘气泡、不下载不重启。
+- `crates/qlr-app/Cargo.toml`：新增 `zip.workspace = true`。
+- 版本升 **1.15.8**：`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc`（`1,15,8,0` 及 `"1.15.8.0"`）/ README 下载行。
+
+为什么：用户指出"自动更新现在只是抓安装包放在 UserData 里，正确逻辑应是自动覆盖更新"。Windows 无法覆盖正在运行的 exe 和已加载的插件 DLL，所以只能"解压到 staging + 外部脚本等本体退出后 robocopy 覆盖并重启"。
+
+怎么验证：
+- `cargo fmt --all` 干净；`cargo clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 92+1，含新增 `extract_zip_writes_nested_files` / `updater_script_is_written`；core 94 / platform 68+4 / render 186+8…）。
+- `scripts/verify-layers.ps1`：本层相关项全 PASS；仅有**既有** FAIL `platform sheet.rs 2641 行 / pptx.rs 1611 行 > 1600`（HEAD c47c83e 即如此，与本次无关）。
+- `pack.ps1 -Version 1.15.8` 出包 `dist\qlrust-1.15.8-win64.zip` 6,752,338 B / exe 4,314,112 B / 1.15.8.0（7 条目：exe/pdfium/plugins(demo,office)/portable.lock/README/SHA256SUMS）。
+- 局限：覆盖需安装目录可写（便携模式 OK，Program Files 只读会回退手动）；真机"点检查更新→自动重启"端到端未在开发机实测。

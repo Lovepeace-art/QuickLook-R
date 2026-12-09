@@ -832,6 +832,13 @@ unsafe extern "system" fn wndproc_body(
                 fit_shell_to_window();
                 LRESULT(0)
             }
+            ipc::WM_QLR_APPLY_UPDATE => {
+                // 更新包已解压就绪、外部更新器已在等本进程退出（1.15.8）：
+                // 在 UI 线程上走正常退出流程，更新器随后覆盖并重启。
+                log_info!(SCOPE, "收到「应用更新」请求：退出以替换程序");
+                quit();
+                LRESULT(0)
+            }
             WM_LBUTTONDOWN => {
                 // 1) 先看是不是按在窗口边缘（拖边改大小，1.0.10 加回来）。
                 let (x, y) = client_xy(lparam);

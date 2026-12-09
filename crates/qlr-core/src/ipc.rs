@@ -48,6 +48,9 @@ pub const WM_QLR_FOLLOW: u32 = 0x8000 + 0x57;
 /// （`RPC_E_CANTCALLOUT_ININPUTSYNCCALL`, 0x8001010D）。
 /// 同理，`WM_LBUTTONUP`（拖边结束）也不能直接干，所以 `finish_resize` 也投这条。
 pub const WM_QLR_SHELLFIT: u32 = 0x8000 + 0x58;
+/// 更新包已下载、校验并解压就绪：UI 线程收到后优雅退出，让外部更新器在本进程
+/// 结束后覆盖 exe/plugins 并重启。由后台下载线程 `PostMessage` 投递（**不携带数据**）。
+pub const WM_QLR_APPLY_UPDATE: u32 = 0x8000 + 0x59;
 /// `COPYDATASTRUCT.dwData` 魔数，用来识别"这是我们自己的载荷"。
 pub const COPYDATA_MAGIC: usize = 0x514C_5253; // "QLRS"
 /// 载荷上限：路径最长 32K 字符的极端情况也够用，同时挡住异常大的数据。

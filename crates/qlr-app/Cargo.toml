@@ -21,3 +21,5 @@ qlr-core.workspace = true
 qlr-platform.workspace = true
 qlr-render.workspace = true
 windows.workspace = true
+# 1.15.8：自动更新解压发布包（与 qlr-render/office 共用同一 zip 依赖）
+zip.workspace = true

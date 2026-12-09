@@ -1,14 +1,21 @@
-//! 自动更新检查的编排（纯流程）。
+//! 自动更新检查与「下载→覆盖安装」的编排。
 //!
-//! 分工：版本/清单逻辑在 `qlr_core::update`（可单测），网络与打开浏览器在
-//! `qlr_platform::net`，本模块只负责「什么时候查、查到后怎么提示」。
+//! 分工：版本/清单逻辑在 `qlr_core::update`（可单测），网络在 `qlr_platform::net`，
+//! 覆盖安装由本模块解压到 staging 后拉起一个外部 PowerShell 更新器完成（Windows 上
+//! 运行中的 exe/插件 DLL 无法被原地覆盖，必须等本进程退出后再换）。
 //!
-//! 设计原则：**绝不静默下载/替换**。检查到新版本 → 托盘气泡 + 日志；用户点托盘
-//! 「检查更新」→ 若已有可用版本就打开下载页，否则现场查一次。见 `qlr_core::update` 注释。
+//! 设计原则：
+//! - **后台检查只提醒、不打扰**：启动时的静默检查发现新版本仅弹托盘气泡，不下载、不重启。
+//! - **用户显式点「检查更新」才下载**，校验 SHA256 后自动解压并覆盖、重启（1.15.8 起，
+//!   取代了旧版"下载到 updates 目录、让用户自己解压覆盖"的半自动做法）。
+//! - 覆盖失败（目录只读、解压异常等）时回退为"下载到 updates 目录 + 打开文件夹手动解压"。
 
 use super::*;
 
 use qlr_core::update as upd;
+
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 
 /// 每天最多自动查一次（用户手动点不受此限）。
 const AUTO_INTERVAL_HOURS: u64 = 24;
@@ -89,13 +96,31 @@ fn download_and_verify(host: HWND, m: &upd::UpdateManifest, durl: &str) {
             };
             if verified {
                 log_info!(SCOPE, "更新已下载：{}（{} 字节）", dest.display(), bytes);
-                let _ = qlr_platform::net::open_url(&dir.to_string_lossy());
-                tray::notify(
-                    host,
-                    TRAY_ID,
-                    "更新已下载",
-                    &format!("v{} 已下载到 updates 目录，退出后解压覆盖", m.version),
-                );
+                match apply_update(&dir, &dest, &m.version) {
+                    Ok(()) => {
+                        // staging 已就绪、更新器已拉起：投递消息让 UI 线程优雅退出，
+                        // 更新器在本进程结束后覆盖 exe/plugins 并重启新版。
+                        log_info!(SCOPE, "更新已解压并就绪，准备退出并重启以完成覆盖");
+                        tray::notify(
+                            host,
+                            TRAY_ID,
+                            "正在更新",
+                            &format!("v{} 即将重启并完成安装…", m.version),
+                        );
+                        window::post(host, ipc::WM_QLR_APPLY_UPDATE);
+                    }
+                    Err(e) => {
+                        // 覆盖失败（如目录只读 / 解压异常）：退回旧行为，交用户手动解压覆盖。
+                        log_warn!(SCOPE, "自动覆盖更新失败：{e}；回退为手动解压");
+                        let _ = qlr_platform::net::open_url(&dir.to_string_lossy());
+                        tray::notify(
+                            host,
+                            TRAY_ID,
+                            "更新已下载（需手动）",
+                            &format!("v{} 已下载到 updates 目录，请退出后解压覆盖", m.version),
+                        );
+                    }
+                }
             } else {
                 let _ = std::fs::remove_file(&dest);
                 log_warn!(SCOPE, "更新包 SHA256 校验失败，已删除");
@@ -212,5 +237,154 @@ fn mark_checked() {
     config.last_update_check = Some(upd::now_unix());
     if let Err(e) = config.save(&path) {
         log_warn!(SCOPE, "记录更新检查时间失败：{e}");
+    }
+}
+
+/// 覆盖安装分两步：先解压到 `updates\staging-<版本>`，再拉起外部更新器。
+///
+/// 之所以要外部进程：Windows 上正在运行的 `qlrust.exe` 与已加载的插件 DLL 无法被
+/// 原地覆盖，只能等本进程退出后由另一个进程去换文件。
+fn apply_update(dir: &Path, zip: &Path, version: &str) -> std::io::Result<()> {
+    let staging = dir.join(format!("staging-{version}"));
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    std::fs::create_dir_all(&staging)?;
+    extract_zip(zip, &staging)?;
+    spawn_updater(dir, &staging)?;
+    // 包已解压，删掉 zip 省空间（真正要覆盖的内容在 staging 里）。
+    let _ = std::fs::remove_file(zip);
+    Ok(())
+}
+
+/// 解压发布包到 `dest`。用 `enclosed_name()` 拒绝 `../` 越界（zip-slip 防护）。
+fn extract_zip(zip_path: &Path, dest: &Path) -> std::io::Result<()> {
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
+        let out = dest.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out)?;
+        } else {
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut f = std::fs::File::create(&out)?;
+            std::io::copy(&mut entry, &mut f)?;
+        }
+    }
+    Ok(())
+}
+
+/// 把更新器脚本写到 `updates\apply-update.ps1` 并以 `CREATE_NO_WINDOW` 拉起。
+/// 脚本参数：主进程 PID、staging、目标 exe 目录、新版 exe 路径。
+fn spawn_updater(dir: &Path, staging: &Path) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let target = paths::exe_dir();
+    let script = dir.join("apply-update.ps1");
+    std::fs::write(&script, UPDATE_SCRIPT.as_bytes())?;
+    let mut cmd = Command::new("powershell.exe");
+    cmd.arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-WindowStyle")
+        .arg("Hidden")
+        .arg("-ExecutionPolicy")
+        .arg("Bypass")
+        .arg("-File")
+        .arg(&script)
+        .arg("-WaitPid")
+        .arg(std::process::id().to_string())
+        .arg("-Staging")
+        .arg(staging)
+        .arg("-Target")
+        .arg(&target)
+        .arg("-Exe")
+        .arg(&exe);
+    // CREATE_NO_WINDOW（0x0800_0000）：避免闪一下黑框。
+    cmd.creation_flags(0x0800_0000);
+    cmd.spawn()?;
+    Ok(())
+}
+
+/// 覆盖安装脚本：等主进程退出 → robocopy 覆盖（保留 UserData）→ 启动新版 → 清 staging。
+///
+/// 用 `robocopy /E`（复制、不镜像）而非 `/MIR`：这样不会删除 `UserData\`（配置/日志）。
+/// robocopy 退出码 < 8 视为成功（0=无变化、1=已复制、2/3=有额外文件/目录）。
+const UPDATE_SCRIPT: &str = r#"param(
+    [Parameter(Mandatory=$true)][int]$WaitPid,
+    [Parameter(Mandatory=$true)][string]$Staging,
+    [Parameter(Mandatory=$true)][string]$Target,
+    [Parameter(Mandatory=$true)][string]$Exe
+)
+$ErrorActionPreference = 'SilentlyContinue'
+# 等主进程退出（最多约 20 秒）
+for ($i = 0; $i -lt 100; $i++) {
+    if (-not (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 200
+}
+Start-Sleep -Milliseconds 500
+# 覆盖安装：/E 只复制不镜像，不删 UserData；退出码 <8 视为成功
+for ($try = 0; $try -lt 30; $try++) {
+    & robocopy $Staging $Target /E /R:1 /W:1 /XF SHA256SUMS.txt /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -lt 8) { break }
+    Start-Sleep -Milliseconds 400
+}
+# 启动新版
+Start-Process -FilePath $Exe -WorkingDirectory $Target
+Start-Sleep -Milliseconds 800
+# 清理 staging（脚本自身留在 updates 目录，下次覆盖写同名文件即可）
+Remove-Item -LiteralPath $Staging -Recurse -Force
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn extract_zip_writes_nested_files() {
+        let dir = std::env::temp_dir().join(format!("qlr-upd-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("a.zip");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zw.start_file("hello.txt", opts).unwrap();
+            zw.write_all(b"hi").unwrap();
+            zw.start_file("plugins/x.dll", opts).unwrap();
+            zw.write_all(b"dll").unwrap();
+            zw.finish().unwrap();
+        }
+        let out = dir.join("out");
+        extract_zip(&zip_path, &out).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.join("hello.txt")).unwrap(),
+            "hi"
+        );
+        assert_eq!(std::fs::read(out.join("plugins/x.dll")).unwrap(), b"dll");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn updater_script_is_written() {
+        let dir = std::env::temp_dir().join(format!("qlr-upd-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("apply-update.ps1");
+        std::fs::write(&p, UPDATE_SCRIPT.as_bytes()).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("robocopy"));
+        assert!(text.contains("WaitPid"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
