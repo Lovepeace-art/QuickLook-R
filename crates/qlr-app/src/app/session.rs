@@ -77,7 +77,7 @@ pub(crate) const TIMER_RELOAD: usize = 0x79;
 pub(crate) const RELOAD_POLL_MS: u32 = 800;
 /// 视频取帧间隔（毫秒）。40 ms ≈ 25 fps：720p 解码一帧只要几毫秒，
 /// 剩下的时间留给"到点该显示哪一帧"的判断（落后就跳帧，见 `video_tick`）。
-pub(crate) const VIDEO_TICK_MS: u32 = 40;
+pub(crate) const VIDEO_TICK_MS: u32 = 15;
 /// 旧内容遮盖时长（毫秒）。实测 Word/PowerPoint 预览首帧在 120–260 ms 之间落地，
 /// 取 260 让绝大多数情况"换的那一刻已经是新画面"。
 pub(crate) const SHELL_SWAP_DELAY_MS: u32 = 260;
@@ -532,12 +532,23 @@ pub(crate) struct VideoPlay {
     /// 结构评审 §5.1-S5），而锁外贴图就得先把这个帧带出锁——`Arc` 克隆是加一次
     /// 引用计数（~20 ns），裸 `RawFrame` 克隆是整帧拷贝（720p 约 0.4 ms）。
     pub(crate) last: Option<Arc<qlr_render::media::RawFrame>>,
+    /// 已经解好、等时间戳到点的下一帧（1.16.0 帧调度）。
+    ///
+    /// 播放时每一 tick 只看"下一帧的时间戳是否已经到点"：到点就上屏并继续取下一帧，没到就
+    /// 什么都不画。这样上屏时刻跟着**帧时间戳**走，而不是"每 40 ms 抓一帧"——后者在 24/30fps
+    /// 素材上会周期性重复/丢帧，看起来一顿一顿。提前解好一帧也让 tick 里只做贴图，不做解码。
+    pub(crate) next: Option<qlr_render::media::RawFrame>,
     /// 播放锚点：这一时刻对应的时间轴位置，以及当时的挂钟时间。
     pub(crate) anchor_pos_ms: u64,
     pub(crate) anchor_at: std::time::Instant,
     pub(crate) playing: bool,
     /// 总时长（毫秒）：进度条与"到头"判断用。
     pub(crate) duration_ms: u64,
+    /// 音频输出会话（1.16.0）：`Some` = 这个视频会出声。
+    ///
+    /// 生命周期跟着 `VideoPlay`：改文件 / 收起窗口 / 退出时 `VideoPlay` 被 drop，`AudioOut`
+    /// 的 `Drop` 会停音频线程、放 WASAPI 设备；不 drop 会把设备占住（下次预览没声音）。
+    pub(crate) audio: Option<qlr_platform::audio_out::AudioOut>,
 }
 
 /// 正在拖的边（`true` 表示这一边跟着鼠标动）。

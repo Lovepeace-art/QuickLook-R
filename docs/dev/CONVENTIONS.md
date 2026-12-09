@@ -2046,3 +2046,24 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 
 ## #204 稳定性四类护栏的落点（别再重复造）
 - 多显示器：`crates/qlr-platform/src/window/mod.rs::work_area()`（`MonitorFromWindow(MONITOR_DEFAULTTONEAREST)` + `GetMonitorInfoW` 的 `rcWork`）+ `clamp_into`；高 DPI：`crates/qlr-platform/src/dpi.rs`（PerMonitorV2，`enter()` 真查 `GetDpiForWindow`）；长路径：`crates/qlr-app/resources/qlrust.manifest` 的 `longPathAware=true`；超大文件：`format::kind_for_path` 512B 有界 sniff、`crates/qlr-render/src/text.rs` READ_LIMIT=8MB/MAX_LINES=200_000、`crates/qlr-render/src/image_view.rs` MAX_IMAGE_PIXELS=50_000_000。新增读取路径时先看这四处是否覆盖。
+
+## #205 视频逐帧贴图必须走“独立视频双缓冲”，不能直写窗口 DC
+
+**症状**：视频播放时白闪/条纹（用户原话“频闪”），截图偶发空白。
+**根因**：`paint_bitmap_fit_window`（`crates/qlr-platform/src/window/bitmap.rs`）每帧 `GetDC` 两趟：先 `FillRect` 白底、再 `StretchDIBits` 贴帧；底部进度条又是另一趟 `GetDC`。DWM 在“已刷白、帧还没贴”的半成品帧上取样 → 白闪。这正是 #169/#179 之后 PDF/图片已修、唯独视频逐帧路径漏掉的老坑。
+**修法**：`dbuf.rs` 加独立 `thread_local` 视频缓冲（`acquire_video`/`blit_and_release_video`，与整窗 `BUFFER` 分开，避免客户区/内容区尺寸互相判“变了”每帧重建）；新增 `paint_video_frame(hwnd, area, w, h, bgra, pos, dur, playing)`：`BeginPaint` → 离屏 DC 里画背景 + 帧 + 进度条 → 一次 `BitBlt` 上屏。`paint_bitmap_fit_dc` 在 `dest 尺寸 == 素材尺寸` 时用 `COLORONCOLOR`（1:1 不重采样）。
+**数字**：`verify-media.ps1` 16 PASS / 0 FAIL；视频两帧差异采样 1487（画面在动），进度条行浅色占比 83%（画面未盖进度条）。
+
+## #206 视频出声不能指望 MCI：MF 解码 + WASAPI 渲染，且解码必须放音频线程
+
+**症状**：视频只有画面没有声音。
+**根因**：本机 MCI 打不开 mp4（`type mpegvideo` → `MCIERROR=277`，见 #144）；且原 `show_preview` 对 `Video` 分支 `start_video` 后直接 `stop_audio`，属设计缺失。
+**修法**：`qlr-render::media::AudioStream`（`IMFSourceReader`，`MF_SOURCE_READER_ENABLE_AUDIO_PROCESSING=1`，协商 `MFAudioFormat_PCM` / 16bit / 交错）；`qlr-platform::audio_out`（WASAPI 共享模式 `IAudioClient`+`IAudioRenderClient`，200ms 缓冲，支持设备混音格式 float32/pcm16/pcm32）。**COM 不能跨线程**：`IMFSourceReader` 必须在音频线程里 `open`，所以 UI 只传工厂闭包（`SourceFactory`），音频线程 `CoInitializeEx(MTA)` 后建设备与解码器。
+**数字**：真机 `AudioStream` 40 段 / 178,192 字节 / 非零；WASAPI 48000Hz/2ch，播 600ms 位置 590ms。
+
+## #207 视频结束判据：`target >= duration` 时必须把余帧放完（末帧 ts 可能 > 时长）
+
+**症状**：3 秒视频播到 `3000/3000` 就停住，`playing` 仍为 true，永远不出“播放结束”。
+**根因**：`video_tick` 只按 `f.ts_ms <= target` 判“到点”，而末帧时间戳可能是 3033（> 时长 3000），target 已夹到 3000 后该帧永远“没到点”，`next` 一直是 `Some`，既不上屏也取不到 `None`，`ended` 分支永不进入。
+**修法**：加 `let at_end = target >= v.duration_ms;`，`due = at_end || f.ts_ms <= target`。到末尾后把余帧一次性放完，`next_frame()` 返回 `None` 即正常收尾（停 timer、进度满格、`audio.set_paused(true)`、toast“播放结束”）。
+**数字**：修复后 3 秒视频在 `pos=3000/3000 playing=false` 当帧打出 `VIDEO 播放结束（3000ms）`；`verify-media.ps1`“视频播完”由 FAIL 转 PASS。

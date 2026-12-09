@@ -60,6 +60,13 @@ impl Drop for DblBuffer {
 thread_local! {
     static BUFFER: std::cell::RefCell<Option<DblBuffer>> =
         const { std::cell::RefCell::new(None) };
+    /// 视频逐帧播放专用的缓冲槽（1.16.0）。
+    ///
+    /// 与 [`BUFFER`] 分开：整窗 `WM_PAINT` 的缓冲按**客户区**尺寸建，视频缓冲按**内容区**
+    /// （客户区去掉顶栏）尺寸建；两者都会在尺寸变化时重建，共用一个槽会互相把对方的尺寸
+    /// 判成"变了"而每帧重建位图（等于没缓存）。分开后各自稳定复用。
+    static VIDEO: std::cell::RefCell<Option<DblBuffer>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// 取一块可复用的整窗离屏缓冲：尺寸变了就重建；建不起来返回 `None`，调用方直画窗口 DC。
@@ -97,9 +104,46 @@ pub(crate) fn blit_and_release(window_dc: HDC, rc: RECT, buf: Option<DblBuffer>)
     }
 }
 
+/// 取一块可复用的**视频内容区**离屏缓冲（尺寸变了就重建；建不起来返回 `None`）。
+///
+/// 与 [`acquire`] 的区别只是走独立的 `VIDEO` 槽；`rc` 用**局部坐标**（左上角为 0,0），
+/// 因为视频每帧都整块重画，直接以内容区尺寸建缓冲最省事。
+pub(crate) fn acquire_video(window_dc: HDC, rc: RECT) -> Option<DblBuffer> {
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    VIDEO.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        match slot.take() {
+            Some(buf) if buf.w == w && buf.h == h => Some(buf),
+            _ => unsafe { DblBuffer::new(window_dc, rc) },
+        }
+    })
+}
+
+/// 把视频缓冲 `BitBlt` 到窗口 DC 的 `(x, y)` 处（不是 0,0，因为内容区在顶栏下面），
+/// 再把缓冲放回 `VIDEO` 槽复用。
+pub(crate) fn blit_and_release_video(
+    window_dc: HDC,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    buf: Option<DblBuffer>,
+) {
+    if let Some(b) = &buf {
+        let _ = unsafe { BitBlt(window_dc, x, y, w, h, b.dc().into(), 0, 0, SRCCOPY) };
+    }
+    if let Some(buf) = buf {
+        VIDEO.with(|slot| *slot.borrow_mut() = Some(buf));
+    }
+}
+
 /// 丢掉复用的离屏缓冲（收起预览 / 切换内容时调用，避免藏起来后仍占一块整窗位图）。
 pub fn drop_buffer() {
     BUFFER.with(|slot| {
+        let _ = slot.borrow_mut().take();
+    });
+    VIDEO.with(|slot| {
         let _ = slot.borrow_mut().take();
     });
 }

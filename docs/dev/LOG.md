@@ -4413,3 +4413,21 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 构建：`scripts\pack.ps1 -Version 1.15.8` → `dist\qlrust-1.15.8-win64.zip`（6,753,662 B，exe 4,316,160 B / 1.15.8.0）。
 - 发布：push main `c47c83e..a5bc448`；打 tag `v1.15.8`（→a5bc448）并推送；`gh release create v1.15.8` 生成 https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.8 （Latest；资产 qlrust-1.15.8-win64.zip 6,753,662 B 已上传，sha256 d64a62b…）。
 - 备注：推送用 GitHubDesktop 自带 git + `-c http.sslBackend=openssl -c http.extraHeader="AUTHORIZATION: basic <b64(x-access-token:token)>"`；gh 需把 git 目录加入 PATH 且 cwd 为仓库。
+
+## 2026-12-09 · 视频预览：消频闪 + 出声（1.16.0）
+
+做了什么：
+- **频闪**：`crates/qlr-platform/src/window/dbuf.rs` 增加独立 `thread_local` 视频缓冲（`acquire_video` / `blit_and_release_video`，与整窗 `BUFFER` 分开）；`crates/qlr-platform/src/window/bitmap.rs` 新增 `paint_video_frame`——背景 + 帧 + 进度条全部画进离屏缓冲、一次 `BitBlt` 上屏，不再像 `paint_bitmap_fit_window` 那样每帧两次直写窗口 DC（DWM 会在“刚刷白底、帧还没贴”的半成品帧上取样 → 白闪/条纹，机制同 CONVENTIONS #169 / #179）。
+- **帧调度**：`VIDEO_TICK_MS` 40→15；`start_video` 预解第 1/2 帧，`video_tick` 按帧 `ts_ms` 上屏、`next` 预留下一帧（不在 tick 里重复解码）。修一个实测卡死：末帧 `ts_ms` 可能略大于时长（3033 > 3000），只按 `ts<=target` 会永远“没到点”，停在 3000/3000 不结束 → 加 `at_end = target >= duration` 判据，把余帧放完后正常收尾。
+- **出声**：`crates/qlr-render/src/media.rs` 新增 `AudioStream`（MF `IMFSourceReader` 音频流，`MF_SOURCE_READER_ENABLE_AUDIO_PROCESSING` 自动重采样/混音，协商 PCM16 交错）；`crates/qlr-platform/src/audio_out.rs` 新文件（WASAPI 共享模式 `IAudioClient` + `IAudioRenderClient`，专用 MTA 音频线程，UI 只传工厂闭包，`PcmSource` trait，支持 pause/seek/volume，`Drop` join 并释放设备）；`crates/qlr-app/src/app/media.rs` 接线（`start_video_audio`、`VideoPlay.audio`、**音频时钟做主时钟** `video_position_ms`、暂停/seek/结束与音频同步、`stop_video` 锁外 drop 防残留声音）。
+- 测试：`crates/qlr-render/src/media.rs` 增 `#[ignore] audio_stream_decodes_pcm16`；`crates/qlr-platform/src/audio_out.rs` 增 `#[ignore] wasapi_plays_sine`（需真机设备/夹具）。
+
+为什么：用户报“视频预览没有声音、频闪”。频闪是逐帧直绘的真 bug；无声音是 1.7.9 起 MCI 播不了 mp4 的历史缺口（CONVENTIONS #144），只能改为 MF 解码 + WASAPI 渲染。
+
+怎么验证（2026-12-09 本机）：
+- `cargo test --workspace` = **496 passed / 0 failed / 16 ignored**（app 92+1 / core 94 / platform 68+5 / render 186+9 / plugin-api 4 / demo 7 / fidelity 2 / font 5+1 / image 3 / office 11 / tar 4 / textfmt 10 / fuzz 1 / malformed 9）；`cargo fmt --all` 干净；`cargo clippy --workspace --all-targets -- -D warnings` 零输出。
+- 真机 ignored 用例：`AudioStream` 从 video-demo.mp4 解出 **40 段 / 178,192 字节 / 非零样本=true**；WASAPI 默认设备 **48000Hz/2ch**，播 600ms 后 `position=590ms`。
+- 端到端 `scripts/verify-media.ps1`：**16 PASS · 0 FAIL · 0 SKIP**（新增“视频有声音（WASAPI 已打开）”与“视频播完”两项）。
+- 版本升 **1.16.0**（`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md` 三处同步）。
+
+待用户真机确认：30/60fps 目视不闪不顿、有声音、暂停/seek/重播正确、换文件/关窗不残留声音。

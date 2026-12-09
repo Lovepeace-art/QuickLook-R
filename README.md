@@ -41,7 +41,7 @@
 | 能出窗的夹具 | **17 / 18** | 14 / 18 |
 | 支持的扩展名 | 123 | **416（29 种语言）** |
 | 字体预览 | 不支持 | **支持（DirectWrite 样本页）** |
-| 视频声音 | 无 | **有** |
+| 视频声音 | **有（WASAPI 共享模式 + MF 解码）** | 有 |
 | 表格 xlsx（本机实测） | **内置原生渲染，不需要装 Office**（23,167 格的真实表：解析 17.6 ms、首帧 23 ms、宿主 +6 MB） | 未装 `OfficeViewer-Native` → 打不开 |
 | 文档 docx（本机实测） | **内置原生分页 + 连续纵向滚动，不需要装 Office**（47 页报告：解析 8–10 ms、峰值常驻 ~11 MB；中文合同 1–2 ms / 8.7 MB；图片重文档懒解码后 1 ms / 6.7 MB，旧 430–440 ms / 36 MB） | 未装 `OfficeViewer-Native` → 打不开 |
 | 演示文稿 pptx（本机实测） | **内置原生分页 + 连续纵向滚动 + 原生图表自绘，不需要装 Office**（31 页提案：解析 8 ms；62 MB 演示 37 ms 且 3 个图表可显示；峰值常驻 ~8–13 MB） | 未装 `OfficeViewer-Native` → 打不开 |
@@ -69,7 +69,7 @@
 
 ## 安装
 
-**绿色版（推荐）**：从 [Releases](https://github.com/Lovepeace-art/QuickLook-R/releases) 下载 `qlrust-1.15.8-win64.zip`，解压到任意目录，双击 `qlrust.exe` 即可。目录里有 `portable.lock` 时数据（配置/日志）写在同目录 `UserData\`，不碰注册表。
+**绿色版（推荐）**：从 [Releases](https://github.com/Lovepeace-art/QuickLook-R/releases) 下载 `qlrust-1.16.0-win64.zip`，解压到任意目录，双击 `qlrust.exe` 即可。目录里有 `portable.lock` 时数据（配置/日志）写在同目录 `UserData\`，不碰注册表。
 
 **安装版**（免管理员，装到 `%LOCALAPPDATA%\Programs\QLRust` 并注册"打开方式"）：
 

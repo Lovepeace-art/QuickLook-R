@@ -1146,3 +1146,10 @@ media 15 / mediashape 13。
 - 产物：qlrust-1.15.8-win64.zip 6,753,662 B（exe FileVersion 1.15.8.0）
 - 内容：自动更新改为下载校验后自动覆盖安装并重启；设置页改回固定窗口 + 内容滚轮滚动（解决格式后端扩展名撑爆窗口）。
 - 代码提交：07dd035（自动更新）/ dd29937（设置页滚动）/ a5bc448（版本定为 1.15.8 + docs）。
+
+## 接力说明（2026-12-09 · 视频预览消频闪 + 出声 1.16.0）
+
+- 背景：用户报“视频预览没有声音、频闪”，批准“做到 P2 先测试”。
+- 改动：`crates/qlr-platform/src/window/{dbuf,bitmap}.rs`（独立视频双缓冲 + `paint_video_frame`）；`crates/qlr-app/src/app/{media,session}.rs`（`VIDEO_TICK_MS` 15、按帧时间戳上屏、`at_end` 收尾、音频主时钟、暂停/seek/结束同步、`stop_video` 锁外 drop）；`crates/qlr-render/src/media.rs`（`AudioStream` + `open_reader_audio` + `request_pcm16`）；`crates/qlr-platform/src/audio_out.rs` 新文件（WASAPI 共享模式 + 专用音频线程）；`Cargo.toml` windows features 加 `Win32_Media_KernelStreaming`、`Win32_System_Com_StructuredStorage`；`scripts/verify-media.ps1` 增“视频有声音/视频播完”断言；版本 1.16.0 三处同步；README 支持表“视频声音”改为有。
+- 回归：`cargo test --workspace` 496 passed / 0 failed / 16 ignored；fmt/clippy(-D warnings) 干净；真机 ignored 用例 AudioStream 40 段 178,192 B 非零、WASAPI 600ms→590ms；`verify-media.ps1` 16 PASS / 0 FAIL / 0 SKIP；`cargo build --release` 通过（exe 已产出，尚未 `pack.ps1 -Version 1.16.0` 打 zip）。
+- 待办：①用户真机目视/试听验收（30/60fps 不闪不顿、有声、暂停/seek/重播、换文件不残留声音）；②确认后 `scripts/pack.ps1 -Version 1.16.0` 出包并按需发布；③P2 剩余“UI 线程解码掉帧”“边缘素材（旋转/10bit HDR/VFR）”未动（属 P2/P3）。

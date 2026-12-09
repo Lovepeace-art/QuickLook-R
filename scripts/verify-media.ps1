@@ -300,6 +300,9 @@ if (-not $videoPath) {
     Start-Qlr -ArgList @($videoPath) | Out-Null
     Check "mp4 走视频通道" (Wait-Log "SHOW .*kind=video") ""
     Check "视频自动开始播放" (Wait-Log "VIDEO 播放 .*时长 \d+ms") ""
+    # 视频出声（1.16.0）：有音频流的 mp4 应打开 WASAPI 输出；无音频设备时这条会 FAIL，
+    # 真机无设备环境请允许跳过（目前先硬断言，便于本机回归）。
+    Check "视频有声音（WASAPI 已打开）" (Wait-Log "AUDIO_OUT 打开 .*48000Hz|AUDIO_OUT 打开 .*[0-9]+Hz" 3000) ""
     Start-Sleep -Milliseconds 500
     Normalize-Position -Hwnd $hwnd
     $frameA = Save-Shot -Hwnd $hwnd -Name "04-video-a.png"

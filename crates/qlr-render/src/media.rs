@@ -20,12 +20,15 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use windows::Win32::Media::MediaFoundation::{
-    IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MF_MT_DEFAULT_STRIDE,
+    IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader,
+    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION,
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_FLAG, MF_SOURCE_READER_MEDIASOURCE,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
-    MFCreateSourceReaderFromURL, MFMediaType_Video, MFSTARTUP_LITE, MFStartup, MFVideoFormat_RGB32,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFAudioFormat_PCM, MFCreateAttributes,
+    MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video,
+    MFSTARTUP_LITE, MFStartup, MFVideoFormat_RGB32,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -39,6 +42,18 @@ use crate::{Bitmap, Canvas};
 
 /// 日志作用域（`QLRUST_LOG` 里按它过滤）。
 const SCOPE: &str = "media";
+
+/// `MF_SOURCE_READER_ENABLE_AUDIO_PROCESSING`（windows crate 0.62 未导出该属性键）。
+///
+/// 打开音频处理器后，Reader 会在解码器后插一个"重采样/混音"的 MFT，才能把各种源格式
+/// 统一协商成我们指定的 `PCM 16bit × 设备采样率 × 设备声道数`。
+const MF_SOURCE_READER_ENABLE_AUDIO_PROCESSING: windows::core::GUID =
+    windows::core::GUID::from_values(
+        0x0000_2726,
+        0x0000,
+        0x0000,
+        [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    );
 
 /// 一条媒体文件的概要信息。字段都能"拿不到就不给"，下游据此降级。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -597,6 +612,184 @@ fn propvariant_i64(value: i64) -> PROPVARIANT {
     }
 }
 
+/// 播放时的一段音频：交错 PCM（s16le），`ts_ms` 是这段在时间轴上的位置。
+pub struct PcmChunk {
+    pub pcm: Vec<u8>,
+    pub ts_ms: u64,
+}
+
+/// 按顺序解码**音频**的流（1.16.0：视频出声）。
+///
+/// 与 [`FrameStream`] 同构，但把音频流协商成 **PCM 16bit / 交错**，并可选让 Media Foundation
+/// 的音频处理器做重采样/混音到指定 `sample_rate × channels`（与 WASAPI 设备混音格式对齐，
+/// 省掉我们自己的重采样）。调用方在音频线程里 `open`，之后只在该线程 `next_chunk`/`seek`。
+pub struct AudioStream {
+    reader: IMFSourceReader,
+    _com: ComScope,
+    sample_rate: u32,
+    channels: u16,
+    duration_ms: u64,
+    ended: bool,
+}
+
+// SAFETY: 与 `FrameStream` 相同——对象由音频线程创建，之后只在同一个音频线程使用，
+// 不存在跨线程并发调用；这里只是为了放进 `Box<dyn PcmSource + Send>`。
+unsafe impl Send for AudioStream {}
+
+impl AudioStream {
+    /// 打开音频流并协商成 `sample_rate` × `channels` 的 PCM 16bit。
+    ///
+    /// 文件没有音频流 / 缺解码器 / 协商失败都返回 `None`（调用方退化成"无声播放"）。
+    pub fn open(path: &Path, sample_rate: u32, channels: u16) -> Option<Self> {
+        if !path.is_file() || sample_rate == 0 || channels == 0 {
+            return None;
+        }
+        let com = com_scope()?;
+        if !ensure_mf() {
+            return None;
+        }
+        let reader = open_reader_audio(path)?;
+        // 确认真的有音频流：只有视频的 mp4 也会被 Reader 打开，但协商 PCM 会失败。
+        unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0) }
+            .ok()?;
+        request_pcm16(&reader, sample_rate, channels)?;
+        let duration = duration_ms(&reader).unwrap_or(0);
+        qlr_core::log_debug!(
+            SCOPE,
+            "AudioStream 打开 {sample_rate}Hz/{channels}ch 时长 {duration}ms（{}）",
+            path.display()
+        );
+        Some(Self {
+            reader,
+            _com: com,
+            sample_rate,
+            channels,
+            duration_ms: duration,
+            ended: false,
+        })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        self.duration_ms
+    }
+
+    /// 读下一段 PCM（s16le 交错）。到末尾返回 `None`（此后一直 `None`，除非 [`Self::seek`]）。
+    pub fn next_chunk(&mut self) -> Option<PcmChunk> {
+        if self.ended {
+            return None;
+        }
+        let stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+        for _ in 0..64 {
+            let mut actual_stream = 0u32;
+            let mut flags = 0u32;
+            let mut timestamp = 0i64;
+            let mut sample: Option<IMFSample> = None;
+            // SAFETY: 六个参数在调用期间有效；sample 由 MF 填。
+            unsafe {
+                self.reader
+                    .ReadSample(
+                        stream,
+                        0,
+                        Some(&mut actual_stream),
+                        Some(&mut flags),
+                        Some(&mut timestamp),
+                        Some(&mut sample),
+                    )
+                    .ok()?;
+            }
+            if MF_SOURCE_READER_FLAG(flags as i32).contains(MF_SOURCE_READERF_ENDOFSTREAM) {
+                self.ended = true;
+                return None;
+            }
+            let Some(sample) = sample else {
+                continue;
+            };
+            let (pcm, _len) = copy_pixels(&sample)?;
+            return Some(PcmChunk {
+                pcm,
+                ts_ms: (timestamp / 10_000).max(0) as u64,
+            });
+        }
+        None
+    }
+
+    /// 跳到 `position_ms`（音频流；MF 会滚到邻近位置）。
+    pub fn seek(&mut self, position_ms: u64) -> bool {
+        let target = position_ms.min(self.duration_ms.max(position_ms));
+        let pv = propvariant_i64((target as i64) * 10_000);
+        let guid_format = windows::core::GUID::zeroed();
+        // SAFETY: 两个指针在调用期间有效；pv 由 COM 复制走。
+        let ok = unsafe { self.reader.SetCurrentPosition(&guid_format, &pv).is_ok() };
+        if ok {
+            self.ended = false;
+            qlr_core::log_debug!(SCOPE, "AudioStream 跳到 {target}ms");
+        }
+        ok
+    }
+}
+
+/// 建一个带**音频处理器**的 Source Reader（重采样/混音到设备格式靠它）。
+fn open_reader_audio(path: &Path) -> Option<IMFSourceReader> {
+    let wide = wide_path(path)?;
+    // SAFETY: wide 以 NUL 结尾且活得比调用长。
+    let attrs = unsafe {
+        let mut out: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut out, 2).ok()?;
+        let attrs = out?;
+        attrs
+            .SetUINT32(raw(&MF_SOURCE_READER_ENABLE_AUDIO_PROCESSING), 1)
+            .ok()?;
+        attrs
+    };
+    match unsafe { MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attrs) } {
+        Ok(reader) => Some(reader),
+        Err(e) => {
+            qlr_core::log_debug!(SCOPE, "音频打开失败（{}）：{e}", path.display());
+            None
+        }
+    }
+}
+
+/// 把音频流协商成 PCM 16bit / `sample_rate` × `channels`。
+fn request_pcm16(reader: &IMFSourceReader, sample_rate: u32, channels: u16) -> Option<()> {
+    let mt: IMFMediaType = unsafe { MFCreateMediaType() }.ok()?;
+    let a = attrs(&mt)?;
+    let block_align = (channels as u32) * 2;
+    unsafe {
+        a.SetGUID(raw(&MF_MT_MAJOR_TYPE), raw(&MFMediaType_Audio))
+            .ok()?;
+        a.SetGUID(raw(&MF_MT_SUBTYPE), raw(&MFAudioFormat_PCM))
+            .ok()?;
+        a.SetUINT32(raw(&MF_MT_AUDIO_NUM_CHANNELS), channels as u32)
+            .ok()?;
+        a.SetUINT32(raw(&MF_MT_AUDIO_SAMPLES_PER_SECOND), sample_rate)
+            .ok()?;
+        a.SetUINT32(raw(&MF_MT_AUDIO_BITS_PER_SAMPLE), 16).ok()?;
+        a.SetUINT32(raw(&MF_MT_AUDIO_BLOCK_ALIGNMENT), block_align)
+            .ok()?;
+        a.SetUINT32(
+            raw(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND),
+            sample_rate * block_align,
+        )
+        .ok()?;
+        if let Err(e) =
+            reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, None, &mt)
+        {
+            qlr_core::log_debug!(SCOPE, "音频 PCM16 协商被拒：0x{:08X} {e}", e.code().0);
+            return None;
+        }
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -880,5 +1073,40 @@ mod tests {
         // 缓冲比"最后一行像素的末尾"还短 → 只报 None，不越界读。
         // 2 行 × stride 12 时，最后一行像素结束于 12 + 2*4 = 20，所以 19 才是"不够"。
         assert!(normalize_bgra(&top_down[..19], 2, 2, 12).is_none());
+    }
+
+    /// 真机用例（`cargo test -p qlr-render -- --ignored audio_stream_decodes_pcm16`）：
+    /// 用夹具 mp4 走 MF 音频解码，验证能协商成 PCM16 并真的解出非零样本。
+    #[test]
+    #[ignore = "需要真实音频夹具 video-demo.mp4 与 Media Foundation"]
+    fn audio_stream_decodes_pcm16() {
+        let Some(path) = fixture("video-demo.mp4") else {
+            eprintln!("缺夹具 video-demo.mp4，跳过");
+            return;
+        };
+        let Some(mut stream) = AudioStream::open(&path, 48_000, 2) else {
+            eprintln!("本机 MF 解不出音频，跳过");
+            return;
+        };
+        let mut chunks = 0usize;
+        let mut total = 0usize;
+        let mut nonzero = false;
+        for _ in 0..40 {
+            match stream.next_chunk() {
+                Some(c) => {
+                    chunks += 1;
+                    total += c.pcm.len();
+                    if c.pcm.iter().any(|b| *b != 0) {
+                        nonzero = true;
+                    }
+                }
+                None => break,
+            }
+        }
+        eprintln!("AudioStream：{chunks} 段、{total} 字节、非零={nonzero}");
+        assert!(chunks > 0 && total > 0, "应能解出 PCM 数据");
+        assert!(nonzero, "PCM 不应全零");
+        assert!(stream.seek(0), "seek(0) 应成功");
+        assert!(stream.next_chunk().is_some(), "seek 后应仍能出音频块");
     }
 }

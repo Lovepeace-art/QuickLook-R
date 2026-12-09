@@ -119,8 +119,14 @@ pub fn paint_bitmap_fit_dc(hdc: HDC, area: RECT, width: u32, height: u32, bgra: 
             },
             ..Default::default()
         };
-        SetStretchBltMode(hdc, HALFTONE);
-        let _ = SetBrushOrgEx(hdc, 0, 0, None);
+        // 1:1 直贴（视频帧缩放后正好等于内容区）不需要插值：COLORONCOLOR 省掉逐像素滤波，
+        // 4K 一帧从十几毫秒降到几毫秒。尺寸不一致才上 HALFTONE。
+        if dw == width as i32 && dh == height as i32 {
+            SetStretchBltMode(hdc, COLORONCOLOR);
+        } else {
+            SetStretchBltMode(hdc, HALFTONE);
+            let _ = SetBrushOrgEx(hdc, 0, 0, None);
+        }
         StretchDIBits(
             hdc,
             dx,
@@ -136,6 +142,65 @@ pub fn paint_bitmap_fit_dc(hdc: HDC, area: RECT, width: u32, height: u32, bgra: 
             DIB_RGB_COLORS,
             SRCCOPY,
         );
+    }
+}
+
+/// 视频逐帧播放：把「背景 + 画面帧 + 底部进度条」画进同一块离屏缓冲，再一次上屏（1.16.0）。
+///
+/// 这是 1.7.9 频闪的根因修法：旧路径 `video_paint`（`paint_bitmap_fit_window`，GetDC 直绘
+/// 内容区）+ `paint_audio_now`（`paint_audio_bar`，第二次 GetDC 直绘底部条）是**两次上屏**，
+/// 且每帧先 `FillRect` 铺白再把帧贴上去——一帧超过 DWM 合成节拍时，桌面合成器会在
+/// 「刚铺完白、帧还没贴」的半成品上取一帧，用户看到的就是闪白/频闪（与 `dbuf.rs` 顶部记录的
+/// PDF/图片白底频闪同一机制）。
+///
+/// 现在：申请/复用 `dbuf::VIDEO` 内容区缓冲 → 全部画到内存 DC（局部坐标 0,0 起）→ 一次
+/// `BitBlt` 到窗口的 `content` 位置。`content` 用绝对坐标（客户区去掉顶栏后的内容矩形）。
+#[allow(clippy::too_many_arguments)]
+pub fn paint_video_frame(
+    hwnd: HWND,
+    content: RECT,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    pos_ms: u64,
+    dur_ms: u64,
+    playing: bool,
+) {
+    if width == 0 || height == 0 || bgra.len() < (width as usize * height as usize * 4) {
+        return;
+    }
+    let (cw, ch) = (content.right - content.left, content.bottom - content.top);
+    if cw <= 0 || ch <= 0 {
+        return;
+    }
+    unsafe {
+        let hdc: HDC = GetDC(Some(hwnd));
+        if hdc.0.is_null() {
+            return;
+        }
+        let local = RECT {
+            left: 0,
+            top: 0,
+            right: cw,
+            bottom: ch,
+        };
+        let mut buf = super::dbuf::acquire_video(hdc, local);
+        // 有缓冲就画进内存 DC（局部坐标）；建不起来退化成直绘窗口 DC（绝对坐标）。
+        let (target, area) = match buf.as_ref() {
+            Some(b) => (b.dc(), local),
+            None => (hdc, content),
+        };
+        let brush = CreateSolidBrush(COLORREF(BITMAP_BACKGROUND_RGB));
+        FillRect(target, &area, brush);
+        let _ = DeleteObject(brush.into());
+        // 画面只占内容区去掉底部进度条那一块，进度条单独画——否则每帧都会把条擦掉。
+        let pic = picture_area(area);
+        paint_bitmap_fit_dc(target, pic, width, height, bgra);
+        paint_audio_bar_dc(target, area, pos_ms, dur_ms, playing);
+        if let Some(b) = buf.take() {
+            super::dbuf::blit_and_release_video(hdc, content.left, content.top, cw, ch, Some(b));
+        }
+        ReleaseDC(Some(hwnd), hdc);
     }
 }
 

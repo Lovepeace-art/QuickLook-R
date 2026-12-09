@@ -2,6 +2,58 @@
 
 use super::*;
 
+/// 把 `qlr_render::media::AudioStream` 适配成 platform 的 [`qlr_platform::audio_out::PcmSource`]
+/// （1.16.0）。
+///
+/// 解码源由音频线程通过工厂闭包在这里 `open`，所以 `AudioStream` 的 COM 对象始终只属于
+/// 音频线程——直接跨线程传 `IMFSourceReader` 会 `RPC_E_WRONG_THREAD`。
+struct PcmAdapter {
+    inner: qlr_render::media::AudioStream,
+}
+
+impl qlr_platform::audio_out::PcmSource for PcmAdapter {
+    fn next_chunk(&mut self) -> Option<(Vec<u8>, u64)> {
+        self.inner.next_chunk().map(|c| (c.pcm, c.ts_ms))
+    }
+
+    fn seek_ms(&mut self, ms: u64) -> bool {
+        self.inner.seek(ms)
+    }
+
+    fn duration_ms(&self) -> u64 {
+        self.inner.duration_ms()
+    }
+}
+
+/// 给当前视频开一路声音（1.16.0）。无设备 / 无音轨 / 缺解码器都返回 `None`（静音播放）。
+fn start_video_audio(path: &Path) -> Option<qlr_platform::audio_out::AudioOut> {
+    let p = path.to_path_buf();
+    let factory: qlr_platform::audio_out::SourceFactory = Box::new(move |rate, ch| {
+        qlr_render::media::AudioStream::open(&p, rate, ch).map(|s| {
+            Box::new(PcmAdapter { inner: s }) as Box<dyn qlr_platform::audio_out::PcmSource>
+        })
+    });
+    match qlr_platform::audio_out::AudioOut::spawn(factory) {
+        Some(audio) => {
+            log_info!(
+                SCOPE,
+                "AUDIO_OUT 打开 设备=默认 {}Hz/{}ch/16bit 时长={}ms",
+                audio.sample_rate(),
+                audio.channels(),
+                audio.duration_ms()
+            );
+            Some(audio)
+        }
+        None => {
+            log_info!(
+                SCOPE,
+                "AUDIO_OUT 不可用（无设备/无音轨/格式不支持），视频静音播放"
+            );
+            None
+        }
+    }
+}
+
 /// 打开音频并**自动播放**（1.7.9）。
 ///
 /// 打不开就打不开：只在顶栏给一句提示，卡片（时长/格式）照常显示，用户至少知道文件是什么。
@@ -155,6 +207,9 @@ pub(crate) fn start_video(path: &Path) {
         }
         return;
     };
+    // 提前解好第二帧：tick 里只判"时间戳到点没有"，解码不在 tick 里做（1.16.0 帧调度）。
+    let next = stream.next_frame();
+    let audio = start_video_audio(path);
     log_info!(
         SCOPE,
         "VIDEO 播放 {} · {}x{} · 时长 {}ms",
@@ -167,27 +222,31 @@ pub(crate) fn start_video(path: &Path) {
         s.video = Some(VideoPlay {
             stream,
             last: Some(Arc::new(first)),
+            next,
             anchor_pos_ms: 0,
             anchor_at: std::time::Instant::now(),
             playing: true,
             duration_ms: duration,
+            audio,
         });
     });
     if let Some(hwnd) = hwnd {
         video_paint(hwnd);
         window::start_timer(hwnd, TIMER_VIDEO, VIDEO_TICK_MS);
-        paint_audio_now(hwnd);
     }
 }
 
 /// 停视频并放掉解码器（收起窗口 / 换文件 / 退出都走这里）。
 pub(crate) fn stop_video() {
-    let (had, hwnd) = with_state(|s| (s.video.take().is_some(), s.preview.raw()))
-        .unwrap_or((false, HWND::default()));
-    if had && !hwnd.0.is_null() {
-        window::stop_timer(hwnd, TIMER_VIDEO);
-    }
+    // 先把 `VideoPlay`（含音频线程句柄）从状态里取出来，**放锁后**再 drop：
+    // `AudioOut::drop` 会 join 音频线程（可能等一个 4–10 ms 的循环），不能占着 state 锁做。
+    let taken = with_state(|s| s.video.take()).flatten();
+    let had = taken.is_some();
+    drop(taken);
     if had {
+        if let Some(hwnd) = preview_raw() {
+            window::stop_timer(hwnd, TIMER_VIDEO);
+        }
         log_debug!(SCOPE, "VIDEO 停止并释放解码器");
     }
 }
@@ -196,15 +255,19 @@ pub(crate) fn stop_video() {
 pub(crate) fn video_position_ms() -> Option<u64> {
     with_state(|s| {
         s.video.as_ref().map(|v| {
+            let dur = v.duration_ms;
+            let clamp = |p: u64| if dur > 0 { p.min(dur) } else { p };
+            // 有声音时以**音频时钟**为准：画面跟着声卡实际播出的位置走，音画才不会各走各的。
+            // 暂停时 `position_ms()` 是冻结值；音频先播完就停在末尾。
+            if let Some(a) = &v.audio {
+                if a.ended() {
+                    return dur;
+                }
+                return clamp(a.position_ms());
+            }
             if v.playing {
                 let elapsed = v.anchor_at.elapsed().as_millis() as u64;
-                let pos = v.anchor_pos_ms.saturating_add(elapsed);
-                // 别越过总时长（否则进度条会画到 100% 之外、"到头"判断也会抖）。
-                if v.duration_ms > 0 {
-                    pos.min(v.duration_ms)
-                } else {
-                    pos
-                }
+                clamp(v.anchor_pos_ms.saturating_add(elapsed))
             } else {
                 v.anchor_pos_ms
             }
@@ -222,13 +285,27 @@ pub(crate) fn video_position_ms() -> Option<u64> {
 /// 现在 `last` 是 `Arc<RawFrame>`，锁内克隆只加一次引用计数，锁外贴完就放手。
 pub(crate) fn video_paint(hwnd: HWND) {
     let content = window::chrome_rects(window::client_rect(hwnd)).content;
-    // 只贴"画面区"：底部那条进度条不归帧管，否则每帧都会把它擦掉。
-    let area = window::picture_area(content);
-    let Some(frame) = with_state(|s| s.video.as_ref().and_then(|v| v.last.clone())).flatten()
-    else {
+    // 锁内只取一份 `Arc` + 时长/播放状态，贴图在锁外做（结构评审 §5.1-S5）。
+    let Some((frame, dur, playing)) = with_state(|s| {
+        s.video
+            .as_ref()
+            .and_then(|v| v.last.clone().map(|f| (f, v.duration_ms, v.playing)))
+    })
+    .flatten() else {
         return;
     };
-    window::paint_bitmap_fit_window(hwnd, area, frame.width, frame.height, &frame.bgra);
+    let pos = video_position_ms().unwrap_or(0);
+    // 背景 + 帧 + 进度条一次性画进离屏缓冲、一次上屏（1.16.0，消频闪）。
+    window::paint_video_frame(
+        hwnd,
+        content,
+        frame.width,
+        frame.height,
+        &frame.bgra,
+        pos,
+        dur,
+        playing,
+    );
 }
 
 /// 取帧定时器：追上"此刻应该显示的那一帧"，落后就跳帧（宁可丢帧也不放慢）。
@@ -246,18 +323,32 @@ pub(crate) fn video_tick(hwnd: HWND) {
         if !v.playing {
             return;
         }
+        // 按帧时间戳上屏：下一帧到点就贴并继续，没到就什么都不画（1.16.0）。
         loop {
-            let Some(frame) = v.stream.next_frame() else {
-                ended = true;
-                break;
-            };
-            let ts = frame.ts_ms;
-            v.last = Some(Arc::new(frame));
-            painted = true;
-            // 解到的帧已经追上目标时刻就不再往下解（剩下的时间留给上屏）。
-            if ts + VIDEO_TICK_MS as u64 >= target {
+            if v.next.is_none() {
+                match v.stream.next_frame() {
+                    Some(f) => v.next = Some(f),
+                    None => {
+                        ended = true;
+                        break;
+                    }
+                }
+            }
+            // 到了末尾（target 已夹到时长）就把剩余帧放完：最后一帧的时间戳可能略大于
+            // 时长（例如 3033 > 3000），只按 `ts <= target` 判会永远"没到点"，卡在
+            // 3000/3000 不结束（2026-12-09 实测：日志停在 pos=3000 playing=true）。
+            let at_end = target >= v.duration_ms;
+            let due = v
+                .next
+                .as_ref()
+                .map(|f| at_end || f.ts_ms <= target)
+                .unwrap_or(false);
+            if !due {
                 break;
             }
+            let frame = v.next.take().expect("next 刚判断过非空（上方分支填充）");
+            v.last = Some(Arc::new(frame));
+            painted = true;
         }
     });
     if ended {
@@ -269,18 +360,21 @@ pub(crate) fn video_tick(hwnd: HWND) {
                 v.playing = false;
                 // 停在末尾：进度条显示满格，再按 P 就从头重放（`video_toggle` 里判断）。
                 v.anchor_pos_ms = dur;
+                // 声音也停住：视频流先结束、音频还有尾巴时不能继续响。
+                if let Some(a) = &v.audio {
+                    a.set_paused(true);
+                }
             }
         });
         window::stop_timer(hwnd, TIMER_VIDEO);
-        let content = window::chrome_rects(window::client_rect(hwnd)).content;
-        window::paint_audio_bar(hwnd, content, dur, dur, false);
+        // 结束后也要重画一帧：进度条切到"已暂停/满格"，不能只留最后一帧。
+        video_paint(hwnd);
         show_toast(hwnd, "播放结束");
         log_debug!(SCOPE, "VIDEO 播放结束（{}ms）", dur);
         return;
     }
     if painted {
         video_paint(hwnd);
-        paint_audio_now(hwnd);
     }
 }
 
@@ -299,9 +393,18 @@ pub(crate) fn video_toggle() -> bool {
             // 已经到末尾了：再按 P 就是"重放"。
             let _ = v.stream.seek(0);
             v.last = v.stream.next_frame().map(Arc::new);
+            v.next = v.stream.next_frame();
             v.anchor_pos_ms = 0;
+            if let Some(a) = &v.audio {
+                a.seek_ms(0);
+                a.set_paused(false);
+            }
         } else {
             v.anchor_pos_ms = pos;
+            // 音频跟着一起暂停/继续（`now_playing`=真 = 现在要暂停）。
+            if let Some(a) = &v.audio {
+                a.set_paused(now_playing);
+            }
         }
         v.anchor_at = std::time::Instant::now();
         v.playing = !now_playing;
@@ -316,10 +419,10 @@ pub(crate) fn video_toggle() -> bool {
             window::stop_timer(hwnd, TIMER_VIDEO);
         } else {
             window::start_timer(hwnd, TIMER_VIDEO, VIDEO_TICK_MS);
-            video_paint(hwnd);
         }
+        // 暂停/继续都要重画一帧：进度条上"播放中/已暂停"要跟着变。
+        video_paint(hwnd);
         show_toast(hwnd, if now_playing { "暂停" } else { "播放" });
-        paint_audio_now(hwnd);
     }
     log_info!(
         SCOPE,
@@ -352,7 +455,12 @@ pub(crate) fn video_seek(delta_ms: i64) -> bool {
         }
         // 跳完立刻解一帧：不然画面还停在原处，看起来像"没生效"。
         v.last = v.stream.next_frame().map(Arc::new);
+        v.next = v.stream.next_frame();
         v.anchor_pos_ms = target;
+        // 声音同步跳。
+        if let Some(a) = &v.audio {
+            a.seek_ms(target);
+        }
         v.anchor_at = std::time::Instant::now();
         true
     })
@@ -361,7 +469,6 @@ pub(crate) fn video_seek(delta_ms: i64) -> bool {
         log_info!(SCOPE, "VIDEO 定位 {}ms / {}ms", target, dur);
         if let Some(hwnd) = preview_raw() {
             video_paint(hwnd);
-            paint_audio_now(hwnd);
         }
     }
     ok
