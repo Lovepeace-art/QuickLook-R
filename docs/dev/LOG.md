@@ -4406,3 +4406,10 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 为什么：用户反馈"昨天加完格式说明后设置页变得很长、撑爆窗口；应像原来一样固定窗口、用滚轮滚动内容"。之前每页按"最长分类行数"动态增高，格式后端页从 ~15 行涨到 ~28 行（每类多了扩展名行），把窗口撑到超高、底部够不到。
 
 怎么验证：`cargo fmt --all` 干净；`cargo clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 92+1 / core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.8` 出包 `dist\qlrust-1.15.8-win64.zip` 6,753,662 B / exe 4,316,160 B / FileVersion 1.15.8.0。
+
+## 2026-12-09 · 发布 GitHub Release v1.15.8
+
+- 版本定为 1.15.8，把「自动更新自动覆盖安装」与「设置页固定窗口 + 滚轮滚动」一并发布。
+- 构建：`scripts\pack.ps1 -Version 1.15.8` → `dist\qlrust-1.15.8-win64.zip`（6,753,662 B，exe 4,316,160 B / 1.15.8.0）。
+- 发布：push main `c47c83e..a5bc448`；打 tag `v1.15.8`（→a5bc448）并推送；`gh release create v1.15.8` 生成 https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.8 （Latest；资产 qlrust-1.15.8-win64.zip 6,753,662 B 已上传，sha256 d64a62b…）。
+- 备注：推送用 GitHubDesktop 自带 git + `-c http.sslBackend=openssl -c http.extraHeader="AUTHORIZATION: basic <b64(x-access-token:token)>"`；gh 需把 git 目录加入 PATH 且 cwd 为仓库。
