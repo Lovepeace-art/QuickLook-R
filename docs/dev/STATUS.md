@@ -1,5 +1,8 @@
 # 进度（STATUS）
 
+> 更新时间：2026-12-09 · **设置页改回固定窗口 + 内容滚轮滚动（1.15.9）**：昨天给「格式后端」每类补扩展名后，该页行数暴增、把窗口撑到超出屏幕、底部够不到。修复：`crates/qlr-platform/src/window/settings.rs` 的 `paint_settings_two_pane` 增 `scroll_y` 参数——标题以下内容用 `SaveDC`/`IntersectClipRect` 裁剪并按 `scroll_y` 上移，右侧画细滚动条（轨道+滑块，按比例定位）；`crates/qlr-app/src/settings.rs` 的 `window_height()` 改回**固定 430 DIP**（原按最长分类动态算），新增 `Ui.scroll`、`on_wheel`（WM_MOUSEWHEEL，一格 3 行）、`max_scroll`/`content_viewport`/`current_rows_len` 助手；切分类/改搜索词时 scroll 归零；右侧点击命中按 scroll 补偿。版本升 **1.15.9**（Cargo.toml / qlrust.rc / README）。验证：`fmt`/`clippy -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 92+1 / core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.9` 出包 `dist\qlrust-1.15.9-win64.zip`（6,753,669 B，exe 4,316,160 B / 1.15.9.0）。
+>
+
 > 更新时间：2026-12-09 · **自动更新改为「下载→校验→自动覆盖安装→重启」（1.15.8）**：根因——旧逻辑只把发布包下载到 `UserData\updates\` 并打开文件夹叫用户手动解压，并非真更新。修复：`crates/qlr-core/src/ipc.rs` 新增 `WM_QLR_APPLY_UPDATE`(0x8000+0x59)；`crates/qlr-app/src/app/boot.rs` 增 wndproc 分支（UI 线程 `quit()` 优雅退出）；`crates/qlr-app/src/app/update.rs` 重写下载分支——SHA256 校验通过后 `apply_update()` 用 `zip` 解压到 `updates\staging-<ver>`，写 `apply-update.ps1` 并以 `CREATE_NO_WINDOW` 拉起（等主进程 PID 退出 → `robocopy /E` 覆盖 exe/plugins/pdfium 且**保留 UserData** → 启动新版 → 清 staging），随后 `window::post(host, WM_QLR_APPLY_UPDATE)` 让主进程退出重启；解压/覆盖失败回退旧的手动解压提示。后台静默检查仍只弹气泡、不下载不重启（避免打断使用）。版本升 **1.15.8**（Cargo.toml / qlrust.rc / README 三处）。验证：`cargo fmt`/`clippy -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 92+1，含新增 `extract_zip_writes_nested_files` / `updater_script_is_written`；core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.8` 出包 `dist\qlrust-1.15.8-win64.zip`（6,752,338 B，exe 4,314,112 B / 1.15.8.0）。局限：覆盖需安装目录可写（便携模式 OK；Program Files 只读会回退手动）；未做真机端到端自动重启验证。
 >
 

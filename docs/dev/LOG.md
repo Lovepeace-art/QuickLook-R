@@ -4391,3 +4391,18 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - `scripts/verify-layers.ps1`：本层相关项全 PASS；仅有**既有** FAIL `platform sheet.rs 2641 行 / pptx.rs 1611 行 > 1600`（HEAD c47c83e 即如此，与本次无关）。
 - `pack.ps1 -Version 1.15.8` 出包 `dist\qlrust-1.15.8-win64.zip` 6,752,338 B / exe 4,314,112 B / 1.15.8.0（7 条目：exe/pdfium/plugins(demo,office)/portable.lock/README/SHA256SUMS）。
 - 局限：覆盖需安装目录可写（便携模式 OK，Program Files 只读会回退手动）；真机"点检查更新→自动重启"端到端未在开发机实测。
+
+## 2026-12-09 · 设置页固定窗口 + 滚轮滚动（1.15.9）
+
+做了什么：
+- `crates/qlr-platform/src/window/settings.rs`：`paint_settings_two_pane(..., scroll_y: i32)` 新增滚动参数；标题以下的内容区用 `SaveDC` + `IntersectClipRect` 裁剪，卡片与行文本整体按 `content_top - scroll` 上移；`RestoreDC` 后在右侧画细滚动条（`draw_scrollbar`：轨道 `0xEDEDED` + 滑块 `0xC6C6C6`，滑块高按视口/内容比例、位置按 `scroll/max_scroll`）。
+- `crates/qlr-app/src/settings.rs`：
+  - `window_height()` 改为**固定 `dpi::px(430)`**（原为"按最长分类动态计算"，被格式后端页撑爆）。
+  - `Ui` 增 `scroll: i32`；新增助手 `content_viewport`（客户区高−留白−标题）、`current_rows_len`（当前分类行数 +2 尾部空行/提示）、`max_scroll`（内容高−视口）、`on_wheel`（解析 `WM_MOUSEWHEEL` 的 delta，一格滚 `settings_row_height()*3`，向上为正）。
+  - `WndProc` 增 `WM_MOUSEWHEEL => on_wheel` 分支与 import。
+  - 右侧点击命中测试 `local_y = y - padding_top - title_height + scroll`，滚动后点哪行选哪行。
+  - 切分类、重开窗口、搜索框输入/退格、清空搜索时 `scroll = 0`。
+
+为什么：用户反馈"昨天加完格式说明后设置页变得很长、撑爆窗口；应像原来一样固定窗口、用滚轮滚动内容"。之前每页按"最长分类行数"动态增高，格式后端页从 ~15 行涨到 ~28 行（每类多了扩展名行），把窗口撑到超高、底部够不到。
+
+怎么验证：`cargo fmt --all` 干净；`cargo clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 92+1 / core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.9` 出包 `dist\qlrust-1.15.9-win64.zip` 6,753,669 B / exe 4,316,160 B / FileVersion 1.15.9.0。

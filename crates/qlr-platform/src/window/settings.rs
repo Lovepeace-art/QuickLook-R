@@ -6,7 +6,9 @@
 //! 解决"行数太多、整窗比屏幕还高、底部设置项够不到"的显示问题。
 
 use super::*;
-use windows::Win32::Graphics::Gdi::{CreatePen, PS_SOLID, RoundRect};
+use windows::Win32::Graphics::Gdi::{
+    CreatePen, IntersectClipRect, PS_SOLID, RestoreDC, RoundRect, SaveDC,
+};
 
 /// 设置页的行高（像素）。比预览页的 24 大一点：设置项要能用鼠标点，热区太小难点。
 /// 2026-12-04：28 → 32，让每条设置上下更透气（命中测试与绘制共用本函数，仍然对齐）。
@@ -96,6 +98,49 @@ fn fill_round_rect(hdc: HDC, rc: &RECT, bg: u32, border: u32) {
         SelectObject(hdc, old_p);
         let _ = DeleteObject(brush.into());
         let _ = DeleteObject(pen.into());
+    }
+}
+
+/// 右侧细滚动条：轨道 + 滑块。位置按 `scroll/max_scroll` 的比例摆放。
+#[allow(clippy::too_many_arguments)]
+fn draw_scrollbar(
+    hdc: HDC,
+    right: i32,
+    top: i32,
+    bottom: i32,
+    viewport_h: i32,
+    total_h: i32,
+    scroll: i32,
+    max_scroll: i32,
+) {
+    unsafe {
+        let track_x = right - dpi::px(7);
+        let track = RECT {
+            left: track_x,
+            top,
+            right: right - dpi::px(3),
+            bottom,
+        };
+        let tb = CreateSolidBrush(COLORREF(0x00ED_EDED));
+        FillRect(hdc, &track, tb);
+        let _ = DeleteObject(tb.into());
+        let ratio = (viewport_h as f32 / total_h as f32).clamp(0.08, 1.0);
+        let thumb_h = ((viewport_h as f32) * ratio).max(dpi::px(24) as f32) as i32;
+        let travel = (viewport_h - thumb_h).max(0);
+        let pos = if max_scroll > 0 {
+            (scroll as f32 / max_scroll as f32 * travel as f32) as i32
+        } else {
+            0
+        };
+        let thumb = RECT {
+            left: track_x,
+            top: top + pos,
+            right: right - dpi::px(3),
+            bottom: top + pos + thumb_h,
+        };
+        let tbb = CreateSolidBrush(COLORREF(0x00C6_C6C6));
+        FillRect(hdc, &thumb, tbb);
+        let _ = DeleteObject(tbb.into());
     }
 }
 
@@ -209,11 +254,15 @@ pub fn paint_settings(hwnd: HWND, rows: &[SettingsRow<'_>]) {
 ///
 /// 每次只显示**一个分类**的若干行（调用方只传当前分类的行），所以整窗高度不再随
 /// 设置项总数线性增长，不会超出屏幕；分类间切换由 `qlr-app` 的命中测试负责。
+///
+/// 2026-12-09：右侧内容超出可视区时，按 `scroll_y`（物理像素，≥0）整体上移并在
+/// 标题下方裁剪，右侧画细滚动条；标题与左栏不随滚动移动。
 pub fn paint_settings_two_pane(
     hwnd: HWND,
     sidebar: &[SidebarItem<'_>],
     title: &str,
     rows: &[SettingsRow<'_>],
+    scroll_y: i32,
 ) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
@@ -332,7 +381,21 @@ pub fn paint_settings_two_pane(
             // ---- 右侧卡片（每条设置一张浅色圆角卡片做分隔）----
             let row_h = settings_row_height();
             let content_top = cy + settings_title_height();
-            let row_top = |i: usize| content_top + i as i32 * row_h;
+            // 内容超出可视区时用滚动：把内容裁到标题以下、并按 scroll_y 上移。
+            let content_bottom = rc.bottom - dpi::px(6);
+            let viewport_h = (content_bottom - content_top).max(0);
+            let total_h = rows.len() as i32 * row_h;
+            let max_scroll = (total_h - viewport_h).max(0);
+            let scroll = scroll_y.clamp(0, max_scroll);
+            let saved_dc = SaveDC(hdc);
+            let clip = RECT {
+                left: rc.left + sw,
+                top: content_top,
+                right: rc.right,
+                bottom: content_bottom,
+            };
+            let _ = IntersectClipRect(hdc, clip.left, clip.top, clip.right, clip.bottom);
+            let row_top = |i: usize| content_top + i as i32 * row_h - scroll;
             let inset_x = dpi::px(10);
             let mut groups: Vec<(usize, usize)> = Vec::new();
             let mut gi = 0usize;
@@ -372,7 +435,7 @@ pub fn paint_settings_two_pane(
             }
 
             // ---- 右侧行文本（名称更深色；值做成"键帽"胶囊）----
-            let mut ry = content_top;
+            let mut ry = content_top - scroll;
             for row in rows {
                 let starter = is_setting_starter(row);
                 if !row.left.is_empty() {
@@ -435,6 +498,22 @@ pub fn paint_settings_two_pane(
                     SelectObject(hdc, old);
                 }
                 ry += row_h;
+            }
+
+            let _ = RestoreDC(hdc, saved_dc);
+
+            // ---- 右侧滚动条（内容超出可视区时）----
+            if max_scroll > 0 {
+                draw_scrollbar(
+                    hdc,
+                    rc.right,
+                    content_top,
+                    content_bottom,
+                    viewport_h,
+                    total_h,
+                    scroll,
+                    max_scroll,
+                );
             }
         });
 

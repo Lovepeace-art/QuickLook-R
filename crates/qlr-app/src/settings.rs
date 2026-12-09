@@ -17,7 +17,7 @@
 //!
 //! 2026-12-04：分类重排为 5 组——快捷键（全局+浏览+放大镜+鼠标）、高级（预览+性能）、
 //! 格式后端（新增搜索框，后端类型覆盖图片/文本/视频等全部可渲染族）、插件、
-//! 更新与启动（更新+窗口+启动+内容缩放+自动重载）。窗口高度按最长分类动态计算。
+//! 更新与启动（更新+窗口+启动+内容缩放+自动重载）。窗口固定高度，内容多的分类用滚轮滚动。
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -31,7 +31,7 @@ use qlr_platform::dpi;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_PAINT,
+    WM_MOUSEWHEEL, WM_PAINT,
 };
 
 const SCOPE: &str = "settings";
@@ -268,18 +268,52 @@ fn window_width() -> i32 {
     window::settings_sidebar_width() + dpi::px(560)
 }
 
-/// 设置窗客户区高度（物理像素）：按「最长的分类」算一次（每页只显示一个分类），
-/// 保证所有分类都能一屏放下；行数含末尾固定的空行 + 提示行。
+/// 设置窗客户区高度（物理像素）：**固定高度**（约可容 10 行），内容多的分类靠滚轮滚动，
+/// 不再随设置项总数把窗口撑长（2026-12-09）。最终还会被 `create` 夹到工作区内。
 fn window_height() -> i32 {
-    let max_rows = sections()
-        .iter()
-        .map(|s| s.rows.len() + 2)
-        .max()
-        .unwrap_or(8) as i32;
-    window::settings_padding_top()
-        + window::settings_title_height()
-        + max_rows * window::settings_row_height()
-        + dpi::px(20)
+    dpi::px(430)
+}
+
+/// 右侧内容可视区高度（物理像素）：客户区高 − 顶部留白 − 标题区。
+fn content_viewport(hwnd: HWND) -> i32 {
+    let rc = window::client_rect(hwnd);
+    ((rc.bottom - rc.top) - window::settings_padding_top() - window::settings_title_height()).max(0)
+}
+
+/// 当前分类实际绘制的内容行数（含末尾固定的空行 + 提示行，与 `paint` 追加的一致）。
+fn current_rows_len() -> usize {
+    UI.with(|cell| {
+        let guard = cell.borrow();
+        let Some(ui) = guard.as_ref() else {
+            return 0;
+        };
+        let secs = sections_with(&ui.search_query);
+        let idx = ui.section.min(secs.len().saturating_sub(1));
+        secs.get(idx).map(|s| s.rows.len() + 2).unwrap_or(0)
+    })
+}
+
+/// 最大滚动偏移 = 内容总高 − 可视区高（不小于 0）。
+fn max_scroll(hwnd: HWND) -> i32 {
+    let total = current_rows_len() as i32 * window::settings_row_height();
+    (total - content_viewport(hwnd)).max(0)
+}
+
+/// 滚轮：一格滚 3 行。向上（正 delta）= 内容上移、看到更靠前的行。
+fn on_wheel(hwnd: HWND, wparam: WPARAM) {
+    let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+    if delta == 0 {
+        return;
+    }
+    let notches = delta / 120;
+    let step = window::settings_row_height() * 3;
+    let maxv = max_scroll(hwnd);
+    UI.with(|cell| {
+        if let Some(ui) = cell.borrow_mut().as_mut() {
+            ui.scroll = (ui.scroll - notches * step).clamp(0, maxv);
+        }
+    });
+    window::invalidate(hwnd);
 }
 
 struct Ui {
@@ -313,6 +347,8 @@ struct Ui {
     auto_start: bool,
     /// 当前显示的分类（左栏选中项的下标，2026-11-23 两栏布局）。
     section: usize,
+    /// 右侧内容的纵向滚动偏移（物理像素，≥0）。内容多的分类靠滚轮滚动（2026-12-09）。
+    scroll: i32,
     /// 格式后端页搜索框里的文字（按类型名 / kind 过滤后端行）。
     search_query: String,
     /// 搜索框是否处于输入焦点（点一下激活，Esc/Enter 退出）。
@@ -348,6 +384,7 @@ pub fn open(host: HWND, config: &Config) {
                     ui.auto_reload = config.auto_reload;
                     ui.auto_start = config.auto_start;
                     ui.section = ui.section.min(sections().len().saturating_sub(1));
+                    ui.scroll = 0;
                     ui.editing = None;
                     ui.search_query.clear();
                     ui.search_active = false;
@@ -401,6 +438,7 @@ fn create(host: HWND, config: &Config, path: PathBuf) -> windows::core::Result<(
             auto_reload: config.auto_reload,
             auto_start: config.auto_start,
             section: 0,
+            scroll: 0,
             search_query: String::new(),
             search_active: false,
             zoom_buffer: String::new(),
@@ -443,6 +481,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 on_char(hwnd, wparam.0 as u32);
                 LRESULT(0)
             }
+            // 滚轮：右侧内容多时上下滚动（2026-12-09）。
+            WM_MOUSEWHEEL => {
+                on_wheel(hwnd, wparam);
+                LRESULT(0)
+            }
             WM_CLOSE => {
                 // 关窗 = 保存（用户已经改完、直接点右上角是常见操作）。
                 save_and_close(hwnd);
@@ -460,10 +503,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 fn paint(hwnd: HWND) {
     // 先把内容整理成"拥有字符串"的中间层，再借给平台层画：`SettingsRow`/`SidebarItem`
     // 只持 `&str`，直接在闭包里构造会活不过 `paint_settings_two_pane` 的调用。
-    let (specs, sidebar, title) = UI.with(|cell| {
+    let (specs, sidebar, title, scroll) = UI.with(|cell| {
         let guard = cell.borrow();
         let Some(ui) = guard.as_ref() else {
-            return (Vec::new(), Vec::new(), String::new());
+            return (Vec::new(), Vec::new(), String::new(), 0);
         };
         let secs = sections_with(&ui.search_query);
         let idx = ui.section.min(secs.len().saturating_sub(1));
@@ -638,7 +681,7 @@ fn paint(hwnd: HWND) {
             .get(idx)
             .map(|s| s.title.to_string())
             .unwrap_or_default();
-        (out, sidebar, title)
+        (out, sidebar, title, ui.scroll)
     });
 
     let rows: Vec<window::SettingsRow<'_>> = specs
@@ -660,7 +703,7 @@ fn paint(hwnd: HWND) {
             selected: *selected,
         })
         .collect();
-    window::paint_settings_two_pane(hwnd, &items, &title, &rows);
+    window::paint_settings_two_pane(hwnd, &items, &title, &rows, scroll);
 }
 
 /// 某格式类别支持的扩展名，拼成 `.png .jpg …`；未知类别返回空串。
@@ -745,6 +788,7 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
                 UI.with(|cell| {
                     if let Some(ui) = cell.borrow_mut().as_mut() {
                         ui.section = idx;
+                        ui.scroll = 0;
                         ui.editing = None;
                         ui.search_active = false;
                         ui.message = None;
@@ -757,7 +801,8 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
     }
 
     // ---- 右侧：点当前分类里的某一行 ----
-    let local_y = y - (window::settings_padding_top() + window::settings_title_height());
+    let scroll = UI.with(|cell| cell.borrow().as_ref().map(|ui| ui.scroll).unwrap_or(0));
+    let local_y = y - (window::settings_padding_top() + window::settings_title_height()) + scroll;
     let index = local_y / window::settings_row_height();
     if index < 0 {
         return;
@@ -1017,6 +1062,7 @@ fn on_key(hwnd: HWND, vk: u16) {
                 }
                 VK_BACK => {
                     ui.search_query.pop();
+                    ui.scroll = 0;
                 }
                 _ => {}
             }
@@ -1139,6 +1185,7 @@ fn on_char(hwnd: HWND, ch: u32) {
         if let Some(ui) = cell.borrow_mut().as_mut() {
             if ui.search_active && ui.search_query.chars().count() < 60 {
                 ui.search_query.push(c);
+                ui.scroll = 0;
             }
         }
     });
