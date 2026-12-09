@@ -150,6 +150,16 @@ impl AudioPlayer {
         self.run("seek", &format!("seek {} to {ms}", self.alias))
     }
 
+    /// 设置音量（0.0–1.0 → MCI 的 0–1000）。设备不支持 `setaudio` 时返回 `false`，
+    /// 调用方只记日志、不影响播放。
+    pub fn set_volume(&self, volume: f32) -> bool {
+        let level = (volume.clamp(0.0, 1.0) * 1000.0).round() as u32;
+        self.run(
+            "setaudio",
+            &format!("setaudio {} volume to {}", self.alias, level),
+        )
+    }
+
     /// 当前播放位置（毫秒）。拿不到（未播放/设备不支持）返回 0。
     pub fn position_ms(&self) -> u64 {
         self.query_u64(&format!("status {} position", self.alias))
@@ -347,6 +357,22 @@ mod tests {
             (400..=700).contains(&position),
             "定位后位置应≈500 ms，实际 {position}"
         );
+    }
+
+    /// 音量命令（1.16.0）：`setaudio ... volume to 0..1000`。
+    ///
+    /// 很多 `waveaudio` 设备根本不支持 `setaudio`，所以这里只验证"命令不会 panic、
+    /// 返回 false 而不报错"；`mpegvideo`（mp3/mp4）通常才支持。真实可听效果靠真机试听。
+    #[test]
+    fn volume_command_does_not_panic() {
+        let Some(path) = fixture("audio-demo.wav") else {
+            return;
+        };
+        let player = AudioPlayer::open(&path).expect("应能打开");
+        let half = player.set_volume(0.5);
+        let muted = player.set_volume(0.0);
+        let full = player.set_volume(1.0);
+        eprintln!("set_volume 0.5={half} 0.0={muted} 1.0={full}（false=设备不支持，不算失败）");
     }
 
     /// 真实出声的播放链路（需要音频设备，所以默认 `#[ignore]`）。

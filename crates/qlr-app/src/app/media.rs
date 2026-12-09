@@ -35,6 +35,7 @@ fn start_video_audio(path: &Path) -> Option<qlr_platform::audio_out::AudioOut> {
     });
     match qlr_platform::audio_out::AudioOut::spawn(factory) {
         Some(audio) => {
+            audio.set_volume(volume_level());
             log_info!(
                 SCOPE,
                 "AUDIO_OUT 打开 设备=默认 {}Hz/{}ch/16bit 时长={}ms",
@@ -74,6 +75,8 @@ pub(crate) fn start_audio(path: &Path) {
         return;
     };
     let duration = player.duration_ms();
+    // 应用全局音量（1.16.0）：MCI 每次 open 都会把音量恢复到设备默认，跨文件要重新设一次。
+    let _ = player.set_volume(volume_level());
     let played = player.play();
     log_info!(
         SCOPE,
@@ -498,6 +501,56 @@ pub(crate) fn playback_seek(delta_ms: i64) -> bool {
     } else {
         video_seek(delta_ms)
     }
+}
+
+/// 当前全局音量（0.0–1.0）。
+pub(crate) fn volume_level() -> f32 {
+    with_state(|s| s.volume).unwrap_or(1.0)
+}
+
+/// 调整音量（上下方向键，1.16.0）。`delta` 为正=增大。返回是否真的调了。
+///
+/// 音量是**全局记忆**的：换文件、换音频/视频都沿用；调整后立刻应用到当前播放器并刷新进度条。
+pub(crate) fn playback_volume(delta: f32) -> bool {
+    if !playback_active() {
+        return false;
+    }
+    let v = with_state(|s| {
+        let next = (s.volume + delta).clamp(0.0, 1.0);
+        s.volume = next;
+        next
+    })
+    .unwrap_or(1.0);
+    let is_video = with_state(|s| s.video.is_some()).unwrap_or(false);
+    let mut applied = false;
+    with_state(|s| {
+        if let Some(a) = &s.audio {
+            applied = a.set_volume(v);
+        }
+        if let Some(vp) = &s.video
+            && let Some(a) = &vp.audio
+        {
+            a.set_volume(v);
+            applied = true;
+        }
+    });
+    if let Some(hwnd) = preview_raw() {
+        // 视频的进度条是和画面一起画的，单独刷那一块会把画面盖掉，所以整帧重画。
+        if is_video {
+            video_paint(hwnd);
+        } else {
+            paint_audio_now(hwnd);
+        }
+        // MCI 的 waveaudio 设备可能根本不支持 `setaudio volume`（返回 false）：
+        // 这种只提示"不支持"，别让用户以为按了没反应。
+        if !applied && !is_video {
+            show_toast(hwnd, "这个音频设备不支持调音量");
+        } else {
+            show_toast(hwnd, format!("音量 {}%", (v * 100.0).round() as u32));
+        }
+    }
+    log_info!(SCOPE, "VOLUME {}%", (v * 100.0).round() as u32);
+    true
 }
 
 /// 进度条要显示的 `(已播 ms, 总 ms)`：音频优先，其次视频。

@@ -384,6 +384,10 @@ pub(crate) struct State {
     /// 音频播放进度条的刷新计时器是否开着（1.7.9）：只在播放时开着，停就杀掉。
     pub(crate) audio_ticking: bool,
 
+    /// 全局音量（0.0–1.0，1.16.0）：音频与视频共用，跨文件记忆，
+    /// 上下方向键调整（`playback_volume`）。默认满音量。
+    pub(crate) volume: f32,
+
     /// 视频预览的逐帧播放状态（1.7.9）：`Some` 就代表"当前预览是能放的视频"。
     pub(crate) video: Option<VideoPlay>,
 
@@ -479,6 +483,7 @@ impl State {
             shell_poll: 0,
             audio: None,
             audio_ticking: false,
+            volume: 1.0,
             video: None,
             wrap_cache: wrapcache::WrapCache::default(),
             text_geom: None,

@@ -2067,3 +2067,10 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 **根因**：`video_tick` 只按 `f.ts_ms <= target` 判“到点”，而末帧时间戳可能是 3033（> 时长 3000），target 已夹到 3000 后该帧永远“没到点”，`next` 一直是 `Some`，既不上屏也取不到 `None`，`ended` 分支永不进入。
 **修法**：加 `let at_end = target >= v.duration_ms;`，`due = at_end || f.ts_ms <= target`。到末尾后把余帧一次性放完，`next_frame()` 返回 `None` 即正常收尾（停 timer、进度满格、`audio.set_paused(true)`、toast“播放结束”）。
 **数字**：修复后 3 秒视频在 `pos=3000/3000 playing=false` 当帧打出 `VIDEO 播放结束（3000ms）`；`verify-media.ps1`“视频播完”由 FAIL 转 PASS。
+
+## #208 音量两条腿：WASAPI 实时可调，MCI `waveaudio` 常常根本不支持
+
+**症状**：想给预览加“↑/↓ 调音量”，视频好办，音频没反应。
+**根因/事实**：视频走 `AudioOut`，底层 `IAudioClient::GetService::<ISimpleAudioVolume>` 可把音量实时写到 0..1（`AudioOut::set_volume` 已在音频线程每轮读取 `AtomicU32` 的 `f32` 位并 `SetMasterVolume`）；音频走 MCI，只能发 `setaudio <alias> volume to <0..1000>`——**`waveaudio` 设备大量不支持该命令**（本机 `audio-demo.wav` 三条 `set_volume` 全返回 false），只有 `mpegvideo`（mp3/mp4）通常支持。
+**修法**：全局 `State.volume: f32`（默认 1.0、跨文件记忆），`playback_volume(±0.1)` 同时作用于当前音频/视频；`AudioPlayer::set_volume` 返回 bool，`playback_volume` 发现“音频且 applied=false”时 toast `这个音频设备不支持调音量`（不误报成功、不影响播放）。`paint_audio_bar` 提示同步加 `↑/↓ 音量`。
+**数字**：`volume_command_does_not_panic` 打印 `set_volume 0.5=false 0.0=false 1.0=false`（本机 wav 设备不支持，属预期）；视频侧 WASAPI 音量由真机试听确认。教训：**别把“返回 bool”当“成功”写断言**，设备能力差异要用“不 panic + 不阻断播放”兜住。

@@ -1862,6 +1862,15 @@ fn on_hotkey_view(vk: usize, pressed_at: u32) -> bool {
                 playback_seek(AUDIO_SEEK_STEP_MS);
                 return true;
             }
+            // 上下方向键：调音量（1.16.0）。播放态下不参与平移，吃掉这两个键。
+            0x26 => {
+                playback_volume(0.1);
+                return true;
+            }
+            0x28 => {
+                playback_volume(-0.1);
+                return true;
+            }
             _ => {}
         }
     }

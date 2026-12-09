@@ -127,7 +127,7 @@ pub fn paint_audio_bar_dc(hdc: HDC, area: RECT, pos_ms: u64, dur_ms: u64, playin
                 right: inner_right,
                 bottom: text_top + 20,
             },
-            "P 播放/暂停 · ←/→ 快退/快进 · 滚轮 定位",
+            "P 播放/暂停 · ←/→ 快退/快进 · ↑/↓ 音量 · 滚轮 定位",
             TextStyle::LineNumber,
             AUDIO_HINT_RGB,
             DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
