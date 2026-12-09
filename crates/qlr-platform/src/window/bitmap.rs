@@ -164,7 +164,7 @@ pub fn paint_video_frame(
     bgra: &[u8],
     pos_ms: u64,
     dur_ms: u64,
-    playing: bool,
+    _playing: bool,
 ) {
     if width == 0 || height == 0 || bgra.len() < (width as usize * height as usize * 4) {
         return;
@@ -196,7 +196,8 @@ pub fn paint_video_frame(
         // 画面只占内容区去掉底部进度条那一块，进度条单独画——否则每帧都会把条擦掉。
         let pic = picture_area(area);
         paint_bitmap_fit_dc(target, pic, width, height, bgra);
-        paint_audio_bar_dc(target, area, pos_ms, dur_ms, playing);
+        // 视频底部只保留进度条（1.15.9），不画时间/键位提示。
+        paint_progress_bar_dc(target, area, pos_ms, dur_ms);
         if let Some(b) = buf.take() {
             super::dbuf::blit_and_release_video(hdc, content.left, content.top, cw, ch, Some(b));
         }

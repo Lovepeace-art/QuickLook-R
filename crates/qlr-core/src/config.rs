@@ -305,6 +305,17 @@ pub struct Config {
     /// 语言：`auto` 或具体 locale（如 `zh-CN`）。
     pub language: String,
 
+    /// 视频/音频快进快退步长（秒，1.15.9 新增）。默认 3 秒。
+    ///
+    /// 用户要求："快进后退默认设置为3秒，增加一个视频快进后退步长设置项到设置页"。
+    /// 左右方向键、以及纯音频播放时的滚轮，一次跳这么多。
+    pub video_seek_step_sec: u32,
+
+    /// 音量调整步长（百分比，1.15.9 新增）。默认 5%。
+    ///
+    /// 用户要求："方向键上下为调整音量大小，默认步长也是5%，同样新增设置项"。
+    pub volume_step_percent: u32,
+
     /// 日志级别：`error|warn|info|debug|trace`；`QLRUST_LOG` 环境变量优先。
     pub log_level: String,
 }
@@ -333,6 +344,8 @@ impl Default for Config {
             last_update_check: None,
             skipped_version: None,
             language: "auto".to_string(),
+            video_seek_step_sec: 3,
+            volume_step_percent: 5,
             log_level: "info".to_string(),
         }
     }
@@ -410,6 +423,9 @@ impl Config {
         // 记住的窗口尺寸是用户可手改的 JSON：丢掉明显不合理的（负数、0、比任何显示器都大）。
         self.window_sizes
             .retain(|_, (w, h)| (200..=20000).contains(w) && (120..=20000).contains(h));
+        // 快进步长 1–60 秒、音量步长 1–100%（0 会让方向键变成"按了没反应"）。
+        self.video_seek_step_sec = self.video_seek_step_sec.clamp(1, 60);
+        self.volume_step_percent = self.volume_step_percent.clamp(1, 100);
         self
     }
 
@@ -484,6 +500,24 @@ mod tests {
         let c = Config::default();
         assert!((0.1..=1.0).contains(&c.width_ratio));
         assert_eq!(c.schema_version, CURRENT_SCHEMA);
+    }
+
+    /// 1.15.9：快进步长默认 3 秒、音量步长默认 5%；老配置缺字段也补默认，越界值夹回。
+    #[test]
+    fn playback_steps_default_and_clamp() {
+        let c = Config::default();
+        assert_eq!(c.video_seek_step_sec, 3);
+        assert_eq!(c.volume_step_percent, 5);
+        let old: Config = serde_json::from_str(r#"{"topmost":false}"#).unwrap();
+        assert_eq!(old.video_seek_step_sec, 3);
+        assert_eq!(old.volume_step_percent, 5);
+        let fixed = serde_json::from_str::<Config>(
+            r#"{"video_seek_step_sec":0,"volume_step_percent":999}"#,
+        )
+        .unwrap()
+        .sanitized();
+        assert_eq!(fixed.video_seek_step_sec, 1);
+        assert_eq!(fixed.volume_step_percent, 100);
     }
 
     #[test]

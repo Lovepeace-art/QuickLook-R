@@ -104,7 +104,8 @@ pub fn register_class(name: &str, wndproc: WNDPROC) -> windows::core::Result<()>
             // 这两个标志的意思是"窗口一变大小/一移动就整窗重画"。我们的客户区是一张几 MB 的位图，
             // 拖窗口时每 1 px 都整幅重画一次 → 窗口像在慢动作里追鼠标（1.4.1 修）。
             // 需要重画的时机我们自己控制（显示/缩放/松手补渲染时都有显式 invalidate）。
-            style: WNDCLASS_STYLES(0),
+            // CS_DBLCLKS(0x0008)：视频左键双击=播放/暂停，窗口类要收 WM_LBUTTONDBLCLK。
+            style: WNDCLASS_STYLES(0x0000_0008),
             lpfnWndProc: wndproc,
             cbClsExtra: 0,
             cbWndExtra: 0,

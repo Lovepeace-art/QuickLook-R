@@ -252,12 +252,17 @@ fn on_wheel_inner(delta: i32) {
         "WHEEL 进入 delta={delta} 本次档数={notches} 累计零头={}",
         with_state(|s| s.wheel_acc).unwrap_or(0)
     );
-    // 音频/视频（1.7.9）：滚轮 = 快进/快退（一格 5 秒）。放在最前面——它们没有可滚内容，
-    // 落到下面会去缩放/翻页，用户听到的是"声音还在放、画面莫名其妙变了"。
+    // 视频（1.15.9）：滚轮 = 窗口/画面缩放（用户明确要求，不再用来定位）。
+    // 纯音频没有画面可缩放，滚轮仍是快进/快退。
     if playback_active() {
-        if notches != 0 {
+        let is_video = with_state(|s| s.video.is_some()).unwrap_or(false);
+        if is_video {
+            if notches != 0 {
+                video_zoom(notches);
+            }
+        } else if notches != 0 {
             // 往上滚 = 往回（与"翻到前面"同一方向约定）。
-            playback_seek(-(notches.signum() as i64) * AUDIO_SEEK_STEP_MS);
+            playback_seek(-(notches.signum() as i64) * seek_step_ms());
         }
         return;
     }
@@ -955,6 +960,50 @@ pub(crate) fn wheel_zoom(notches: isize) {
         set_zoom(factor);
     }
     log_debug!(SCOPE, "ZOOM 档数={notches}");
+}
+
+/// 视频滚轮缩放（1.15.9）：按档改变**窗口**尺寸，画面随窗口等比缩放。
+///
+/// 窗口比例已锁（见 `show::media_window_size`），这里等比改宽高、中心不动，手感与图片
+/// `set_zoom` 一致；不动渲染分辨率（视频帧本就是源分辨率，由 `paint_video_frame` 贴）。
+pub(crate) fn video_zoom(notches: isize) {
+    if notches == 0 {
+        return;
+    }
+    let Some(preview) = preview_raw() else {
+        return;
+    };
+    let rc = window::client_rect(preview);
+    let cw = rc.right - rc.left;
+    let ch = rc.bottom - rc.top;
+    if cw <= 0 || ch <= 0 {
+        return;
+    }
+    let factor = if notches > 0 { 1.1_f32 } else { 1.0 / 1.1_f32 };
+    let mut f = 1.0_f32;
+    for _ in 0..notches.abs() {
+        f *= factor;
+    }
+    let wa = window::work_area(preview);
+    let max_w = (wa.right - wa.left) as f32;
+    let max_h = (wa.bottom - wa.top) as f32;
+    let mut nw = (cw as f32 * f).round().max(320.0);
+    let mut nh = (ch as f32 * f).round().max(240.0);
+    if nw > max_w || nh > max_h {
+        let s = (max_w / nw).min(max_h / nh);
+        nw *= s;
+        nh *= s;
+    }
+    let (nw, nh) = (nw.round() as i32, nh.round() as i32);
+    if nw == cw && nh == ch {
+        return;
+    }
+    window::resize_around_center(preview, nw, nh);
+    sync_shadow();
+    remember_position();
+    remember_size();
+    video_paint(preview);
+    log_debug!(SCOPE, "VIDEO ZOOM {}x{} -> {}x{}", cw, ch, nw, nh);
 }
 
 /// 滚轮增量 → 档数（一格 `WHEEL_DELTA`=120，一次最多 4 档）。
@@ -1847,28 +1896,29 @@ fn on_hotkey_view(vk: usize, pressed_at: u32) -> bool {
     if with_state(|s| s.page_edit.is_some()).unwrap_or(false) && page_edit_key(vk) {
         return true;
     }
-    // 音频（1.7.9）：P 播放/暂停，左右键快退/快进 5 秒。
+    // 音频/视频：空格 或 P = 播放/暂停（1.15.9 起空格不再关窗），左右键按设置步长快退/快进，
+    // 上下键按设置步长调音量。
     if playback_active() {
         match vk as u32 {
-            0x50 => {
+            0x20 | 0x50 => {
                 playback_toggle();
                 return true;
             }
             0x25 => {
-                playback_seek(-AUDIO_SEEK_STEP_MS);
+                playback_seek(-seek_step_ms());
                 return true;
             }
             0x27 => {
-                playback_seek(AUDIO_SEEK_STEP_MS);
+                playback_seek(seek_step_ms());
                 return true;
             }
-            // 上下方向键：调音量（1.16.0）。播放态下不参与平移，吃掉这两个键。
+            // 上下方向键：调音量。播放态下不参与平移，吃掉这两个键。
             0x26 => {
-                playback_volume(0.1);
+                playback_volume(volume_step());
                 return true;
             }
             0x28 => {
-                playback_volume(-0.1);
+                playback_volume(-volume_step());
                 return true;
             }
             _ => {}
@@ -1926,6 +1976,12 @@ fn on_hotkey_view(vk: usize, pressed_at: u32) -> bool {
 
 /// 打开/收起（空格）：作用于驱动窗。
 fn on_hotkey_toggle(vk: usize, pressed_at: u32) {
+    // 1.15.9：视频预览里空格已改为播放/暂停；按用户要求"只能点击 × 关闭窗口"，
+    // 其它键（Esc 等）不再收起视频窗，避免误关。
+    if playback_active() && with_state(|s| s.video.is_some()).unwrap_or(false) {
+        log_info!(SCOPE, "HOTKEY vk=0x{:02X} 视频预览中：仅顶栏 × 可关闭", vk);
+        return;
+    }
     let now = window::now_ms();
     let hook_to_handler = now.wrapping_sub(pressed_at);
     let found = selection::current_selection();

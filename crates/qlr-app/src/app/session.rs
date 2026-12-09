@@ -56,8 +56,6 @@ pub(crate) const TIMER_SHELL_SWAP: usize = 0x75;
 pub(crate) const TIMER_AUDIO: usize = 0x76;
 /// 进度条刷新间隔（毫秒）。250 ms 对"看进度条"足够顺，又不会为了它整窗重画。
 pub(crate) const AUDIO_TICK_MS: u32 = 250;
-/// 音频快进/快退步长（毫秒）：左右键一次 5 秒（与常见播放器的方向键粒度一致）。
-pub(crate) const AUDIO_SEEK_STEP_MS: i64 = 5_000;
 /// 视频逐帧播放的取帧定时器（1.7.9）。
 pub(crate) const TIMER_VIDEO: usize = 0x77;
 /// 表格 Ctrl+C 轮询定时器（1.9.4）。

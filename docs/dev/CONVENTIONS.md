@@ -2074,3 +2074,16 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 **根因/事实**：视频走 `AudioOut`，底层 `IAudioClient::GetService::<ISimpleAudioVolume>` 可把音量实时写到 0..1（`AudioOut::set_volume` 已在音频线程每轮读取 `AtomicU32` 的 `f32` 位并 `SetMasterVolume`）；音频走 MCI，只能发 `setaudio <alias> volume to <0..1000>`——**`waveaudio` 设备大量不支持该命令**（本机 `audio-demo.wav` 三条 `set_volume` 全返回 false），只有 `mpegvideo`（mp3/mp4）通常支持。
 **修法**：全局 `State.volume: f32`（默认 1.0、跨文件记忆），`playback_volume(±0.1)` 同时作用于当前音频/视频；`AudioPlayer::set_volume` 返回 bool，`playback_volume` 发现“音频且 applied=false”时 toast `这个音频设备不支持调音量`（不误报成功、不影响播放）。`paint_audio_bar` 提示同步加 `↑/↓ 音量`。
 **数字**：`volume_command_does_not_panic` 打印 `set_volume 0.5=false 0.0=false 1.0=false`（本机 wav 设备不支持，属预期）；视频侧 WASAPI 音量由真机试听确认。教训：**别把“返回 bool”当“成功”写断言**，设备能力差异要用“不 panic + 不阻断播放”兜住。
+
+## #209 视频预览的键鼠语义要和音频分开，且必须判 `video.is_some()`
+- 视频：空格/左键双击 = 播放暂停、←/→ 可配快退步长、↑/↓ 可配音量步长、滚轮 = 窗口等比缩放、Esc/关闭热键被拦下（只能点顶栏 `×`）。
+- 音频：保持旧行为（空格关、滚轮定位、无“仅 ×”限制）。
+- 落点：`crates/qlr-app/src/app/input.rs` 的 `on_wheel_inner` / 播放态按键 / `on_hotkey_toggle` 守卫都先 `with_state(|s| s.video.is_some())`；`playback_active()` 只表示“在播”，不区分音视频，别拿它当视频判据。
+
+## #210 `WM_LBUTTONDBLCLK` 依赖窗口类样式 `CS_DBLCLKS`，与 `WS_EX_NOACTIVATE` 无关
+- 双击消息由系统按**窗口类**是否带 `CS_DBLCLKS` 合成，不需要窗口被激活；预览窗是 `WS_EX_NOACTIVATE` 照样收得到。
+- `crates/qlr-platform/src/window/mod.rs::register_class` 里 `WNDCLASSW.style` 原为 `0`，要改成 `WNDCLASS_STYLES(0x0008)`；否则只会连收两次 `WM_LBUTTONDOWN`，双击分支永不触发。
+- 双击前可能先来一次单击（`on_drag_start`），只要没移动就不影响播放/暂停。
+
+## #211 设置页数值项的 7 处联动，漏一处就点不开或保存不回写
+新增一个可编辑数值设置要同时改 `crates/qlr-app/src/settings.rs` 的：`Row` 变体 + `Edit` 变体 + `value_text`（显示）+ `on_click`（进入编辑/清空缓冲）+ `on_key` 数字分支与 `confirm_numeric`（夹取范围）+ `apply_binding`/`describe`（写回/说明）+ `save_and_close`（拼进元组并写 `Config`）。复用 `Ui.zoom_buffer` 当通用数字缓冲即可，别为每项新开字段。

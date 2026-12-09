@@ -4432,3 +4432,21 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 版本升 **1.16.0**（`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md` 三处同步）。
 
 待用户真机确认：30/60fps 目视不闪不顿、有声音、暂停/seek/重播正确、换文件/关窗不残留声音。
+
+## 2026-12-09 · 视频交互增强：双击/空格暂停、可配步长、滚轮缩放、只留进度条（1.15.9）
+
+做了什么：
+- **双击播放/暂停**：`crates/qlr-platform/src/window/mod.rs::register_class` 的 `WNDCLASSW.style` 由 `0` 改为 `CS_DBLCLKS`(`0x0008`)；`crates/qlr-app/src/app/boot.rs` 新增 `WM_LBUTTONDBLCLK` 分支 → `playback_toggle()`。
+- **空格改为播放/暂停（视频态）**：`crates/qlr-app/src/app/input.rs` 播放态按键 `0x20 | 0x50 => playback_toggle()`；`on_hotkey_toggle` 开头加守卫：视频预览中直接 return（不关窗），仅顶栏 `×` 关闭。
+- **可配步长**：`crates/qlr-core/src/config.rs` 新增 `video_seek_step_sec`(默认 3、1–60)、`volume_step_percent`(默认 5、1–100)，随 `Default`/`sanitized`/测试；`crates/qlr-app/src/app/media.rs` 新增 `seek_step_ms()` / `volume_step()` 读配置；`input.rs` 的 ←/→、↑/↓ 改用它们。
+- **滚轮缩放窗口**：`input.rs` 新增 `video_zoom(notches)`——视频预览时滚轮按 `1.1^notches` 调客户区宽高（clamp 工作区、最小 320x240），`window::resize_around_center` + `sync_shadow` + 记忆尺寸 + `video_paint`；音频仍保持旧语义（滚轮=进度）。
+- **底部只留进度条**：`crates/qlr-platform/src/window/audio.rs` 新增 `paint_progress_bar_dc`（底色 + 居中 6px 轨道 + 已播 + 游标，无文字）；`window/bitmap.rs::paint_video_frame` 改调它。
+- **设置页**：`crates/qlr-app/src/settings.rs` 增 `Row::VideoSeekStep`/`Row::VolumeStep`（「高级」页）与 `Edit::VideoSeek`/`Edit::VolumeStep`，进入编辑后数字键输入、Enter `confirm_numeric` 夹取并回写 `Config`；`Ui.zoom_buffer` 复用为通用数字缓冲。
+- 版本三处同步 **1.15.9**：`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md`。
+
+为什么：用户明确要求——视频预览左键双击播放暂停、快退步长默认 3 秒且可设、空格改暂停、仅 × 关窗、滚轮缩放画面、↑/↓ 音量步长 5% 可设、底部只留进度条、以及“帧率不要压缩”（保持按帧时间戳上屏、不降帧）。
+
+怎么验证：
+- `cargo check --workspace` 通过；`cargo test --workspace` **全绿 0 failed**（app bin 92+1 / core 95 / platform 69+5 / plugin-api 4 / demo 7 / office 2 / fidelity 5+1 / font 3 / image 11 / tar 4 / textfmt 10 / render 186+9 / fuzz 1 / malformed 9）；新增 `config::playback_steps_default_and_clamp`。
+- `cargo clippy --workspace --all-targets -- -D warnings` 零输出；`cargo fmt --all` 已应用。
+- 说明：`app::update` 两个用例在默认 TEMP 下报 `code 5 PermissionDenied`，把 `TEMP/TMP` 指到 `target\tmp` 即通过（环境问题，非本次代码）。

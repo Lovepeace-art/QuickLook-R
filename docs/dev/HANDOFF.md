@@ -1153,3 +1153,11 @@ media 15 / mediashape 13。
 - 改动：`crates/qlr-platform/src/window/{dbuf,bitmap}.rs`（独立视频双缓冲 + `paint_video_frame`）；`crates/qlr-app/src/app/{media,session}.rs`（`VIDEO_TICK_MS` 15、按帧时间戳上屏、`at_end` 收尾、音频主时钟、暂停/seek/结束同步、`stop_video` 锁外 drop、**全局音量 ↑/↓**）；`crates/qlr-platform/src/audio.rs`（MCI `set_volume` 尽力而为）；`crates/qlr-render/src/media.rs`（`AudioStream` + `open_reader_audio` + `request_pcm16`）；`crates/qlr-platform/src/audio_out.rs` 新文件（WASAPI 共享模式 + 专用音频线程 + `ISimpleAudioVolume`）；`crates/qlr-platform/src/window/audio.rs`（进度条提示加 ↑/↓ 音量）；`Cargo.toml` windows features 加 `Win32_Media_KernelStreaming`、`Win32_System_Com_StructuredStorage`；`scripts/verify-media.ps1` 增“视频有声音/视频播完”断言；版本 1.16.0 三处同步；README 支持表“视频声音”改为有。
 - 回归：`cargo test --workspace` 497 passed / 0 failed / 16 ignored；fmt/clippy(-D warnings) 干净；真机 ignored 用例 AudioStream 40 段 178,192 B 非零、WASAPI 600ms→590ms；`verify-media.ps1` 16 PASS / 0 FAIL / 0 SKIP；`cargo build --release` 通过（exe 已产出，尚未 `pack.ps1 -Version 1.16.0` 打 zip）。
 - 待办：①用户真机目视/试听验收（30/60fps 不闪不顿、有声、暂停/seek/重播、换文件不残留声音）；②确认后 `scripts/pack.ps1 -Version 1.16.0` 出包并按需发布；③P2 剩余“UI 线程解码掉帧”“边缘素材（旋转/10bit HDR/VFR）”未动（属 P2/P3）。
+
+## 接力说明（2026-12-09 · 视频交互增强 1.15.9）
+
+- 背景：用户 m00833 要求（原话要点）“当前版本注意是 1.15.9：鼠标左键双击=播放/暂停；快退步长默认 3 秒并加设置项；空格改为暂停/播放、只能点 × 关窗；滚轮=窗口与画面缩放；↑/↓ 音量步长默认 5% 并加设置项；下方只留进度条”；m00885 追加“播放视频时的帧率不要压缩”。
+- 已完成（代码 + 测试）：双击 `CS_DBLCLKS`+`WM_LBUTTONDBLCLK`；空格/`P` 播放暂停；`←/→` 用 `Config::video_seek_step_sec`(默认3)、`↑/↓` 用 `Config::volume_step_percent`(默认5)；设置页「高级」加两项数值编辑；`input::video_zoom` 滚轮等比缩放窗口；`window::paint_progress_bar_dc` 视频底部只画进度条；版本 `1.15.9`（Cargo.toml / qlrust.rc / README 三处）。
+- 关键落点：`crates/qlr-core/src/config.rs`（两个新字段+`playback_steps_default_and_clamp`）；`crates/qlr-app/src/app/input.rs::video_zoom` + `on_wheel_inner`；`crates/qlr-app/src/app/boot.rs` 的 `WM_LBUTTONDBLCLK`；`crates/qlr-platform/src/window/audio.rs::paint_progress_bar_dc`；`crates/qlr-app/src/settings.rs` 的 `Row::VideoSeekStep`/`Row::VolumeStep`。
+- 回归：`cargo test --workspace` 全绿 0 failed；`clippy -D warnings` 干净；`fmt` 已应用（`app::update` 两例需 `TEMP=target\tmp`，属环境）。**未 `cargo build --release`/未 `pack.ps1`、未提交**。
+- 待办：`cargo build --release` + `scripts/pack.ps1 -Version 1.15.9` 出包 → 交用户真机验收（双击/空格/滚轮缩放/步长设置/仅×关窗/进度条/不压帧）→ 确认后提交并按需发布。

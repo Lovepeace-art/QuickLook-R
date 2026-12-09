@@ -167,3 +167,57 @@ pub fn paint_audio_bar_dc(hdc: HDC, area: RECT, pos_ms: u64, dur_ms: u64, playin
         }
     }
 }
+
+/// 视频底部进度条（1.15.9）：**只画轨道 + 已播 + 游标**，不画时间/键位提示文字。
+///
+/// 用户要求"下方只保留播放进度条即可"。纯音频预览仍用带文字的 [`paint_audio_bar_dc`]。
+#[allow(unused_unsafe)]
+pub fn paint_progress_bar_dc(hdc: HDC, area: RECT, pos_ms: u64, dur_ms: u64) {
+    unsafe {
+        let bar = audio_bar_rect(area);
+        if bar.right <= bar.left || bar.bottom <= bar.top {
+            return;
+        }
+        fill_solid(hdc, bar, AUDIO_BAR_BG_RGB);
+        let pad = 24;
+        let inner_left = bar.left + pad;
+        let inner_right = bar.right - pad;
+        if inner_right <= inner_left {
+            return;
+        }
+        // 轨道竖直居中，条高 6 px；上下留白由 `audio_bar_rect` 的 52 px 高度给。
+        let th = 6;
+        let track_top = bar.top + ((bar.bottom - bar.top - th) / 2).max(0);
+        let track = RECT {
+            left: inner_left,
+            top: track_top,
+            right: inner_right,
+            bottom: track_top + th,
+        };
+        fill_solid(hdc, track, AUDIO_TRACK_RGB);
+        let total = dur_ms.max(1) as f64;
+        let ratio = (pos_ms as f64 / total).clamp(0.0, 1.0);
+        let filled = track.left + ((track.right - track.left) as f64 * ratio).round() as i32;
+        if filled > track.left {
+            fill_solid(
+                hdc,
+                RECT {
+                    left: track.left,
+                    top: track.top,
+                    right: filled.min(track.right),
+                    bottom: track.bottom,
+                },
+                AUDIO_FILL_RGB,
+            );
+        }
+        let cursor = RECT {
+            left: (filled - 3).clamp(track.left, (track.right - 6).max(track.left)),
+            top: track.top - 2,
+            right: (filled + 3).clamp(track.left + 6, track.right),
+            bottom: track.bottom + 2,
+        };
+        if cursor.right > cursor.left {
+            fill_solid(hdc, cursor, AUDIO_FILL_RGB);
+        }
+    }
+}

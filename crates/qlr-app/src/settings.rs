@@ -52,6 +52,10 @@ enum Edit {
     LensHold,
     /// 图片初始缩放百分比（1.0.9）：不是快捷键，但同属"改一个值"的交互。
     ImageZoom,
+    /// 视频快进/后退步长（秒，1.15.9）。
+    VideoSeek,
+    /// 音量调整步长（百分比，1.15.9）。
+    VolumeStep,
 }
 
 /// 屏幕上的一行（属于某个 [`Section`]）。
@@ -65,6 +69,10 @@ enum Row {
     Item(Action),
     LensHold,
     ImageZoom,
+    /// 视频快进/后退步长（秒）：点一下改成数字输入。
+    VideoSeekStep,
+    /// 音量调整步长（%）：点一下改成数字输入。
+    VolumeStep,
     /// 投机预渲染档位（1.1.0）：点一下换一档，不用打字。
     Prewarm,
     /// 某个格式类别的后端（内置 / 保真，1.15.x）：`(kind.name(), 显示名)`，点一下换档。
@@ -142,6 +150,10 @@ fn sections_with(query: &str) -> Vec<Section> {
         rows: vec![
             Row::ImageZoom,
             Row::Note("图片按这个比例开窗（100% = 原图像素），窗口最大不超过工作区"),
+            Row::VideoSeekStep,
+            Row::Note("视频快进 / 后退步长：左右方向键一次跳多少秒（默认 3 秒）。"),
+            Row::VolumeStep,
+            Row::Note("音量步长：上下方向键一次调多少百分比（默认 5%）。"),
             Row::Prewarm,
             Row::Note("预渲染：窗口收着时先把选中的文件画好，按空格更快（点这行换档）。"),
             Row::Note("自适应 = 最近 5 分钟用过才预热；总是 = 选中就预热；关 = 不预热。"),
@@ -325,7 +337,11 @@ struct Ui {
     editing: Option<Edit>,
     /// 图片初始缩放（%）。快捷键与预览参数都在这份草稿里，保存时一起写回。
     image_zoom: u32,
-    /// 输入中的百分比文本（`editing == Some(Edit::ImageZoom)` 时有效）。
+    /// 视频快进/后退步长（秒，1.15.9）。
+    video_seek_step: u32,
+    /// 音量调整步长（%，1.15.9）。
+    volume_step: u32,
+    /// 数字输入缓冲（图片缩放 / 视频步长 / 音量步长共用；同一时刻只编辑一行）。
     zoom_buffer: String,
     /// 投机预渲染档位草稿（1.1.0），保存时写回 `Config::prewarm`。
     prewarm: Prewarm,
@@ -374,6 +390,8 @@ pub fn open(host: HWND, config: &Config) {
                 if let Some(ui) = cell.borrow_mut().as_mut() {
                     ui.draft = config.hotkeys.clone();
                     ui.image_zoom = config.image_zoom_percent;
+                    ui.video_seek_step = config.video_seek_step_sec;
+                    ui.volume_step = config.volume_step_percent;
                     ui.prewarm = config.prewarm;
                     ui.backend_prefs = config.backend_prefs.clone();
                     ui.shell_for_unsupported = config.shell_for_unsupported;
@@ -428,6 +446,8 @@ fn create(host: HWND, config: &Config, path: PathBuf) -> windows::core::Result<(
             draft: config.hotkeys.clone(),
             editing: None,
             image_zoom: config.image_zoom_percent,
+            video_seek_step: config.video_seek_step_sec,
+            volume_step: config.volume_step_percent,
             prewarm: config.prewarm,
             backend_prefs: config.backend_prefs.clone(),
             shell_for_unsupported: config.shell_for_unsupported,
@@ -545,6 +565,20 @@ fn paint(hwnd: HWND) {
                         window::TextStyle::Normal,
                         window::TextStyle::Code,
                         ui.editing == Some(Edit::ImageZoom),
+                    )),
+                    Row::VideoSeekStep => out.push((
+                        "    视频快进步长".to_string(),
+                        value_text(ui, Edit::VideoSeek),
+                        window::TextStyle::Normal,
+                        window::TextStyle::Code,
+                        ui.editing == Some(Edit::VideoSeek),
+                    )),
+                    Row::VolumeStep => out.push((
+                        "    音量步长".to_string(),
+                        value_text(ui, Edit::VolumeStep),
+                        window::TextStyle::Normal,
+                        window::TextStyle::Code,
+                        ui.editing == Some(Edit::VolumeStep),
                     )),
                     Row::Prewarm => out.push((
                         "    投机预渲染".to_string(),
@@ -734,9 +768,12 @@ fn extensions_hint(key: &str) -> String {
 /// 值那一列显示什么：正在改键的行显示提示语，其余显示当前绑定。
 fn value_text(ui: &Ui, target: Edit) -> String {
     if ui.editing == Some(target) {
-        // 百分比是"逐位输入"的，所以编辑中显示输入缓冲而不是"按新键…"。
-        if let Edit::ImageZoom = target {
-            return format!("{}%", ui.zoom_buffer);
+        // 数字是"逐位输入"的，所以编辑中显示输入缓冲而不是"按新键…"。
+        match target {
+            Edit::ImageZoom => return format!("{}%", ui.zoom_buffer),
+            Edit::VideoSeek => return format!("{} 秒", ui.zoom_buffer),
+            Edit::VolumeStep => return format!("{}%", ui.zoom_buffer),
+            _ => {}
         }
         return "按新键…".to_string();
     }
@@ -751,6 +788,8 @@ fn value_text(ui: &Ui, target: Edit) -> String {
         }
         Edit::LensHold => ui.draft.lens_hold.clone(),
         Edit::ImageZoom => format!("{}%", ui.image_zoom),
+        Edit::VideoSeek => format!("{} 秒", ui.video_seek_step),
+        Edit::VolumeStep => format!("{}%", ui.volume_step),
     }
 }
 
@@ -840,6 +879,8 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
         Row::Item(action) => Edit::Action(action),
         Row::LensHold => Edit::LensHold,
         Row::ImageZoom => Edit::ImageZoom,
+        Row::VideoSeekStep => Edit::VideoSeek,
+        Row::VolumeStep => Edit::VolumeStep,
         // 预渲染是"点一下换一档"，不是等待按键，所以不走 `editing` 那条路。
         Row::Prewarm => {
             UI.with(|cell| {
@@ -1037,8 +1078,11 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
             ui.editing = Some(target);
             ui.message = None;
             // 进编辑就把当前值填进缓冲，否则"改一位数"还得先退格清空。
-            if let Edit::ImageZoom = target {
-                ui.zoom_buffer = ui.image_zoom.to_string();
+            match target {
+                Edit::ImageZoom => ui.zoom_buffer = ui.image_zoom.to_string(),
+                Edit::VideoSeek => ui.zoom_buffer = ui.video_seek_step.to_string(),
+                Edit::VolumeStep => ui.zoom_buffer = ui.volume_step.to_string(),
+                _ => {}
             }
         }
     });
@@ -1076,15 +1120,15 @@ fn on_key(hwnd: HWND, vk: u16) {
             }
             return;
         };
-        // 图片缩放是数字输入，跟"按新键"不是一回事，单独一条路径。
-        if let Edit::ImageZoom = target {
+        // 数字输入（图片缩放 / 视频步长 / 音量步长），跟"按新键"不是一回事，单独一条路径。
+        if matches!(target, Edit::ImageZoom | Edit::VideoSeek | Edit::VolumeStep) {
             match vk {
                 VK_ESCAPE => {
                     ui.editing = None;
                     ui.zoom_buffer.clear();
                     ui.message = None;
                 }
-                VK_RETURN => confirm_image_zoom(ui),
+                VK_RETURN => confirm_numeric(ui, target),
                 VK_BACK => {
                     ui.zoom_buffer.pop();
                 }
@@ -1122,8 +1166,8 @@ fn on_key(hwnd: HWND, vk: u16) {
                 let default = match target {
                     Edit::Action(action) => action.default_binding().to_string(),
                     Edit::LensHold => Hotkeys::default().lens_hold,
-                    // 走不到：图片缩放有自己的一条输入路径（见上面 `Edit::ImageZoom`）。
-                    Edit::ImageZoom => return,
+                    // 走不到：数字输入有自己的一条路径（见上面 `matches!(target, ...)`）。
+                    Edit::ImageZoom | Edit::VideoSeek | Edit::VolumeStep => return,
                 };
                 apply_binding(ui, target, &default);
                 ui.editing = None;
@@ -1192,32 +1236,59 @@ fn on_char(hwnd: HWND, ch: u32) {
     window::invalidate(hwnd);
 }
 
-/// 确认图片缩放输入：解析失败就用原值，越界夹到 [10, 400]。
-fn confirm_image_zoom(ui: &mut Ui) {
+/// 确认数字输入：解析失败就提示范围；越界夹到合法区间。
+///
+/// 图片缩放 [10,400]%；视频步长 [1,60] 秒；音量步长 [1,100]%。
+fn confirm_numeric(ui: &mut Ui, target: Edit) {
     match ui.zoom_buffer.trim().parse::<u32>() {
-        Ok(value) => {
-            let clamped = value.clamp(10, 400);
-            ui.image_zoom = clamped;
-            ui.message = if clamped == value {
-                Some(format!("图片初始缩放 = {clamped}%"))
-            } else {
-                Some(format!("{value}% 超出范围，已改成 {clamped}%"))
-            };
-        }
+        Ok(value) => match target {
+            Edit::ImageZoom => {
+                let c = value.clamp(10, 400);
+                ui.image_zoom = c;
+                ui.message = Some(if c == value {
+                    format!("图片初始缩放 = {c}%")
+                } else {
+                    format!("{value}% 超出范围，已改成 {c}%")
+                });
+            }
+            Edit::VideoSeek => {
+                let c = value.clamp(1, 60);
+                ui.video_seek_step = c;
+                ui.message = Some(if c == value {
+                    format!("视频快进步长 = {c} 秒")
+                } else {
+                    format!("{value} 秒超出范围，已改成 {c} 秒")
+                });
+            }
+            Edit::VolumeStep => {
+                let c = value.clamp(1, 100);
+                ui.volume_step = c;
+                ui.message = Some(if c == value {
+                    format!("音量步长 = {c}%")
+                } else {
+                    format!("{value}% 超出范围，已改成 {c}%")
+                });
+            }
+            _ => {}
+        },
         Err(_) => {
-            ui.message = Some("请输入 10–400 之间的数字".to_string());
+            ui.message = Some(match target {
+                Edit::VideoSeek => "请输入 1–60 之间的秒数".to_string(),
+                Edit::VolumeStep => "请输入 1–100 之间的数字".to_string(),
+                _ => "请输入 10–400 之间的数字".to_string(),
+            });
         }
     }
     ui.zoom_buffer.clear();
     ui.editing = None;
-    log_info!(SCOPE, "图片初始缩放 = {}%", ui.image_zoom);
+    log_info!(SCOPE, "{} 已更新", describe(target));
 }
 
 fn apply_binding(ui: &mut Ui, target: Edit, text: &str) {
     match target {
         Edit::Action(action) => ui.draft.set(action, text.to_string()),
         Edit::LensHold => ui.draft.lens_hold = text.to_string(),
-        Edit::ImageZoom => {}
+        Edit::ImageZoom | Edit::VideoSeek | Edit::VolumeStep => {}
     }
     log_info!(SCOPE, "改键 {} = {text}", describe(target));
 }
@@ -1242,6 +1313,8 @@ fn describe(target: Edit) -> &'static str {
         Edit::Action(action) => action.label(),
         Edit::LensHold => "放大镜开关",
         Edit::ImageZoom => "图片初始缩放",
+        Edit::VideoSeek => "视频快进步长",
+        Edit::VolumeStep => "音量步长",
     }
 }
 
@@ -1260,6 +1333,8 @@ fn save_and_close(hwnd: HWND) {
             ui.host,
             ui.hwnd,
             ui.image_zoom,
+            ui.video_seek_step,
+            ui.volume_step,
             ui.prewarm,
             ui.backend_prefs.clone(),
             ui.shell_for_unsupported,
@@ -1277,6 +1352,8 @@ fn save_and_close(hwnd: HWND) {
         host,
         own,
         image_zoom,
+        video_seek_step,
+        volume_step,
         prewarm,
         backend_prefs,
         shell_for_unsupported,
@@ -1294,6 +1371,8 @@ fn save_and_close(hwnd: HWND) {
     let (mut config, _) = Config::load(&path);
     config.hotkeys = hotkeys;
     config.image_zoom_percent = image_zoom;
+    config.video_seek_step_sec = video_seek_step;
+    config.volume_step_percent = volume_step;
     config.prewarm = prewarm;
     config.backend_prefs = backend_prefs;
     config.shell_for_unsupported = shell_for_unsupported;

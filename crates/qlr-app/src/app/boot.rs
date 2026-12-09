@@ -893,6 +893,14 @@ unsafe extern "system" fn wndproc_body(
                     LRESULT(0)
                 }
             }
+            WM_LBUTTONDBLCLK => {
+                // 1.15.9：视频/音频预览里，鼠标左键双击 = 播放/暂停。
+                if playback_active() {
+                    playback_toggle();
+                }
+                // 其它内容双击不做处理（第一次按下已按普通点击走过）。
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 // 表格列宽/行高拖拽（1.9.1）：在拖就只干这件事，别再走悬停/平移。
                 if sheet_resize_move(lparam) {

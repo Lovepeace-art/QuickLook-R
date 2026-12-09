@@ -494,6 +494,16 @@ pub(crate) fn playback_toggle() -> bool {
     }
 }
 
+/// 快进/快退步长（毫秒）：读设置 `video_seek_step_sec`，缺省 3 秒（1.15.9）。
+pub(crate) fn seek_step_ms() -> i64 {
+    with_state(|s| s.config.video_seek_step_sec as i64 * 1000).unwrap_or(3_000)
+}
+
+/// 音量调整步长（0.0–1.0）：读设置 `volume_step_percent`，缺省 5%（1.15.9）。
+pub(crate) fn volume_step() -> f32 {
+    with_state(|s| s.config.volume_step_percent as f32 / 100.0).unwrap_or(0.05)
+}
+
 /// 快进/快退（左右键、滚轮），音频与视频共用。
 pub(crate) fn playback_seek(delta_ms: i64) -> bool {
     if with_state(|s| s.audio.is_some()).unwrap_or(false) {
