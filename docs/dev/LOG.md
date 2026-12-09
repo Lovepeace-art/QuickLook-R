@@ -4392,7 +4392,7 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - `pack.ps1 -Version 1.15.8` 出包 `dist\qlrust-1.15.8-win64.zip` 6,752,338 B / exe 4,314,112 B / 1.15.8.0（7 条目：exe/pdfium/plugins(demo,office)/portable.lock/README/SHA256SUMS）。
 - 局限：覆盖需安装目录可写（便携模式 OK，Program Files 只读会回退手动）；真机"点检查更新→自动重启"端到端未在开发机实测。
 
-## 2026-12-09 · 设置页固定窗口 + 滚轮滚动（1.15.9）
+## 2026-12-09 · 设置页固定窗口 + 滚轮滚动（1.15.8）
 
 做了什么：
 - `crates/qlr-platform/src/window/settings.rs`：`paint_settings_two_pane(..., scroll_y: i32)` 新增滚动参数；标题以下的内容区用 `SaveDC` + `IntersectClipRect` 裁剪，卡片与行文本整体按 `content_top - scroll` 上移；`RestoreDC` 后在右侧画细滚动条（`draw_scrollbar`：轨道 `0xEDEDED` + 滑块 `0xC6C6C6`，滑块高按视口/内容比例、位置按 `scroll/max_scroll`）。
@@ -4405,4 +4405,4 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 为什么：用户反馈"昨天加完格式说明后设置页变得很长、撑爆窗口；应像原来一样固定窗口、用滚轮滚动内容"。之前每页按"最长分类行数"动态增高，格式后端页从 ~15 行涨到 ~28 行（每类多了扩展名行），把窗口撑到超高、底部够不到。
 
-怎么验证：`cargo fmt --all` 干净；`cargo clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 92+1 / core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.9` 出包 `dist\qlrust-1.15.9-win64.zip` 6,753,669 B / exe 4,316,160 B / FileVersion 1.15.9.0。
+怎么验证：`cargo fmt --all` 干净；`cargo clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace` 全绿 0 failed（app 92+1 / core 94 / platform 68+4 / render 186+8…）；`pack.ps1 -Version 1.15.8` 出包 `dist\qlrust-1.15.8-win64.zip` 6,753,662 B / exe 4,316,160 B / FileVersion 1.15.8.0。
