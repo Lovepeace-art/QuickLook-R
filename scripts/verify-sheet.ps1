@@ -8,7 +8,8 @@
 #   4. 大表不炸：`big-20k.xlsx`（160,008 格）能出帧，且 `RENDER elapsed` 在预算内（< 1500 ms）。
 #   5. 坏 xlsx（截断/非 zip）优雅失败：`RENDER …失败` 或 `SHOW 拒绝`，全程无 `panic`；
 #      进程仍在（没有把预览进程带走）。
-#   6. 老式 `.xls` 不归原生：日志里不出现 `kind=sheet`（BIFF 不在本轮范围，见 ADR-0011）。
+#   6. 老式 `.xls`（BIFF8）由纯 Rust `calamine` 原生解析、归 `Kind::Sheet` 并出帧
+#      （1.15.5 起；见 ADR-0011）。夹具是真实 OLE2 签名的 .xls，不能用改后缀的 xlsx。
 #
 # 用法：
 #   pwsh -NoProfile -File scripts/verify-sheet.ps1
@@ -251,16 +252,30 @@ $alive = @(Get-Process qlrust -ErrorAction SilentlyContinue).Count -gt 0
 Check "坏 xlsx 之后预览进程仍在" $alive
 Get-Process qlrust -ErrorAction SilentlyContinue | Stop-Process -Force
 
-# ---------- 4) 老式 .xls 不归原生 ----------
-$legacy = Join-Path $OutDir "legacy.xls"
-Copy-Item $sample $legacy -Force
-$before = (Get-Log).Count
-if (-not (Start-Host)) { throw "宿主没起来（legacy 轮）" }
-[void](Send-File $legacy)
-Start-Sleep -Milliseconds 1500
-$text = ((Get-Log | Select-Object -Skip $before) -join "`n")
-Check ".xls 不走原生表格（没有 kind=sheet）" (-not ($text -match "kind=sheet"))
-Get-Process qlrust -ErrorAction SilentlyContinue | Stop-Process -Force
+# ---------- 4) 老式 .xls（BIFF8）归原生并出帧（1.15.5 起 calamine 解析） ----------
+# 夹具必须是真 OLE2（D0CF11E0）的 .xls；改后缀的 xlsx 会被 calamine 判为非法 OLE，
+# 既不归 sheet 也出不了帧，不能用来验证本项。
+$legacyReal = Join-Path $Fixtures "legacy-real.xls"
+if (-not (Test-Path $legacyReal)) { $legacyReal = Join-Path $OutDir "legacy-real.xls" }
+if (-not (Test-Path $legacyReal)) {
+    Skip ".xls 原生表格出帧" "缺真实 BIFF .xls 夹具（legacy-real.xls，OLE2 签名 D0CF11E0）"
+} else {
+    $before = (Get-Log).Count
+    if (-not (Start-Host)) { throw "宿主没起来（legacy 轮）" }
+    [void](Send-File $legacyReal)
+    $deadline = (Get-Date).AddSeconds(20)
+    $ok = $false
+    while ((Get-Date) -lt $deadline) {
+        if ((Get-Log | Select-Object -Skip $before | Select-String -SimpleMatch "RENDER gen=1 sheet" -Quiet)) { $ok = $true; break }
+        Start-Sleep -Milliseconds 100
+    }
+    $text = ((Get-Log | Select-Object -Skip $before) -join "`n")
+    $native = $text -match "kind=sheet" -and $text -match "plugin=-"
+    Check ".xls 归原生表格（kind=sheet 且 plugin=-，无系统处理器接管）" ($native -and -not ($text -match "SHELL 预览已接管"))
+    Check ".xls 出帧（RENDER gen=1 sheet）" ($ok -and ($text -match "RENDER gen=1 sheet"))
+    Check ".xls 没有 panic" (-not ($text -match "panic"))
+    Get-Process qlrust -ErrorAction SilentlyContinue | Stop-Process -Force
+}
 
 # ---------- 5) 条件格式（1.9.3）：数据条 / cellIs 红字 / 色阶 ----------
 $cf = Join-Path $Fixtures "condfmt-demo.xlsx"

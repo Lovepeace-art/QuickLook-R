@@ -41,7 +41,7 @@ pub enum Kind {
     Html,
     /// 音频：只出声不出画面（MCI 播放）
     Audio,
-    /// 视频：取首帧上屏（Media Foundation）
+    /// 视频：内嵌 libmpv 播放（有声，1.15.10 起；缺 dll 明确报错不回退）
     Video,
     /// 电子表格（xlsx/xlsm/xltx/xltm）：原生网格渲染，可滚动、看得到公式结果缓存值
     Sheet,
@@ -141,7 +141,7 @@ const HTML_EXTS: &[&str] = &["html", "htm", "xhtml", "shtml", "epub"];
 const AUDIO_EXTS: &[&str] = &[
     "wav", "mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wma", "aif", "aiff", "mid", "midi",
 ];
-/// 视频：Media Foundation 能解的容器（`mkv`/`webm` 看系统有没有装对应分离器）。
+/// 视频：libmpv 能解的容器（`mkv`/`webm` 等由随包 libmpv 自带分离器处理）。
 const VIDEO_EXTS: &[&str] = &[
     "mp4", "m4v", "mov", "avi", "wmv", "webm", "mkv", "mpg", "mpeg", "ts", "m2ts", "3gp",
 ];

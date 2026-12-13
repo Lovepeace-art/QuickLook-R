@@ -1,4 +1,4 @@
-//! 音频与视频播放：MCI 播放、alhazen-core 视频解码/音频、进度条、播放 / 暂停 / 跳转。
+//! 音频与视频播放：MCI 播放、libmpv 视频解码/音频、进度条、播放 / 暂停 / 跳转。
 
 use super::*;
 use std::sync::atomic::Ordering;

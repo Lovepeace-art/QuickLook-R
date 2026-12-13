@@ -14,3 +14,6 @@ _bench_tmp/
 
 # 视觉基线截图（scripts\baseline-shot.ps1 的产物，只用于逐像素对比，不入库）
 /baseline/
+
+# 本机测试残留（截图/取证脚本，引用仓库外夹具）
+_bench/

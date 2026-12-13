@@ -1272,6 +1272,12 @@ pub(crate) fn pin_current() {
     window::start_timer(new, TIMER_FOLLOW, FOLLOW_INTERVAL_MS);
     window::start_timer(new, TIMER_WATCHDOG, WATCHDOG_INTERVAL_MS);
     window::start_timer(new, TIMER_SHEET_KEYS, SHEET_KEYS_POLL_MS);
+    window::start_timer(new, TIMER_RELOAD, RELOAD_POLL_MS);
+    // 顶栏自动隐藏（2026-12-13）：新驱动窗必须和 boot 里的初始驱动窗挂同一组计时器。
+    // 漏掉 TIMER_CHROME 时：锁定→关闭→再打开，`show_preview` 按 auto_hide 把
+    // `chrome_hover` 置成 false 收起顶栏，却没有轮询去把光标在顶部的状态切回 true，
+    // 顶栏从此再也浮不出来（用户实测 bug）。TIMER_RELOAD 同理，漏了就不自动重载。
+    window::start_timer(new, TIMER_CHROME, CHROME_HOVER_MS);
     hotkey::set_preview(new);
     sync_hotkey_previews();
     log_info!(

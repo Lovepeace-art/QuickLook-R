@@ -1,10 +1,11 @@
 # AGENTS.md — QLRust 协作约定
 
-> 给在本仓工作的 AI / 人类协作者。Rust 核心在 `crates/`（一个 cargo workspace，7 个 crate），
-> 产物只有一个 exe + 若干插件 dll，无外部运行时依赖。
->
+> 给在本仓工作的 AI / 人类协作者。Rust 核心在 `crates/`（一个 cargo workspace，12 个 crate），
+> 产物是一个 exe + 若干插件 dll，视频走内嵌 libmpv（随包 `libmpv-2.dll`，精简版约 33.7 MB），
+> PDF 走 PDFium；**不需要本机装 Office / .NET / VC 运行时**。
+> 
 > **这份文档写"必须怎么做"和"为什么"。** 遇到症状先查第 13 节速查表，
-> 再查 `docs/dev/CONVENTIONS.md`（47 条编号坑，下文用 `#NNN` 引用）。
+> 再查 `docs/dev/CONVENTIONS.md`（250+ 条编号坑，下文用 `#NNN` 引用）。
 
 ## 0. 十分钟上手
 
@@ -23,13 +24,18 @@
 
 | 位置 | 内容 | 文档 |
 |---|---|---|
-| `crates/qlr-app/` | 可执行程序：窗口过程、状态机、四类绘制通道、CLI、托盘、单实例 | 本文档 + `docs/dev/ARCH.md` |
+| `crates/qlr-app/` | 可执行程序：窗口过程、状态机、多类绘制通道、CLI、托盘、单实例 | 本文档 + `docs/dev/ARCH.md` |
 | `crates/qlr-core/` | 纯逻辑：格式注册表、配置、日志、IPC 常量、路径、错误、插件清单 | 本文档 |
-| `crates/qlr-platform/` | 所有 Win32 依赖：窗口/绘制、热键、选中项、系统预览处理器、音频、托盘、DPI、完整性、崩溃处理 | 本文档 |
-| `crates/qlr-render/` | 解码与排版：位图、PDF（PDFium）、文本/代码、Markdown、压缩包、视频帧、SVG、HTML | 本文档 |
+| `crates/qlr-platform/` | 所有 Win32 依赖：窗口/绘制、热键、选中项、系统预览处理器、音频、libmpv 播放后端、托盘、DPI、完整性、崩溃处理 | 本文档 |
+| `crates/qlr-render/` | 解码与排版：位图（含 PSD）、PDF（PDFium）、文本/代码、Markdown、表格（calamine）、SVG、HTML、WIC 现代图片 | 本文档 |
 | `crates/qlr-plugin-api/` | 插件 ABI（纯 C 结构 + 4 个导出符号，`ABI_VERSION = 1`） | `crates/qlr-plugin-api/src/lib.rs` 顶部注释 |
 | `crates/qlr-plugin-demo/` | 示例插件（同时是 ABI 的活体文档） | 同上 |
-| `crates/qlr-plugin-office/` | Office 渲染插件（本机路径的另一条腿；内置处理器不可用时的兜底） | `docs/adr/0008-*.md` |
+| `crates/qlr-plugin-office/` | Office「系统保真」插件（让 doc/ppt/xps 走 `IPreviewHandler`） | `docs/adr/0008-*.md` |
+| `crates/qlr-plugin-font/` | 字体预览插件（ttf/otf/ttc/otc） | — |
+| `crates/qlr-plugin-textfmt/` | 文本格式插件（rtf 强制系统保真等，见 #195） | — |
+| `crates/qlr-plugin-image/` | 现代图片插件（WIC，见 #192） | — |
+| `crates/qlr-plugin-tar/` | tar 归档插件（可选格式，不随正式包发布，见 #194） | — |
+| `crates/qlr-plugin-fidelity/` | 系统保真插件（可选格式，不随正式包发布） | — |
 | `scripts/` | 验证/打包/安装脚本（见第 10 节） | 每个脚本头部注释 |
 | `docs/dev/` | LOG / STATUS / HANDOFF / CONVENTIONS / ARCH / COMPARE-* | 第 13 节 |
 | `docs/adr/` | 架构决策记录（改架构才写） | — |
@@ -37,15 +43,22 @@
 
 ## 2. Crate 索引与硬约束
 
+规模为 2026-12-13 实测（`Get-Content | Measure-Object -Line`），随版本增长，作为量级参考。
+
 | Crate | 规模 | 职责 | 硬约束 |
 |---|---|---|---|
-| `qlr-app` | 19 文件 / ~10.1k 行（`app/` 子模块） | 编排：`show_preview` / `repaint` / 窗口过程 / CLI | 只做编排，不直接写 Win32 细节（走 `qlr_platform::window`） |
-| `qlr-core` | 10 文件 / ~2.4k 行 | 纯逻辑 + 纯数据 | **零 `windows` 依赖**，必须能跨平台编译与单测 |
-| `qlr-platform` | ~22 文件 / ~6.8k 行（含 `window/` 子模块） | 全部 Win32 / COM / MCI / MF / D2D | 新 FFI 只能落在这里 |
-| `qlr-render` | 17 文件 / ~7.4k 行 | 解码 + 排版 + 产出 BGRA | 不碰窗口句柄；输入 path/bytes，输出像素与 `RenderInfo` |
-| `qlr-plugin-api` | 1 文件 / 185 行 | 插件契约 | 改动即破坏 ABI，必须升 `ABI_VERSION` 并同步 demo + office |
+| `qlr-app` | 22 文件 / ~15.6k 行（`app/` 子模块） | 编排：`show_preview` / `repaint` / 窗口过程 / CLI | 只做编排，不直接写 Win32 细节（走 `qlr_platform::window`） |
+| `qlr-core` | 14 文件 / ~4.7k 行 | 纯逻辑 + 纯数据 | **零 `windows` 依赖**，必须能跨平台编译与单测 |
+| `qlr-platform` | 35 文件 / ~15.7k 行（含 `window/` 子模块） | 全部 Win32 / COM / MCI / libmpv / D2D | 新 FFI 只能落在这里 |
+| `qlr-render` | 26 文件 / ~20.2k 行 | 解码 + 排版 + 产出 BGRA | 不碰窗口句柄；输入 path/bytes，输出像素与 `RenderInfo` |
+| `qlr-plugin-api` | 1 文件 / 185 行 | 插件契约 | 改动即破坏 ABI，必须升 `ABI_VERSION` 并同步全部插件 |
 | `qlr-plugin-demo` | 1 文件 / 241 行 | 示例 | 保持最小可读 |
-| `qlr-plugin-office` | 1 文件 / 901 行 | Office 位图渲染 | 与内置 `IPreviewHandler` 路线共存，不许抢接管顺序 |
+| `qlr-plugin-office` | 1 文件 / 901 行 | Office 系统保真 | 与内置原生渲染共存，不许抢接管顺序 |
+| `qlr-plugin-font` | 1 文件 / 517 行 | 字体预览 | — |
+| `qlr-plugin-textfmt` | 1 文件 / 809 行 | 文本格式保真 | — |
+| `qlr-plugin-image` | 1 文件 / 197 行 | 现代图片 WIC | — |
+| `qlr-plugin-tar` | 1 文件 / 313 行 | tar 归档（可选） | 不随正式包发布 |
+| `qlr-plugin-fidelity` | 1 文件 / 77 行 | 系统保真（可选） | 不随正式包发布 |
 
 ## 3. 分层决策——新代码放哪
 
@@ -53,7 +66,7 @@
 
 | 你要加的东西 | 归属 | 先例 |
 |---|---|---|
-| 新的 Win32 / COM / MCI / MF 调用 | `qlr-platform`（薄函数，`pub` 出去） | `window.rs::set_child_input`（`EnableWindow` 手写 FFI） |
+| 新的 Win32 / COM / MCI / libmpv 调用 | `qlr-platform`（薄函数，`pub` 出去） | `window.rs::set_child_input`（`EnableWindow` 手写 FFI）、`mpv.rs`（libmpv 动态加载） |
 | 新的文件格式解码或排版 | `qlr-render`（`pub fn render_*(...) -> Result<...>`） | `svg.rs` / `html.rs` / `media.rs` |
 | 新的纯逻辑（路径、格式判定、配置合并、字符串处理） | `qlr-core`（**不许 `use windows::`**） | `format.rs::kind_for_path` |
 | 新窗口 / 新绘制通道 / 新消息处理 | `qlr-app::app`，绘制原语仍走 `qlr_platform::window` | `paint_archive` |
@@ -74,16 +87,21 @@
 | `Svg` | svg | `qlr-render::svg`（D2D `CreateSvgDocument`，失败降级内置光栅化器） | 等比居中 |
 | `Html` | html/htm | `qlr-render::html`（自写解析器，不拉 WebView2） | 当文档排版 |
 | `Audio` | wav/mp3/… | `qlr-platform::audio`（MCI）+ 播放条 | 滚轮=进度 |
-| `Video` | mp4/mkv/… | `qlr-render::media`（Media Foundation 取帧） | 首帧 + 进度条，无声音；窗口锁比例 |
-| （系统处理器） | docx/xlsx/pptx… | `qlr-platform::shellpreview`（`IPreviewHandler`） | PPT 翻页由我们接管（`step_slide`） |
+| `Video` | mp4/mkv/… | `qlr-platform::mpv`（内嵌 libmpv，子窗口自绘）+ 进度条 | **有声**（GPU 解码 + WASAPI）；缺 `libmpv-2.dll` 明确报错、**不回退 MF**（#243）；窗口锁比例 |
+| `Sheet` | xlsx/xlsm/xltx/xltm + 老式 xls | `qlr-render` 表格解析（xlsx=zip、xls=calamine BIFF8，1.15.5 起） | 原生网格，可滚动、看公式缓存值（1.9.0） |
+| `Document` | docx/docm/dotx/dotm | `qlr-platform` 原生分页渲染（1.10.0） | 翻页查看 |
+| `Presentation` | pptx/pptm/potx/potm… | `qlr-platform` 原生按幻灯片渲染（1.10.0） | 翻页查看 |
+| （系统保真） | doc/ppt/xps/rtf… | `qlr-platform::shellpreview`（`IPreviewHandler`）+ 保真插件 | 由插件认领扩展名触发（#191/#195），不搬原生渲染 |
 | （内置列表） | zip/cbz/jar/war | `qlr-app::archive_rows` + `window::paint_list` | 目录树 + 滚动 |
 | `Unsupported` | 其余 | 插件 → 提示文字 | — |
+
+常见扩展名去重后 **168 个**（真值：`qlr_core::format` 的扩展名表 + 插件清单），另有插件扩展的格式不在此表。
 
 **注册一个新 Kind 的检查清单**（漏一条就会出现"能识别但画不出/画了但窗口尺寸不对"）：
 
 1. `crates/qlr-core/src/format.rs`：`enum Kind` 加变体 → `name()` / `label()` / `hint()` / `extensions()` / `kind_for_path()` 全同步 → 单测（扩展名映射）。
 2. `natural_size()`（`qlr-render`）：需要按素材比例开窗的格式必须给宽高。
-3. `qlr-app/src/app.rs`：`repaint()` 的 `Canvas::*` 分支、`width_for` / `window_size_for`、`on_wheel` 的滚轮语义。
+3. `qlr-app/src/app/` 子模块（原 `app.rs` 已拆分）：`repaint()` 的 `Canvas::*` 分支、`width_for` / `window_size_for`、`on_wheel` 的滚轮语义。
 4. `shell_candidate()`：交给系统处理器的类型**不许再画文字占位页**（#149）。
 5. `scripts/verify-*.ps1`：加一条能自动断言的检查。
 6. `README.md` 支持表 + `docs/dev/STATUS.md` 格式矩阵。
@@ -115,7 +133,7 @@
 - 每一帧的所有绘制都走 `qlr_platform::window` 的原语（`paint_*`），**不要直接 `GetDC` 画**；离屏合成用 `PaintBuffer`。
 - `DrawTextW` 不做字体回退：**不要放 emoji**（📁/📄 会变成豆腐块），标记用 `▾`/`▸` 或文字（#130）。
 - 顶栏 `Chrome` 字面量在 `repaint()` 里有多处（文本/位图/列表/压缩包通道各一份），**改字段要全改**；顶栏按钮命中优先级同样写了两处。
-- 裸窗口尺寸 ≠ 内容尺寸：内容高 = 客户区高 − `window::CHROME_HEIGHT`；视频再扣 `window::AUDIO_BAR_H`。算错就会走拉伸/每次缩放漂移。
+- 裸窗口尺寸 ≠ 内容尺寸：内容高 = 客户区高 − `window::CHROME_HEIGHT`。算错就会走拉伸/每次缩放漂移。（视频画面由 libmpv 子窗口自绘，父窗口只画顶栏 + 进度条，**不再叠音频条**。）
 - 图片/视频：**窗口比例锁素材比例**，图片铺满内容区（不是"等比居中留白"）；不允许拖边改大小，只允许滚轮缩放（#148 / #150）。
 
 ### 5.4 钩子与热键
@@ -152,26 +170,30 @@
 ## 8. 构建 / 测试
 
 ```powershell
-$env:PATH = "D:\Ruanjian\Rust\cargo\bin;$env:PATH"   # 本机 cargo 不一定是 path 里的
+$env:PATH = "<cargo>\bin;$env:PATH"   # 本机 cargo 不一定是 path 里的；<cargo> 填本机 rustup/cargo 安装目录
 cargo build --release
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-**当前基线（1.8.3-fix，2026-11-04）**：`cargo test` → **318 passed / 10 ignored**（app 75+1、core 55、platform 33+3、plugin-api 4、plugin-demo 7、plugin-office 11、render 122+6、fuzz 1、malformed 9）；fmt / clippy（含 `--features alloc-stats`）零输出。端到端：`smoke.ps1` **16 PASS · 1 SKIP · 0 FAIL**（SKIP=管理员会话 UIPI 拒托盘 `0x80070005`）、`verify-archive.ps1` 11 PASS、`verify-layers.ps1` 14 PASS、`verify-media.ps1` 15 PASS、`verify-pdf.ps1` PASS。
+**当前基线（1.15.10，2026-12-13）**：`cargo test --workspace` → **499 passed / 0 failed / 17 ignored**；fmt / clippy（`--all-targets -- -D warnings`）零输出。跑单测前须把 `TEMP`/`TMP` 指到仓内可写目录（`<仓库>\target\test-temp`），否则 `qlr-app` 的 update 用例会因 `%TEMP%` 权限报 `PermissionDenied`（环境坑，非产品 bug）。性能量级：冷启动 8–15 ms、4K JPEG 12–35 ms、PDF 2–3 ms。
 
 端到端脚本（都会自己造便携目录、WMI 启动真进程、PrintWindow 截图、打印 PASS/SKIP 汇总）：
 
 | 脚本 | 期望 | 覆盖 |
 |---|---|---|
-| `scripts/smoke.ps1` | 全过（托盘 1 条 SKIP：管理员会话 UIPI） | 单实例、热键、窗口、翻页、缩放、退出 |
-| `scripts/verify-office.ps1` | **23 PASS** | Office 处理器接管、标题、翻页边界、拖边改大小、重新对齐 |
+| `scripts/smoke.ps1` | 全过（托盘 1 条 SKIP：管理员会话 UIPI `0x80070005`） | 单实例、热键、窗口、翻页、缩放、退出 |
+| `scripts/verify-docx.ps1` | **29 PASS** | 原生 docx 渲染、翻页边界 |
+| `scripts/verify-pptx.ps1` | **30 PASS** | 原生 pptx 幻灯片渲染、翻页 |
+| `scripts/verify-sheet.ps1` | **15 PASS** | xlsx/xls 原生表格、出帧、坏文件拒绝、条件格式 |
+| `scripts/verify-media.ps1` | **16 PASS** | 音频/视频/SVG/HTML 预览（视频需 libmpv） |
+| `scripts/verify-multiwin.ps1` | **9 PASS** | 多窗口、选区跟随、跨窗口兜底（#240/#248） |
 | `scripts/verify-archive.ps1` | **11 PASS** | 压缩包目录树、折叠、滚动 |
-| `scripts/verify-media.ps1` | **15 PASS** | 音频/视频/SVG/HTML 四类预览 |
 | `scripts/verify-mediashape.ps1` | **13 PASS** | Excel 点选单元格、右缘无白边、图片/视频锁比例 |
 | `scripts/verify-pdf.ps1` | 全过 | PDF 渲染与翻页 |
 | `scripts/verify-layers.ps1` | **14 PASS** | 分层断言（**不用起窗口、不需要 exe**，纯静态扫描） |
+| `scripts/verify-office.ps1` | 部分断言已过期 | 部分用例仍断言旧系统 `IPreviewHandler` 路线，v1.10+ 原生渲染后需更新断言；原生路线以 verify-docx/pptx/sheet 为准 |
 | `scripts/probe-selection.ps1` | 全过 | 选中项跟随（需要真实桌面会话） |
 | `scripts/bench.ps1` / `stress.ps1` | 预算内 | 性能与压力 |
 
@@ -188,7 +210,7 @@ cargo test
 
 ## 9. 提交纪律
 
-- 消息格式 `type(scope): 摘要`（`feat/fix/docs/refactor/test/chore`），正文写"为什么 + 怎么验证（数字）"。例：`feat(1.8.1): Excel 点选单元格 + 图片/视频锁窗口比例 + 去掉占位页`。
+- 消息格式 `type(scope): 摘要`（`feat/fix/docs/refactor/test/chore`），正文写"为什么 + 怎么验证（数字）"。例：`feat(1.15.10): 视频切内嵌 libmpv + 浮层顶栏补画 + 空格跨窗口选区隔离`。
 - **一次提交一件事**：fmt 单独提交（`style(fmt): ...`），不要和逻辑改动混在一起。
 - 提交信息**不用** `-m "多行中文"`，用 `-F $env:TEMP\commit-msg.txt`；不要加 `Co-Authored-By` / `Generated with` 之类 trailer。
 - 提交前 `git status` 确认暂存区只有你改的文件；**不要 `git add -A`**（会带上探针脚本和临时产物）。
@@ -201,8 +223,8 @@ cargo test
 ## 10. 版本与发布
 
 - 版本号**三处同步**：`Cargo.toml`（workspace `version`）、`crates/qlr-app/resources/qlrust.rc`（`FILEVERSION` / `PRODUCTVERSION` / 字符串四份）、`README.md`。
-- 产物：`cargo build --release` → `target\release\qlrust.exe`（~2.2 MB）+ `qlr_plugin_*.dll`；打包 `scripts/pack.ps1 -Version 1.8.2`；安装/卸载 `scripts/install.ps1` / `uninstall.ps1`（有 `portable.lock` 时为便携模式）。
-- 分发形态跟着原版走：便携目录 + `portable.lock` + `plugins\` + `pdfium.dll`。
+- 产物：`cargo build --release` → `target\release\qlrust.exe`（~5.6 MB，`panic=abort` + fat LTO + strip）+ `qlr_plugin_*.dll`；打包 `scripts/pack.ps1 -Version 1.15.10`；安装/卸载 `scripts/install.ps1` / `uninstall.ps1`（有 `portable.lock` 时为便携模式）。
+- 分发形态跟着原版走：便携目录 + `portable.lock` + `plugins\` + `pdfium.dll` + **`libmpv-2.dll`**（视频用，pack 脚本显式复制，见 #233）。可选格式插件（tar/fidelity）不随正式包发布（#194）。
 - GitHub 发布：仓库 `QuickLook-R`（GPL-3.0-or-later，见 `LICENSE` / `NOTICE.md`）；发布流程与已完成项见 `docs/dev/HANDOFF.md`「发布准备记录」。
 
 ## 11. 文档地图与更新义务
@@ -243,10 +265,11 @@ cargo test
 | 截图有"新一半 + 旧一半"混合帧 | 窗口一半在屏幕外，`PrintWindow` 只拿到可见部分 | #129 |
 | 文字里出现豆腐块方框 | GDI `DrawTextW` 不做字体回退（emoji） | #130 |
 | 音频打不开（MCI 失败） | 路径里带 `..` | 第 5.5 节 |
-| 视频 seek 崩 `STATUS_ACCESS_VIOLATION` | `SetCurrentPosition` 的 `guidtimeformat` 传了 NULL | #141 |
+| 视频 seek 崩 `STATUS_ACCESS_VIOLATION` | 【已废弃的 MF 路径】`SetCurrentPosition` 的 `guidtimeformat` 传了 NULL；现视频只走 libmpv | #141 #243 |
 | 交给系统处理器的类型还显示"正在渲染…" | `shell_candidate` 命中后没清占位 | #149 |
 | 覆盖层颜色和设计稿不一样 | `COLORREF` 是 `0x00BBGGRR` 不是 RGB | #142 |
-| 视频画面盖住进度条 | 走位图通道没 `reserve_bar` | #143 |
+| 视频画面盖住进度条 | 【已废弃的 MF 路径】走位图通道没 `reserve_bar`；现画面由 mpv 子窗口自绘，进度条父窗口画 | #143 #205 |
+| 视频缺 dll / 发暗 / 绿条 / 只有 50fps | 视频已切 libmpv，不再回退 MF；缺 `libmpv-2.dll` 会明确报错 | #230 #233 #243 |
 | 插件装着但预览走内置 | 接管顺序：内置优先，插件兜底 | `plugins.rs` |
 
 ## 14. 协作（多 agent / 多会话）

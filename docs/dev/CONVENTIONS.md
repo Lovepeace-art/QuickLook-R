@@ -2354,3 +2354,11 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 **根因**：`open_external()` 只调 `ShellExecuteW` 就结束了；外部程序若是置顶窗，会排到本窗前面（本窗 `WS_EX_TOPMOST` 样式仍在，只是 Z 序被压）。
 **修法**：`open_external(hwnd)` 成功后用 `window::is_topmost(hwnd)`（读 `GWL_EXSTYLE & WS_EX_TOPMOST`）判断"本窗本该置顶"：立即 `set_topmost(hwnd, true)`，再起 `TIMER_RETOPMOST`（0x7C / 300 ms）在 `boot.rs` 补一次，覆盖慢启动的外部程序。判据用样式而不是无条件补，避免把用户主动关掉的置顶又拉回来。
 **数字**：日志 `在其他应用打开：… ok=true` 后应出现 `在其他应用打开后重新置顶`（debug 级）。
+
+## #251 新建"第二窗口"必须挂齐初始窗口的全部计时器，尤其 TIMER_CHROME
+
+**症状**：开「自动隐藏顶栏」后，预览图片 → 锁 → 关闭被锁窗 → 再打开预览，顶栏永久不显示（鼠标移到顶部也不浮出）。
+**根因**：`pin_current()`（`qlr-app/src/app/show.rs:1239`）新建空驱动窗时挂了 `TIMER_FOLLOW` / `TIMER_WATCHDOG` / `TIMER_SHEET_KEYS` / `TIMER_RELOAD`，唯独漏了 `TIMER_CHROME`。自动隐藏开启时 `show_preview` 把全局 `chrome_hover` 置 false（`show.rs:704/938`），此后只有 `chrome.rs::on_chrome_hover_tick`（`chrome.rs:25-49`）的双阈值轮询能在光标回顶部时把状态翻回 true 并 `invalidate`——漏挂计时器则再无人轮询，顶栏从此收起。全局 `chrome_hover` 初始值 true，所以只有走过「自动隐藏 + 锁 + 关闭 + 再开」这条路径才触发；用户正式包 config 实测 `auto_hide_chrome:true`（默认 false）。
+**修法**：`show.rs:1280` 补 `window::start_timer(new, TIMER_CHROME, CHROME_HOVER_MS)`。凡 `boot.rs` 初始驱动窗挂的计时器，`pin_current()` 新建的驱动窗都要逐一对照挂齐（RELOAD 已挂，CHROME 曾漏）；以后新增计时器同理，两处同步。
+**数字**：E2E `_bench/verify-chrome-pin.ps1`（仓外）修复后 5 PASS / 0 FAIL；注释掉 `show.rs:1280` 重编后 4 PASS / 1 FAIL（第 5 步日志无「顶栏自动隐藏：显示」），恢复后回到 5 PASS。全量 499 passed / 0 failed / 17 ignored。
+**教训**：顶栏自动隐藏把「是否显示顶栏」变成由轮询驱动的全局状态，任何新建窗口路径漏挂轮询计时器 = 该窗顶栏永久收起。多窗口/锁窗类功能要建「初始窗计时器清单」逐项核对，不能靠逐个想起来。

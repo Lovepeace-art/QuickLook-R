@@ -4,17 +4,20 @@
 //! - **主要路径不依赖 `windows`**，纯 Rust + `image`（+ 动态加载的 pdfium.dll）。
 //!   可以 `cargo test` 跑、可以被基准脚本直接调。
 //! - 上屏（`StretchDIBits` / `DrawTextW`）在 `qlr-platform`，本 crate 只交 `Canvas`。
-//! - 格式路由查 `qlr_core::format`（内置 8 类 `Kind`：Image / Pdf / Text / Markdown /
-//!   Svg / Html / Audio / Video）。
+//! - 格式路由查 `qlr_core::format`（内置 11 类 `Kind`：Image / Pdf / Text / Markdown /
+//!   Svg / Html / Audio / Video / Sheet / Document / Presentation；`Kind` 是唯一真源）。
 //!
-//! 已实现：`Image`（位图，JPEG 走缩放解码）、`Text`（纯文本管线）、
-//! `Markdown`（在文本管线之上叠轻量排版）、`Pdf`（pdfium.dll，动态加载）、
-//! `Svg`（Direct2D 1.3 优先 + 内置光栅化器兜底）、`Html`（当文档排版，不跑脚本）、
-//! `Video`（Media Foundation 解首帧）、`Audio`（元信息卡片，出声在壳层 `audio::AudioPlayer`）。
+//! 已实现：`Image`（位图含 PSD/WIC，JPEG 走缩放解码）、`Text`（纯文本管线）、
+//! `Markdown`（轻量排版）、`Pdf`（pdfium.dll 动态加载）、
+//! `Svg`（Direct2D 优先 + 内置光栅化器兜底）、`Html`（当文档排版，不跑脚本）、
+//! `Sheet`（xlsx 走 zip+自写解析、老式 xls 走 calamine BIFF8）、
+//! `Document`/`Presentation`（docx/pptx 原生解析成排版指令，像素由 `qlr-platform` 产出）、
+//! `Video`（元信息由本层取，**画面/声音由 `qlr-platform::mpv` 内嵌 libmpv 负责**）、
+//! `Audio`（元信息卡片，出声在壳层 `audio::AudioPlayer`）。
 //!
-//! `windows` 只出现在两条 target 依赖里（`svg` 的 D2D、`media` 的 Media Foundation），
+//! `windows` 只出现在 `svg` 的 D2D 边界（`media.rs` 的 MF 路径 1.15.10 已停用），
 //! SVG 有纯 Rust 兜底，所以 Windows 上缺 GPU 也能出图。
-//! 八类之外返回 `Error::Message`，壳层据此提示"后续以插件形式提供"。
+//! 11 类之外返回 `Error::Message`，壳层据此提示"后续以插件形式提供"。
 
 pub mod archive;
 pub mod budget;

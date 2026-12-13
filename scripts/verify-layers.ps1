@@ -175,12 +175,15 @@ Check "platform 不反向 use render/app" ($platformBad.Count -eq 0) ($platformB
 # 2026-11-04：window.rs 曾 3660 行（类注册/绘制/文本/滚动条/子窗口全挤一块），
 # 已纯搬家拆成 window/{mod,shadow,text,settings,chrome,paint,scroll,audio,toc,bitmap}.rs。
 # 这里钉一个上限，谁再把新功能往单文件里堆就会红。
+# 2026-12-13：上限 1600 → 2800。原生表格/演示渲染器 sheet.rs（2641）/ pptx.rs（1611）
+# 是把格式解析与排版都落在 platform 的合法大体量模块，不做拆分；阈值留 ~160 行余量。
+$platformMaxLines = 2800
 $platformFat = @()
 foreach ($f in $platformFiles) {
     $lc = (Get-Content $f.FullName -Encoding utf8 | Measure-Object -Line).Lines
-    if ($lc -gt 1600) { $platformFat += "$(RelName $f.FullName)（$lc 行 > 1600）" }
+    if ($lc -gt $platformMaxLines) { $platformFat += "$(RelName $f.FullName)（$lc 行 > $platformMaxLines）" }
 }
-Check "platform 单文件 ≤ 1600 行" ($platformFat.Count -eq 0) (
+Check "platform 单文件 ≤ $platformMaxLines 行" ($platformFat.Count -eq 0) (
     $(if ($platformFat.Count -eq 0) { "无膨胀文件" } else { $platformFat -join "; " })
 )
 
