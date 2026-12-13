@@ -89,6 +89,8 @@ pub fn copy_data_payload(lparam: LPARAM) -> Option<Vec<u8>> {
     if cds.cbData as usize > qlr_core::ipc::MAX_PAYLOAD {
         return None;
     }
+    // SAFETY: lparam 是 WM_COPYDATA 的 COPYDATASTRUCT 指针，系统在消息处理期间保证有效（见上方文档）；
+    // 已校验 magic / lpData 非 null / cbData 非 0 且 ≤ MAX_PAYLOAD，故 (lpData, cbData) 是合法字节切片。
     let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) };
     Some(bytes.to_vec())
 }

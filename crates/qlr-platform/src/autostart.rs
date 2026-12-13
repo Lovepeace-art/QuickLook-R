@@ -53,6 +53,8 @@ pub fn set_auto_start(enabled: bool) -> bool {
                     .chain(std::iter::once(0))
                     .collect();
                 // REG_SZ 的数据是 UTF-16LE 字节序列（含结尾 0）。
+                // SAFETY: wide 是仍在作用域内的 Vec<u16>；把它按 wide.len()*2 字节当作 u8 切片是合法的
+                // 字节视图（对齐/别名均允许），且该视图只在紧随其后的 RegSetValueExW 调用期间使用。
                 let bytes = unsafe {
                     std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2)
                 };

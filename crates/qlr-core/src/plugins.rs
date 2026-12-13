@@ -117,6 +117,8 @@ impl Plugin {
             unsafe { free_fn(ptr, len) };
             return None;
         }
+        // SAFETY: 依 ABI，qlr_plugin_text 成功后 (ptr, len) 是插件的合法 UTF-8 缓冲、直到 text_free 前有效；
+        // 上面已校验非 null、len>0 且 len ≤ MAX_TEXT_OUTPUT_BYTES，故按 len 构造切片并立即 to_vec 是安全的。
         let owned = unsafe { std::slice::from_raw_parts(ptr, len).to_vec() };
         unsafe { free_fn(ptr, len) };
         String::from_utf8(owned).ok()
@@ -423,6 +425,8 @@ fn read_str(ptr: *const u8, len: u32) -> Result<String, String> {
     if len > 4096 {
         return Err(format!("字符串长度异常（{len}）"));
     }
+    // SAFETY: 依 ABI，(ptr, len) 是插件自述里的合法 UTF-8 字节对，仅在调用期间有效；
+    // 已校验 ptr 非 null、len ≤ 4096，故按 len 构造只读切片并立即 to_vec 是安全的。
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
     String::from_utf8(bytes.to_vec()).map_err(|_| "字符串不是合法 UTF-8".to_string())
 }

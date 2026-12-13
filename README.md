@@ -103,7 +103,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-端到端脚本（`scripts\*.ps1`）：`smoke.ps1`（单实例 / 热键 / 窗口 / 翻页 / 缩放 / 退出）、`verify-media.ps1`、`verify-office.ps1`、`verify-docx.ps1`、`verify-pptx.ps1`、`verify-sheet.ps1`、`verify-pdf.ps1`、`verify-archive.ps1`、`verify-mediashape.ps1`、`verify-multiwin.ps1`、`verify-newfmt.ps1`（PSD / EPUB / HTML 新格式端到端）、`verify-layers.ps1`（纯静态分层扫描）、`verify-docsync.ps1`（README 版本号 / 扩展名数 / 格式类数一致性守卫）、`verify-prod-panics.ps1`（生产代码 panic 棘轮守卫）、`bench.ps1` / `stress.ps1`。仓库不带测试夹具，缺失时相关检查 SKIP；造夹具见 `scripts\make-fixtures.ps1`。开发约定、踩坑清单与接力状态见 [AGENTS.md](AGENTS.md) 与 [docs/dev](docs/dev/)。
+端到端脚本（`scripts\*.ps1`）：`smoke.ps1`（单实例 / 热键 / 窗口 / 翻页 / 缩放 / 退出）、`verify-media.ps1`、`verify-office.ps1`、`verify-docx.ps1`、`verify-pptx.ps1`、`verify-sheet.ps1`、`verify-pdf.ps1`、`verify-archive.ps1`、`verify-mediashape.ps1`、`verify-multiwin.ps1`、`verify-newfmt.ps1`（PSD / EPUB / HTML 新格式端到端）、`verify-layers.ps1`（纯静态分层扫描）、`verify-docsync.ps1`（README 版本号 / 扩展名数 / 格式类数一致性守卫）、`verify-prod-panics.ps1`（生产代码 panic 棘轮守卫）、`verify-unsafe-safety.ps1`（unsafe SAFETY 注释守卫）、`bench.ps1` / `stress.ps1`。仓库不带测试夹具，缺失时相关检查 SKIP；造夹具见 `scripts\make-fixtures.ps1`。开发约定、踩坑清单与接力状态见 [AGENTS.md](AGENTS.md) 与 [docs/dev](docs/dev/)。
 
 ## 致谢
 

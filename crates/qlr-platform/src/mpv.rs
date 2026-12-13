@@ -51,6 +51,8 @@ unsafe fn sym<T: Copy>(module: *mut c_void, name: &[u8]) -> Option<T> {
     if p.is_null() {
         None
     } else {
+        // SAFETY: p 是 GetProcAddress 返回的非 null 有效符号地址；T 恒为函数指针类型（大小与指针相同），
+        // 且调用方已用 need() 探测确认该符号签名与 T 一致，transmute_copy 按位读成 T 是合法的。
         Some(unsafe { std::mem::transmute_copy(&p) })
     }
 }

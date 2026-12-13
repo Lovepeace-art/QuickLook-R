@@ -196,6 +196,8 @@ pub fn set_version(hwnd: HWND, id: u32, version: u32) -> bool {
 }
 
 fn make_data(hwnd: HWND, id: u32, callback_msg: u32) -> NOTIFYICONDATAW {
+    // SAFETY: NOTIFYICONDATAW 是 #[repr(C)] 的 Win32 结构体，成员均为整数/指针/内联数组，全零是合法值；
+    // 随后再逐字段赋值，符合 Win32 对该结构的初始化要求。
     let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
     data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     data.hWnd = hwnd;

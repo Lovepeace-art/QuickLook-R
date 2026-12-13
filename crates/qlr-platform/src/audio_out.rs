@@ -400,6 +400,8 @@ fn feed_loop(
 unsafe fn write_chunk(dst: *mut u8, src: &[u8], bits: u16, is_float: bool, is_pcm: bool) {
     let samples = src.len() / 2;
     if is_float && bits == 32 {
+        // SAFETY: dst 是调用方按协商格式（f32）分配的设备缓冲，容量恰为 samples 个 f32；
+        // samples = src.len()/2 与 s16le 帧数一致，故这里构造长度正确的 &mut [f32]。
         let out = unsafe { std::slice::from_raw_parts_mut(dst as *mut f32, samples) };
         for (i, ch) in src.chunks_exact(2).enumerate() {
             let s = i16::from_le_bytes([ch[0], ch[1]]);
@@ -408,6 +410,7 @@ unsafe fn write_chunk(dst: *mut u8, src: &[u8], bits: u16, is_float: bool, is_pc
     } else if is_pcm && bits == 16 {
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
     } else if is_pcm && bits == 32 {
+        // SAFETY: 同上，dst 按 pcm32 格式分配，容量为 samples 个 i32，与 src 帧数一致。
         let out = unsafe { std::slice::from_raw_parts_mut(dst as *mut i32, samples) };
         for (i, ch) in src.chunks_exact(2).enumerate() {
             let s = i16::from_le_bytes([ch[0], ch[1]]);

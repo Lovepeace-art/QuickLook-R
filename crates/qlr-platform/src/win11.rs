@@ -73,6 +73,9 @@ pub fn build_number() -> u32 {
         let Some(proc) = GetProcAddress(module, PCSTR(c"RtlGetVersion".as_ptr().cast())) else {
             return 0;
         };
+        // SAFETY: proc 来自 GetProcAddress("RtlGetVersion")（上面已判非 null）；RtlGetVersion 是
+        // ntdll 的公开导出，签名恰为 `extern "system" fn(*mut OsVersionInfoW) -> i32`，
+        // 把有效函数指针按匹配签名 transmute 是合法的。
         let func: RtlGetVersion = std::mem::transmute(proc);
         let mut info = OsVersionInfoW {
             os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
