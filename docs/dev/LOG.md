@@ -1437,7 +1437,7 @@ A6.7（样本矩阵）、A6.6（仓库 README/截图），然后收口 1.0.0。
 | D 松开 Shift：`LENS 关`，边框残留 0 点 | ✅ 消失干净 |
 | E PDF 开窗：底行底色 0 个；Shift 也能开镜头 | ✅ PDF 同样受益 |
 
-截图：`docs/screenshots/preview-lens.png`（PDF 页 + 3× 镜头，734×1040）。
+截图：原 `docs/screenshots/preview-lens.png`（PDF 页 + 3× 镜头）；放大镜功能已于 2026-12 移除，该截图不再保留。
 
 关卡：`cargo test` **132 passed**、`cargo fmt --check` 0、`cargo clippy --all-targets -- -D warnings` 0、
 `scripts/smoke.ps1` 17 PASS + 1 SKIP。

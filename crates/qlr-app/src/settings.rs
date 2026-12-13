@@ -48,8 +48,6 @@ const VK_DELETE: u16 = 0x2E;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Edit {
     Action(Action),
-    /// 放大镜的"按住"键（它不是一个动作，只是 `Hotkeys::lens_hold` 字符串）。
-    LensHold,
     /// 图片初始缩放百分比（1.0.9）：不是快捷键，但同属"改一个值"的交互。
     ImageZoom,
     /// 视频快进/后退步长（秒，1.15.9）。
@@ -67,7 +65,6 @@ enum Row {
     /// 格式后端页顶部的搜索框：输入文字按类型名筛选下面的后端行。
     Search,
     Item(Action),
-    LensHold,
     ImageZoom,
     /// 视频快进/后退步长（秒）：点一下改成数字输入。
     VideoSeekStep,
@@ -128,10 +125,6 @@ fn sections_with(query: &str) -> Vec<Section> {
     for category in Category::ALL {
         shortcut.extend(category.actions().into_iter().map(Row::Item));
     }
-    shortcut.push(Row::LensHold);
-    shortcut.push(Row::Note(
-        "按住它移动鼠标 = 放大镜；按住它滚轮 = 调整倍数（1.5×–8×）",
-    ));
     shortcut.push(Row::Note(
         "左键拖动 = 移动窗口（文本/图片/PDF 都能拖）；放大后的画面用方向键・PageUp·PageDown 平移",
     ));
@@ -560,13 +553,6 @@ fn paint(hwnd: HWND) {
                         window::TextStyle::Code,
                         ui.editing == Some(Edit::Action(action)),
                     )),
-                    Row::LensHold => out.push((
-                        "    放大镜开关（按住）".to_string(),
-                        value_text(ui, Edit::LensHold),
-                        window::TextStyle::Normal,
-                        window::TextStyle::Code,
-                        ui.editing == Some(Edit::LensHold),
-                    )),
                     Row::ImageZoom => out.push((
                         "    图片初始缩放".to_string(),
                         value_text(ui, Edit::ImageZoom),
@@ -801,7 +787,6 @@ fn value_text(ui: &Ui, target: Edit) -> String {
                 raw.to_string()
             }
         }
-        Edit::LensHold => ui.draft.lens_hold.clone(),
         Edit::ImageZoom => format!("{}%", ui.image_zoom),
         Edit::VideoSeek => format!("{} 秒", ui.video_seek_step),
         Edit::VolumeStep => format!("{}%", ui.volume_step),
@@ -892,7 +877,6 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
             return;
         }
         Row::Item(action) => Edit::Action(action),
-        Row::LensHold => Edit::LensHold,
         Row::ImageZoom => Edit::ImageZoom,
         Row::VideoSeekStep => Edit::VideoSeek,
         Row::VolumeStep => Edit::VolumeStep,
@@ -1195,7 +1179,6 @@ fn on_key(hwnd: HWND, vk: u16) {
             VK_BACK => {
                 let default = match target {
                     Edit::Action(action) => action.default_binding().to_string(),
-                    Edit::LensHold => Hotkeys::default().lens_hold,
                     // 走不到：数字输入有自己的一条路径（见上面 `matches!(target, ...)`）。
                     Edit::ImageZoom | Edit::VideoSeek | Edit::VolumeStep => return,
                 };
@@ -1215,14 +1198,6 @@ fn on_key(hwnd: HWND, vk: u16) {
                     alt,
                     shift,
                 };
-                if let Edit::LensHold = target {
-                    // 放大镜是"按住才生效"，只接受修饰键——否则按住一个字母键
-                    // 会变成一边打字一边出放大镜。
-                    if !(0xA0..=0xA5).contains(&vk) {
-                        ui.message = Some("放大镜只能用 Shift/Ctrl/Alt".to_string());
-                        return;
-                    }
-                }
                 if let Some(other) = conflict_of(ui, target, binding) {
                     ui.message = Some(format!("这个组合已给「{other}」了"));
                     return;
@@ -1317,7 +1292,6 @@ fn confirm_numeric(ui: &mut Ui, target: Edit) {
 fn apply_binding(ui: &mut Ui, target: Edit, text: &str) {
     match target {
         Edit::Action(action) => ui.draft.set(action, text.to_string()),
-        Edit::LensHold => ui.draft.lens_hold = text.to_string(),
         Edit::ImageZoom | Edit::VideoSeek | Edit::VolumeStep => {}
     }
     log_info!(SCOPE, "改键 {} = {text}", describe(target));
@@ -1332,16 +1306,12 @@ fn conflict_of(ui: &Ui, target: Edit, binding: Binding) -> Option<&'static str> 
             return Some(action.label());
         }
     }
-    if target != Edit::LensHold && qlr_core::keymap::parse(&ui.draft.lens_hold) == Some(binding) {
-        return Some("放大镜开关");
-    }
     None
 }
 
 fn describe(target: Edit) -> &'static str {
     match target {
         Edit::Action(action) => action.label(),
-        Edit::LensHold => "放大镜开关",
         Edit::ImageZoom => "图片初始缩放",
         Edit::VideoSeek => "视频快进步长",
         Edit::VolumeStep => "音量步长",

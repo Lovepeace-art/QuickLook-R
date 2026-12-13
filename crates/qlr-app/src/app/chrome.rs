@@ -1,4 +1,4 @@
-//! 顶栏 / 目录 / 滚动条 / 提示气泡 / 放大镜的绘制与命中，以及 `repaint` 这条总绘制通道。
+//! 顶栏 / 目录 / 滚动条 / 提示气泡的绘制与命中，以及 `repaint` 这条总绘制通道。
 //!
 //! 像素一律走 `qlr_platform::window` 的原语，这里只决定"画在哪、画什么"。
 
@@ -64,26 +64,6 @@ impl RowText {
             RowText::Owned(s) => s.as_str(),
         }
     }
-}
-
-/// 内容画完之后再叠一层放大镜（必须在同一次 `WM_PAINT` 内、内容之后调用）。
-pub(crate) fn paint_lens_if_any(hwnd: HWND) {
-    let Some(center) = with_state(|s| s.lens).flatten() else {
-        return;
-    };
-    let zoom = with_state(|s| s.lens_zoom).unwrap_or(LENS_DEFAULT_ZOOM);
-    // 镜头整体留在窗口里：靠边时把镜头往里推，而不是让 GDI 裁掉一半。
-    let rc = window::client_rect(hwnd);
-    let (r, cw, ch) = (
-        window::lens_radius(),
-        (rc.right - rc.left).max(1),
-        (rc.bottom - rc.top).max(1),
-    );
-    let (x, y) = (
-        center.0.clamp(r, (cw - r).max(r)),
-        center.1.clamp(r, (ch - r).max(r)),
-    );
-    window::paint_lens(hwnd, (x, y), zoom);
 }
 
 /// 渲染层的语义样式 → 平台层的像素样式。
@@ -319,7 +299,6 @@ fn paint_rich_html(
         Some(&overlay),
     );
     window::paint_window_frame(hwnd);
-    paint_lens_if_any(hwnd);
 }
 
 // ---------------------------------------------------------------------------
@@ -1107,7 +1086,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                         if n > 1 {
                             paint_pdf_flow_view(hwnd, &chrome, &layout, b, &path, n);
                             paint_overlays(hwnd, &layout);
-                            paint_lens_if_any(hwnd);
                             return;
                         }
                     }
@@ -1120,7 +1098,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                     let (pos, dur) = super::media::mpv_progress().unwrap_or((0, 0));
                     window::paint_video_shell(hwnd, &chrome, pos, dur);
                     paint_overlays(hwnd, &layout);
-                    paint_lens_if_any(hwnd);
                     return;
                 }
                 if fit_bitmap {
@@ -1141,7 +1118,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                         let pos = super::media::video_position_ms().unwrap_or(0);
                         window::paint_video_full(hwnd, &chrome, fw, fh, fbgra, pos, dur);
                         paint_overlays(hwnd, &layout);
-                        paint_lens_if_any(hwnd);
                         return;
                     }
                     let reserve_bar = false;
@@ -1164,13 +1140,11 @@ pub(crate) fn repaint(hwnd: HWND) {
                         ),
                     }
                     paint_overlays(hwnd, &layout);
-                    paint_lens_if_any(hwnd);
                     return;
                 }
                 if preview {
                     window::paint_bitmap_scaled(hwnd, b.width, b.height, &b.bgra, Some(&chrome));
                     paint_overlays(hwnd, &layout);
-                    paint_lens_if_any(hwnd);
                     return;
                 } else {
                     // 1.4.3：位图尺寸和内容区尺寸不一致时 `paint_bitmap_at` 会**拉伸**，
@@ -1219,7 +1193,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                         Some(&overlay),
                     );
                     window::paint_window_frame(hwnd);
-                    paint_lens_if_any(hwnd);
                     return;
                 }
             }
@@ -1290,7 +1263,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                     window::paint_sheet_tabs(hwnd, tabs, doc, active);
                 }
                 paint_overlays(hwnd, &layout);
-                paint_lens_if_any(hwnd);
                 return;
             }
             // 文档（1.15.0）：连续纵向滚动。单页按内容宽缩放、多页纵向堆叠，
@@ -1327,7 +1299,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                     Some(&overlay),
                 );
                 window::paint_window_frame(hwnd);
-                paint_lens_if_any(hwnd);
                 return;
             }
             // 幻灯片（1.15.0）：连续纵向滚动。单张按内容宽缩放、多张纵向堆叠，
@@ -1364,7 +1335,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                     Some(&overlay),
                 );
                 window::paint_window_frame(hwnd);
-                paint_lens_if_any(hwnd);
                 return;
             }
             Canvas::Text(t) => {
@@ -1696,7 +1666,6 @@ pub(crate) fn repaint(hwnd: HWND) {
             window::paint_video_full(hwnd, &chrome, 1, 1, &black, pos, dur);
         }
         paint_overlays(hwnd, &layout);
-        paint_lens_if_any(hwnd);
         return;
     }
     let lines = get_lines();

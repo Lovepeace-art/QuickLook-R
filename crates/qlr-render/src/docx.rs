@@ -425,8 +425,7 @@ struct StyleDef {
 // numbering.xml：已拆到 docx/numbering.rs（控制单文件体量）
 // ---------------------------------------------------------------------------
 mod numbering;
-pub(crate) use numbering::{parse_numbering, Numbering};
-
+pub(crate) use numbering::{Numbering, parse_numbering};
 
 #[derive(Clone, Default)]
 struct ParaFlow {
@@ -1117,7 +1116,6 @@ fn resolve_one(
     }
     (run, ppr)
 }
-
 
 // ---------------------------------------------------------------------------
 // 正文解析：document.xml / header / footer

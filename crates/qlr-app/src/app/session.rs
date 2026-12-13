@@ -30,11 +30,6 @@ pub(crate) static TRAY_FAILURE_NOTICE: std::sync::atomic::AtomicBool =
 pub(crate) static TRAY_OK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// 放大镜默认倍数与上下限（Shift + 滚轮每一格 ±1）。
-pub(crate) const LENS_DEFAULT_ZOOM: f32 = 3.0;
-pub(crate) const LENS_MIN_ZOOM: f32 = 1.5;
-pub(crate) const LENS_MAX_ZOOM: f32 = 8.0;
-
 /// 跟随选中项的轮询定时器（1.0.10）。
 ///
 /// 为什么轮询而不是等通知：资源管理器的选中项只有 `IShellWindows` 能问，
@@ -273,14 +268,6 @@ pub(crate) struct State {
     pub(crate) base: Option<(u32, u32)>,
     /// 带样式的内容是否已经打过"样式分布"日志（每份内容只打一次，避免刷屏）。
     pub(crate) styled_logged: bool,
-    /// 放大镜镜头中心（客户区坐标）；`None` = 没开。
-    ///
-    /// 为什么要放大镜：用户真正想要的是"看清素材里某个细节"。把整个窗口放大到超屏
-    /// 既要拖窗口、又要拖画面，还得等重光栅化，体验反而差。放大镜直接放大**屏幕像素**，
-    /// 一次 GDI 搬运就出来，按住 Shift 随手可看。
-    pub(crate) lens: Option<(i32, i32)>,
-    /// 放大镜倍数（Shift + 滚轮调，见 `LENS_MIN_ZOOM` / `LENS_MAX_ZOOM`）。
-    pub(crate) lens_zoom: f32,
     /// 顶栏上鼠标悬停在哪个按钮上（决定底色与提示气泡）。
     pub(crate) hover_button: Option<window::ChromeButton>,
     /// 页码输入框里正在输入的内容；`None` = 没在编辑。
@@ -468,8 +455,6 @@ impl State {
             zoom_preview: false,
             pan: (0, 0),
             styled_logged: false,
-            lens: None,
-            lens_zoom: LENS_DEFAULT_ZOOM,
             hover_button: None,
             page_edit: None,
             wheel_acc: 0,

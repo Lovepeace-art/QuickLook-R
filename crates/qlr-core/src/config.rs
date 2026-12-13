@@ -576,7 +576,6 @@ mod tests {
         let c: Config = serde_json::from_str(s).unwrap();
         assert_eq!(c.hotkeys.toggle, "Space");
         assert_eq!(c.hotkeys.close, "Esc");
-        assert_eq!(c.hotkeys.lens_hold, "Shift");
     }
 
     #[test]

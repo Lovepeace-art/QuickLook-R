@@ -1260,7 +1260,7 @@ fn parse_num_fmts(xml: &str) -> Vec<(u32, String)> {
 // ---------------------------------------------------------------------------
 mod numfmt;
 #[allow(unused_imports)]
-pub(crate) use numfmt::{currency_symbol, num_format, scientific, NumFormat};
+pub(crate) use numfmt::{NumFormat, currency_symbol, num_format, scientific};
 
 // ---------------------------------------------------------------------------
 // sharedStrings.xml

@@ -431,8 +431,6 @@ pub struct Hotkeys {
     pub zoom_out: String,
     /// 复制选中的单元格（1.9.4；默认 Ctrl+C）。
     pub copy: String,
-    /// 放大镜的**按住键**（不是点按绑定：按住期间显示镜头）。
-    pub lens_hold: String,
 }
 
 impl Default for Hotkeys {
@@ -447,7 +445,6 @@ impl Default for Hotkeys {
             zoom_in: Action::ZoomIn.default_binding().to_string(),
             zoom_out: Action::ZoomOut.default_binding().to_string(),
             copy: Action::Copy.default_binding().to_string(),
-            lens_hold: "Shift".to_string(),
         }
     }
 }
@@ -496,11 +493,6 @@ impl Hotkeys {
             .unwrap_or_else(|| Binding::plain(action.canonical_vk()))
     }
 
-    /// 放大镜按住键；解析不出来退回 Shift（`VK_SHIFT`）。
-    pub fn lens_binding(&self) -> Binding {
-        parse(&self.lens_hold).unwrap_or_else(|| Binding::plain(0x10))
-    }
-
     /// 打包成平台层用的定长数组（下标 = [`Action::index`]）。
     pub fn packed(&self) -> [u32; Action::COUNT] {
         let mut out = [0u32; Action::COUNT];
@@ -521,16 +513,13 @@ impl Hotkeys {
                 self.set(action, action.default_binding().to_string());
             }
         }
-        if parse(&self.lens_hold).is_none() {
-            self.lens_hold = "Shift".to_string();
-        }
         self
     }
 
     /// 给日志看的摘要（例：`toggle=Space close=Esc page=PageDown/PageUp`）。
     pub fn summary(&self) -> String {
         format!(
-            "toggle={} close={} page={}/{} scroll={}/{} zoom={}/{} copy={} lens={}",
+            "toggle={} close={} page={}/{} scroll={}/{} zoom={}/{} copy={}",
             self.toggle,
             self.close,
             self.page_next,
@@ -539,8 +528,7 @@ impl Hotkeys {
             self.scroll_up,
             self.zoom_in,
             self.zoom_out,
-            self.copy,
-            self.lens_hold
+            self.copy
         )
     }
 }
@@ -648,7 +636,6 @@ mod tests {
                 action.key()
             );
         }
-        assert_eq!(hotkeys.lens_binding().vk, 0x10);
     }
 
     #[test]
@@ -656,13 +643,11 @@ mod tests {
         let hotkeys = Hotkeys {
             toggle: "不是键名".to_string(),
             close: String::new(),
-            lens_hold: "??".to_string(),
             ..Hotkeys::default()
         }
         .sanitized();
         assert_eq!(hotkeys.toggle, "Space");
         assert_eq!(hotkeys.close, "Esc");
-        assert_eq!(hotkeys.lens_hold, "Shift");
         // 未损坏的项保持不变。
         assert_eq!(hotkeys.page_next, "PageDown");
     }

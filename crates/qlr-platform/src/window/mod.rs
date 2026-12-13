@@ -20,8 +20,8 @@ use windows::Win32::Graphics::Gdi::{
     GetTextExtentPoint32W, HALFTONE, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, OUT_TT_PRECIS, PAINTSTRUCT,
     RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY, SelectObject,
-    SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, SetWindowRgn, StretchBlt,
-    StretchDIBits, TRANSPARENT,
+    SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, SetWindowRgn, StretchDIBits,
+    TRANSPARENT,
 };
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -1001,8 +1001,7 @@ pub fn key_down(vk: u16) -> bool {
     unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
 }
 
-/// 用户此刻是否按着 Shift（放大镜的**默认**开关；1.0.7 起改成可配置，
-/// 壳层读 `hotkeys.lens_hold` 后调 [`key_down`]）。
+/// 用户此刻是否按着 Shift。
 pub fn shift_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
 }
@@ -1021,86 +1020,6 @@ pub fn modifier_state() -> (bool, bool, bool) {
     }
 }
 
-/// 放大镜的半径（像素）。镜头是 `2 * lens_radius()` 见方。
-pub fn lens_radius() -> i32 {
-    dpi::px(110)
-}
-
-/// 在客户区上叠加一个放大镜（跟随光标的方形镜头）。
-///
-/// 做法是**放大屏幕像素**，不是重新渲染：先用 `StretchBlt` 把光标周围
-/// `2*lens_radius() / zoom` 见方的一块画面放大到内存位图，再 `BitBlt` 贴回窗口，
-/// 最后画一圈亮边框。好处是不管文件多大、缩放几倍，代价都是一次 GDI 搬运
-/// （<1 ms），也不需要知道当前是第几页、平移到哪里。
-///
-/// 必须在内容画完之后调用（内部用 `GetDC` 而不是 `BeginPaint`，可以和
-/// `paint_bitmap_*` 的 `BeginPaint/EndPaint` 共用同一次 `WM_PAINT`）。
-pub fn paint_lens(hwnd: HWND, center: (i32, i32), zoom: f32) {
-    let zoom = zoom.clamp(1.5, 12.0);
-    let (cx, cy) = center;
-    let size = lens_radius() * 2;
-    // 镜头里显示多少源像素：放大倍数越大，取的源区域越小。
-    let src_half = ((lens_radius() as f32) / zoom).round().max(4.0) as i32;
-    unsafe {
-        let hdc = GetDC(Some(hwnd));
-        if hdc.0.is_null() {
-            return;
-        }
-        let mem = CreateCompatibleDC(Some(hdc));
-        if mem.0.is_null() {
-            ReleaseDC(Some(hwnd), hdc);
-            return;
-        }
-        let bmp = CreateCompatibleBitmap(hdc, size, size);
-        let old = SelectObject(mem, bmp.into());
-        // 放大用 HALFTONE（平滑），缩小才需要 COLORONCOLOR；放大镜基本只放大。
-        SetStretchBltMode(mem, HALFTONE);
-        let _ = SetBrushOrgEx(mem, 0, 0, None);
-        let _ = StretchBlt(
-            mem,
-            0,
-            0,
-            size,
-            size,
-            Some(hdc),
-            cx - src_half,
-            cy - src_half,
-            src_half * 2,
-            src_half * 2,
-            SRCCOPY,
-        );
-        // 贴回：`COLORONCOLOR` 1:1 搬运，不做二次平滑。
-        SetStretchBltMode(hdc, COLORONCOLOR);
-        let left = cx - lens_radius();
-        let top = cy - lens_radius();
-        let _ = BitBlt(hdc, left, top, size, size, Some(mem), 0, 0, SRCCOPY);
-
-        // 一圈亮边框 + 一圈暗边框，任何底色上都看得清镜头边界。
-        let border = RECT {
-            left,
-            top,
-            right: left + size - 1,
-            bottom: top + size - 1,
-        };
-        let light = CreateSolidBrush(COLORREF(0x00E0_E0E0));
-        FrameRect(hdc, &border, light);
-        let _ = DeleteObject(light.into());
-        let inner = RECT {
-            left: left + 1,
-            top: top + 1,
-            right: left + size - 2,
-            bottom: top + size - 2,
-        };
-        let dark = CreateSolidBrush(COLORREF(0x0040_4040));
-        FrameRect(hdc, &inner, dark);
-        let _ = DeleteObject(dark.into());
-
-        SelectObject(mem, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(mem);
-        ReleaseDC(Some(hwnd), hdc);
-    }
-}
 /// 异步给某个窗口投一条消息（调用方可能在别的线程上）。
 pub fn post(hwnd: HWND, msg: u32) {
     unsafe {

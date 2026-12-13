@@ -284,10 +284,6 @@ fn on_wheel_inner(delta: i32) {
     if forward_wheel_to_shell(delta as i16) {
         return;
     }
-    // Shift + 滚轮：调放大镜倍数（按住 Shift 时用户在看细节，不该拿去滚动/缩放内容）。
-    if lens_wheel(notches) {
-        return;
-    }
     // 压缩包列表（1.7.3）：按行滚。放在文本/位图前面——列表视图的内容不在 `CONTENT` 里，
     // 继续往下走只会误伤（比如被当成"图片放得下"去缩放）。
     if archive_scroll_by(wheel_text_rows(notches)) {
@@ -1555,11 +1551,8 @@ pub(crate) fn on_zoom_drag_end() {
     log_info!(SCOPE, "ZOOM-DRAG 结束 zoom={zoom:.2}");
 }
 
-/// `WM_MOUSEMOVE` 分流：放大镜（Shift）优先，其次右键（缩放/滚动），否则左键拖动（挪窗口）。
+/// `WM_MOUSEMOVE` 分流：右键（缩放/滚动）优先，否则左键拖动（挪窗口）。
 pub(crate) fn on_mouse_move(lparam: LPARAM) {
-    // 放大镜：按住 Shift 就在光标处开镜头，松开即关。它只是叠一层放大，不影响其他手势，
-    // 所以先处理、并且不 return —— 用户可能一边按 Shift 一边拖动。
-    update_lens(lparam);
     // 正在拖边改大小（1.0.10）：这时只改窗口矩形，不挪窗口、不平移画面。
     if with_state(|s| s.resize_edges.is_some()).unwrap_or(false) {
         on_resize_move(lparam);
@@ -1580,83 +1573,6 @@ pub(crate) fn on_mouse_move(lparam: LPARAM) {
     } else {
         on_drag_move(lparam);
     }
-}
-
-/// 按 Shift 状态更新放大镜位置；有变化才重绘。
-///
-/// 只有位图（图片 / PDF）才需要放大——文本本来就是矢量字，放大只会变模糊。
-pub(crate) fn update_lens(lparam: LPARAM) {
-    let Some(preview) = with_state(|s| s.preview) else {
-        return;
-    };
-    if !with_state(|s| s.visible).unwrap_or(false) {
-        return;
-    }
-    let want = lens_down() && matches!(get_content().as_deref(), Some(Canvas::Bitmap(_)));
-    if !want {
-        let changed = with_state(|s| {
-            if s.lens.take().is_some() {
-                log_debug!(SCOPE, "LENS 关");
-                true
-            } else {
-                false
-            }
-        })
-        .unwrap_or(false);
-        if changed {
-            window::invalidate(preview.raw());
-        }
-        return;
-    }
-    let (x, y) = client_xy(lparam);
-    let changed = with_state(|s| {
-        if s.lens == Some((x, y)) {
-            false
-        } else {
-            let first = s.lens.is_none();
-            s.lens = Some((x, y));
-            if first {
-                log_debug!(SCOPE, "LENS 开 {x}x{y} zoom={:.1}×", s.lens_zoom);
-            }
-            true
-        }
-    })
-    .unwrap_or(false);
-    if changed {
-        window::invalidate(preview.raw());
-    }
-}
-
-/// 放大镜的"按住"键此刻是否按着（1.0.7 起可配置，默认 Shift）。
-///
-/// 不用 `window::shift_down()`：设置页允许把放大镜换成 Ctrl/Alt，
-/// 而"哪个键"的真值只在 `config.hotkeys.lens_hold` 里。
-pub(crate) fn lens_down() -> bool {
-    let Some(binding) = with_state(|s| s.config.hotkeys.lens_binding()) else {
-        return window::shift_down();
-    };
-    window::key_down(binding.vk)
-}
-
-/// 放大镜键 + 滚轮 = 调放大镜倍数；返回 true 表示这次滚轮已被放大镜吃掉。
-pub(crate) fn lens_wheel(notches: isize) -> bool {
-    if !lens_down() {
-        return false;
-    }
-    let Some(preview) = with_state(|s| s.preview) else {
-        return false;
-    };
-    if !matches!(get_content().as_deref(), Some(Canvas::Bitmap(_))) {
-        return false;
-    }
-    let zoom = with_state(|s| {
-        s.lens_zoom = (s.lens_zoom + notches as f32).clamp(LENS_MIN_ZOOM, LENS_MAX_ZOOM);
-        s.lens_zoom
-    })
-    .unwrap_or(LENS_DEFAULT_ZOOM);
-    log_debug!(SCOPE, "LENS 倍数 {zoom:.1}×");
-    window::invalidate(preview.raw());
-    true
 }
 
 /// 平移（像素）。只有位图大于客户区时才有视觉效果。

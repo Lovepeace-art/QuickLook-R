@@ -424,8 +424,6 @@ config.json  hotkeys{9 个字段}
         │        │                         │             · Close ：前台是 shell 类 → 吞键 + WM_QLR_ESCAPE
         │        │                         │             · 其余 6 个：旁听，投 WM_QLR_HOTKEY(canonical_vk)
         │        │                         │
-        │        └─ lens_binding() ────────┴─> app::lens_down()（GetAsyncKeyState 现查）
-        │
         └─ settings 窗口（独立线程/独立窗口类 QLRust.SettingsWindow）
                  · 自绘：paint_settings 按 SETTINGS_ROW_HEIGHT 逐行画
                  · 点一行 → editing = Some(Edit) → 下一个按键直接当绑定
