@@ -70,6 +70,7 @@ OK ("README 格式类数 == 源码 *_EXTS 块数") ($readmeKind -eq $kindCount) 
 # ---- README 脚本清单 ----
 OK ("README 脚本清单含 verify-newfmt.ps1") ($readme -match 'verify-newfmt\.ps1') ""
 OK ("README 脚本清单含 verify-docsync.ps1") ($readme -match 'verify-docsync\.ps1') ""
+OK ("README 脚本清单含 verify-prod-panics.ps1") ($readme -match 'verify-prod-panics\.ps1') ""
 
 Write-Host ""
 $color = if ($script:fail -eq 0) { "Green" } else { "Red" }
