@@ -1,6 +1,6 @@
 # 进度（STATUS）
 
-> 更新时间：2026-12-13 · **当前版本 1.15.9（视频内嵌 libmpv，精简 DLL）**：视频预览走内嵌 libmpv（`vo=gpu-next` / d3d11va），随包 `libmpv-2.dll` 33.7MB；历史版本号 1.16–1.20 已全部撤回并清理，统一标记为 1.15.9。回归：`cargo test --workspace` 499 passed / 0 failed / 17 ignored；`scripts/verify-media.ps1` 16 PASS。视频 UI 已修（2026-12-12）：进度条收成 12px 贴底深灰轨道、无文字；滚轮缩放改整窗重绘（`WM_SIZE` + `video_zoom` 同步 mpv surface 后 `repaint`）消除顶栏重影；mpv 视频禁止 52px 音频条叠画；画面黑底铺满无白边。视频交互四项（2026-12-12 下午）：播完自动收起、点画面可获得焦点、空格在选中项变化时切换视频、mpv 定时只刷进度条（CPU 1.3% / 内存 112MB）。**× 后空格（2026-12-12 深夜）**：`current_selection()` 严格化（只认真实选区 + 焦点项），新增 `current_selection_for_hotkey()` 仅空格专用、`LAST_SELECTION` 5 分钟且同 `root_key` 窗口才兜底——真机清空选区后仍 `source=remembered` 重开同一视频，跟随线程不再赖旧文件。**视频只走 libmpv（2026-12-12 深夜）**：删除 MF 回退，缺 `libmpv-2.dll` 时明确报错而不是降级到 MF（MF 会产生音画不同步/快进异常/首帧慢/渲染失真）。**空格不再跨窗口抢选区（2026-12-13）**：`current_selection()` 只认前台窗口自己的选区，枚举其它 browser 的兜底只留给 `current_selection_for_hotkey()`（空格热键）——预览图片时按空格不再跳到另一个资源管理器窗口里选中的视频。
+> 更新时间：2026-12-13 · **当前版本 1.15.10（视频内嵌 libmpv，精简 DLL）**：视频预览走内嵌 libmpv（`vo=gpu-next` / d3d11va），随包 `libmpv-2.dll` 33.7MB；历史版本号 1.16–1.20 已全部撤回并清理。回归：`cargo test --workspace` 499 passed / 0 failed / 17 ignored；`scripts/verify-media.ps1` 16 PASS。视频 UI 已修（2026-12-12）：进度条收成 12px 贴底深灰轨道、无文字；滚轮缩放改整窗重绘（`WM_SIZE` + `video_zoom` 同步 mpv surface 后 `repaint`）消除顶栏重影；mpv 视频禁止 52px 音频条叠画；画面黑底铺满无白边。视频交互四项（2026-12-12 下午）：播完自动收起、点画面可获得焦点、空格在选中项变化时切换视频、mpv 定时只刷进度条（CPU 1.3% / 内存 112MB）。**× 后空格（2026-12-12 深夜）**：`current_selection()` 严格化（只认真实选区 + 焦点项），新增 `current_selection_for_hotkey()` 仅空格专用、`LAST_SELECTION` 5 分钟且同 `root_key` 窗口才兜底——真机清空选区后仍 `source=remembered` 重开同一视频，跟随线程不再赖旧文件。**视频只走 libmpv（2026-12-12 深夜）**：删除 MF 回退，缺 `libmpv-2.dll` 时明确报错而不是降级到 MF（MF 会产生音画不同步/快进异常/首帧慢/渲染失真）。**空格不再跨窗口抢选区（2026-12-13）**：`current_selection()` 只认前台窗口自己的选区，枚举其它 browser 的兜底只留给 `current_selection_for_hotkey()`（空格热键）——预览图片时按空格不再跳到另一个资源管理器窗口里选中的视频。**1.15.10（2026-12-13）**：浮层顶栏补画修复图片/PDF 在自动隐藏下顶栏消失；「在其他应用打开」后即时 + 延时补置顶。
 
 ## 1. 一句话
 
@@ -1511,3 +1511,9 @@ PDF 每次预览把全文件读 3 遍、md/html 全文排版、锁中毒三套�
 - **修法**：`current_selection()` 只认前台窗口自己的选区；跨窗口枚举搬进 `current_selection_for_hotkey()`（严格选区 → 兜底1 枚举其它 browser → 兜底2 同 `root_key` 的 `LAST_SELECTION` 5 分钟记忆），只有空格热键用。
 - **验证**（`_bench/spacefix.ps1`，同一脚本跑修复版与 1.15.9 基线）：S1 预览已开按空格只 `HIDE`、无 `SHOW target=`；S2 跟随切换=False、跨窗口兜底=False（基线 FAIL：每 ~90 ms 打 `前台 "CabinetWClass" 无选区，回退到 browser 0x207B2 的选区（1 项）`）；S3 `HOTKEY vk=0x20 fg=CabinetWClass … source=tab count=1`（× 关窗后空格兜底未回归）。
 - 回归：fmt / `clippy --workspace --all-targets -- -D warnings` 零输出；`cargo test --workspace` 0 failed；`smoke.ps1` 全 PASS（托盘 1 SKIP：管理员会话 UIPI `0x80070005`）；`verify-media.ps1` 16 PASS · 0 FAIL · 0 SKIP。
+
+## 2026-12-13 · 顶栏浮层补画 + 外部打开后补置顶（1.15.10）
+- **图片/文档顶栏消失**：浮层模式（`overlay=true && !compact`）下 `paint_chrome` 返回整块客户区，而位图通道正文铺满客户区，刚画的顶栏被盖掉；视频因 mpv 子窗口裁顶不受影响。新增 `window::repaint_chrome_overlay`，在 `paint_bitmap_at` / `paint_bitmap_fit` / `paint_bitmap_scaled` / `paint_video_full` 的 blit 前补画一次。
+- **外部打开后失置顶**：`open_external(hwnd)` 成功后，仅当本窗仍是 `WS_EX_TOPMOST`（新增 `window::is_topmost`）立即补一次置顶，再起 `TIMER_RETOPMOST`（0x7C / 300 ms）在 `boot.rs` 补一次，防外部置顶窗后落地；用户主动关了置顶不会被拉回。
+- 版本：三处同步升 1.15.10（Cargo.toml / qlrust.rc / README.md）。
+- 回归：`cargo check` / `fmt --check` / `clippy -D warnings` 零输出；`cargo test --workspace` 0 failed（TEMP 指向仓库内可写目录，见 HANDOFF 环境坑）。

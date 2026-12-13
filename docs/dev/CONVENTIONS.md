@@ -2340,3 +2340,17 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 **修法**：`current_selection()` 删掉跨窗口枚举，只认前台窗口自己的选区；枚举搬进 `current_selection_for_hotkey()`（`selection.rs:222` 起），顺序＝严格选区 → 兜底1 枚举其它 browser（`Source::Tab`，日志 `热键兜底：前台 {:?} 无选区，改用 browser 0x{:X} 的选区（{} 项）`）→ 兜底2 `last_selection_fresh(root_key(fg).0)`（`Source::Remembered`）。
 **数字**：`_bench/spacefix.ps1` 同脚本对照——修复版 S1/S2/S3 全 PASS（S2 跟随切换=False、跨窗口兜底=False）；1.15.9 基线 S2 FAIL（每 ~90 ms 兜底日志）。S3 `HOTKEY vk=0x20 fg=CabinetWClass … source=tab count=1` 证明 × 关窗后空格兜底没回归。
 **教训**：一个「兜底」函数被多条链路共用时，宽松兜底必须按调用方拆函数，不能靠调用方自觉；断言要看「兜底有没有触发」的日志，不能只看「有没有跳转」——不支持的选中项（如目录）会把 bug 掩盖成 PASS。
+
+## #249 浮层顶栏必须在正文之后补画
+
+**症状**：开启「顶栏自动隐藏」后，鼠标浮出时视频有顶栏，图片/PDF 的顶栏始终不显示。
+**根因**：`paint_chrome` 在浮层模式（`overlay=true`）下返回**整块客户区**而不是"扣掉顶栏的内容区"。位图通道（`paint_bitmap_at` / `paint_bitmap_fit` / `paint_bitmap_scaled` / `paint_video_full`）先画顶栏再把正文铺满客户区，正文把刚画的顶栏整条盖掉；视频走 mpv 子窗口 + `set_child_clip_top` 裁顶，所以只有图片/PDF 中招。
+**修法**：`qlr-platform/src/window/chrome.rs` 加 `repaint_chrome_overlay(hdc, rc, chrome)`（`overlay && !compact` 才画），在四个绘制函数 blit 前补画一次。文档/文本/Office/PDF-flow 路径因为给绘制函数传的是 `Some(layout.content)`（顶栏以下）或已在末尾补画，不受影响，不要一起改。
+**数字**：修复前浮出态图片顶栏像素全被正文覆盖；修复后顶栏文字与按钮在正文之上（待真机截图复核）。
+
+## #250 「在其他应用打开」后必须补置顶
+
+**症状**：顶栏点「在其他应用打开」，新程序起来后预览窗就不再是置顶窗，被别的窗口盖住。
+**根因**：`open_external()` 只调 `ShellExecuteW` 就结束了；外部程序若是置顶窗，会排到本窗前面（本窗 `WS_EX_TOPMOST` 样式仍在，只是 Z 序被压）。
+**修法**：`open_external(hwnd)` 成功后用 `window::is_topmost(hwnd)`（读 `GWL_EXSTYLE & WS_EX_TOPMOST`）判断"本窗本该置顶"：立即 `set_topmost(hwnd, true)`，再起 `TIMER_RETOPMOST`（0x7C / 300 ms）在 `boot.rs` 补一次，覆盖慢启动的外部程序。判据用样式而不是无条件补，避免把用户主动关掉的置顶又拉回来。
+**数字**：日志 `在其他应用打开：… ok=true` 后应出现 `在其他应用打开后重新置顶`（debug 级）。

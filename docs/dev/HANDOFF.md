@@ -1190,3 +1190,13 @@ media 15 / mediashape 13。
 - 说明：中英双语，沿用 v1.15.8 格式（新增功能 / 体验优化 / 问题修复 / 其他变更）。
 - 提交：`935f7fe` feat(1.15.9): 视频预览全面重构 + 顶栏自动隐藏 + 空格选区隔离（37 files changed, 4378 insertions(+), 929 deletions(-)）。
 - 已删除撤回版本 `dist\qlrust-1.15.10-win64\` 与同名 zip。
+
+## 接力说明（2026-12-13 · 顶栏浮层补画 + 外部打开补置顶，版本 1.15.10）
+
+- 用户反馈两个 bug，均已修：
+  1. 「设置→自动隐藏顶栏」开启后，视频正常但**图片/PDF 顶栏不显示**：浮层模式下 `paint_chrome` 返回整块客户区，位图通道正文铺满后把顶栏盖掉。修法：`crates/qlr-platform/src/window/chrome.rs` 新增 `repaint_chrome_overlay`，在 `bitmap.rs` 四个绘制函数（bitmap_at / bitmap_fit / bitmap_scaled / video_full）的 blit 前补画；视频走 mpv 子窗口裁顶，本来就不受影响。
+  2. 顶栏「在其他应用打开」后**窗口不再置顶**：`ShellExecuteW` 起的外部程序（置顶窗）会把本窗压到下面。修法：`open_external(hwnd)` 成功后仅当 `window::is_topmost(hwnd)`（新增）为真时立即 `set_topmost(true)`，并起 `TIMER_RETOPMOST`（0x7C，300 ms）在 `boot.rs` 再补一次；用户关了置顶不擅自拉回。
+- 落点：`crates/qlr-platform/src/window/{chrome.rs,bitmap.rs,mod.rs}`、`crates/qlr-app/src/app/{chrome.rs,session.rs,boot.rs}`。
+- 版本：**1.15.10**（`Cargo.toml` / `qlrust.rc` / `README.md` 三处同步）。
+- 回归命令：`cargo check --workspace`；`cargo fmt --all -- --check`；`cargo clippy --all-targets -- -D warnings`；`cargo test --workspace`（**先** `$env:TEMP=$env:TMP="<仓库>\target\test-temp"`，否则 `update.rs:355/:382` 的 `create_dir_all` 报 `PermissionDenied`）；`cargo build --release`；端到端 `scripts/smoke.ps1` / `scripts/verify-media.ps1`（后者用短 TEMP，如 `C:\Temp`）。
+- 下一步：真机验收「图片/PDF 自动隐藏浮出顶栏可见」「外部打开后预览窗仍置顶」；未 push、未发布。

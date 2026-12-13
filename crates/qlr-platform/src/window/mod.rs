@@ -393,6 +393,16 @@ pub fn set_topmost(hwnd: HWND, on: bool) {
     }
 }
 
+/// 当前窗口是否置顶（扩展样式含 `WS_EX_TOPMOST`，1.15.10）。
+///
+/// 「在其他应用打开」后新窗口可能也是置顶窗，把本窗压到下面；用这个判据决定
+/// 要不要补一次置顶——用户主动关了置顶时不该擅自把它拉回来。
+pub fn is_topmost(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW};
+    const WS_EX_TOPMOST: isize = 0x0000_0008;
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0 }
+}
+
 /// 鼠标指针形状。
 ///
 /// 窗口无边框、也没 `WS_THICKFRAME`，所以"边缘能拖"这件事系统完全不知道，

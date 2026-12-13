@@ -1009,6 +1009,16 @@ unsafe extern "system" fn wndproc_body(
                 super::chrome::on_chrome_hover_tick(hwnd);
                 LRESULT(0)
             }
+            // 「在其他应用打开」后补置顶（1.15.10）：外部窗可能是置顶窗，
+            // 会压到本窗前面；这里再补一次覆盖慢启动的程序。
+            WM_TIMER if wparam.0 == TIMER_RETOPMOST => {
+                window::stop_timer(hwnd, TIMER_RETOPMOST);
+                if window::is_topmost(hwnd) {
+                    window::set_topmost(hwnd, true);
+                    log_debug!(SCOPE, "在其他应用打开后重新置顶");
+                }
+                LRESULT(0)
+            }
             // 表格 Ctrl+C 轮询（1.9.4）：预览窗拿不到焦点、键盘钩子在这类环境
             // 不一定收得到键，用"光标在预览上 + Ctrl/C 按下"这条判据兜底。
             WM_HOTKEY if wparam.0 as i32 == hotkey::COPY_HOTKEY_ID => {

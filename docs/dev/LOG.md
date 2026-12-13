@@ -4475,3 +4475,9 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 回归：`cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` 零输出；`cargo test --workspace` 0 failed；`scripts/smoke.ps1` 全 PASS（托盘 1 SKIP：管理员会话 UIPI `0x80070005`）；`scripts/verify-media.ps1` **16 PASS · 0 FAIL · 0 SKIP**。
 - 版本：按用户要求统一回 **1.15.9**（`Cargo.toml` / `qlrust.rc` / `README.md` 三处；原记 1.15.10 撤回，GitHub 最新发布 v1.15.8）。
 - 教训：断言要看「兜底有没有触发」的日志，不能只看「有没有跳转」——基线 S2 第一次假 PASS，是因为偷到的是不支持的目录（`dist\qlrust-1.15.10-win64`），没造成可见跳转。
+
+**2026-12-13 追加（1.15.10：自动隐藏顶栏在图片/文档下消失、外部打开后失置顶）**：
+- **图片/文档顶栏不显示**：`paint_bitmap_at` / `paint_bitmap_fit` / `paint_bitmap_scaled` / `paint_video_full` 都是先 `paint_chrome` 再把正文铺满客户区。普通模式正文被顶栏扣掉，互不干扰；自动隐藏开启且顶栏浮出时是浮层模式（`overlay=true`），`paint_chrome` 返回的仍是**整块客户区**，正文把刚画的顶栏整条盖掉。视频走 mpv 子窗口并用 `set_child_clip_top` 裁顶，所以只有图片/PDF 中招。修法：`qlr-platform/src/window/chrome.rs` 新增 `repaint_chrome_overlay(hdc, rc, chrome)`（`overlay && !compact` 时补画一次），在四个绘制函数 blit 前调用。
+- **「在其他应用打开」后窗口不再置顶**：`open_external` 只调 `ShellExecuteW`，外部程序（尤其是自带置顶窗的播放器/阅读器）起来后会把本窗压到下面。修法：`open_external(hwnd)` 成功后仅当本窗当前仍为 `WS_EX_TOPMOST`（`window::is_topmost`，用户主动关了置顶就不拉回）立即 `set_topmost(true)`，并起 `TIMER_RETOPMOST`（0x7C，300 ms）在 `boot.rs` 里再补一次，覆盖"外部窗后落地"的情况。
+- 落点：`crates/qlr-platform/src/window/chrome.rs`、`bitmap.rs`、`mod.rs`；`crates/qlr-app/src/app/chrome.rs`、`session.rs`、`boot.rs`；版本三处同步升 **1.15.10**。
+- 回归：`cargo check --workspace` / `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` 全零；`cargo test --workspace` 24 套全 ok（499 passed / 17 ignored，0 failed）。环境坑复现并确认：`cargo test` 必须先 `$env:TEMP=$env:TMP="<仓库>\target\test-temp"`，默认 TEMP 下 `update.rs:355/:382` 的 `create_dir_all` 报 `PermissionDenied`（见 #248 之前的接力说明）。

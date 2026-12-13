@@ -377,6 +377,20 @@ pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
     rects.content
 }
 
+/// 浮层模式下正文铺满客户区后，**在同一 DC 上补画一次顶栏**（1.15.10）。
+///
+/// 历史 bug：`paint_bitmap_at` / `paint_bitmap_fit` / `paint_bitmap_scaled` /
+/// `paint_video_full` 都是先 `paint_chrome` 再把内容铺满整块客户区。普通模式下内容区
+/// 被顶栏扣掉，互不干扰；但自动隐藏开启且顶栏展开时是浮层模式（`overlay=true`），
+/// `paint_chrome` 返回的仍是**整块客户区**，正文会把刚画的顶栏整条盖掉——
+/// 用户看到的现象就是"图片/PDF 的顶栏不显示，但视频正常"（视频走 mpv 子窗口、裁顶）。
+/// 收起态（`compact`）本来就不画顶栏，这里也不补画。
+pub fn repaint_chrome_overlay(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) {
+    if chrome.overlay && !chrome.compact {
+        paint_chrome(hdc, rc, chrome);
+    }
+}
+
 /// 画"阻止关闭/锁定"按钮上的**锁形图标**（矢量，替代原来的汉字"锁"）。
 ///
 /// `bg` 是当前按钮底色：钥匙孔用底色"掏空"，这样在悬停灰/锁定琥珀上都干净。

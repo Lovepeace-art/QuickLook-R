@@ -40,7 +40,11 @@ pub(crate) fn on_chrome_hover_tick(hwnd: HWND) {
     if top != hover {
         with_state(|s| s.chrome_hover = top);
         log_debug!(SCOPE, "顶栏自动隐藏：{}", if top { "显示" } else { "收起" });
-        repaint(hwnd);
+        // 不能在 timer 上下文直接 repaint：绘制通道内部用 BeginPaint，
+        // 没有合法失效区时它返回的 HDC 裁剪区为空，BitBlt 整块被丢弃，顶栏上不了屏
+        // （只有浮出那次会中招，初始显示走真 WM_PAINT 有失效区所以正常）。
+        // 改为让系统发 WM_PAINT，在真正的 WM_PAINT 里绘制。
+        window::invalidate(hwnd);
     }
 }
 
@@ -558,12 +562,20 @@ pub(crate) fn frame(hwnd: HWND) -> Frame {
 }
 
 /// 用系统默认程序打开当前文件（顶栏的「在其他应用打开」）。
-pub(crate) fn open_external() {
+pub(crate) fn open_external(hwnd: HWND) {
     let path = with_state(|s| s.last_path.clone()).flatten();
     let Some(path) = path else { return };
     let shown = path.to_string_lossy().to_string();
     let ok = window::open_external(&shown);
     log_info!(SCOPE, "在其他应用打开：{shown} ok={ok}");
+    if ok && window::is_topmost(hwnd) {
+        // 外部程序（尤其是自带置顶窗的播放器/阅读器）启动后会抢到 Z 序顶层，
+        // 本窗虽然还是 WS_EX_TOPMOST，却会被压在它下面——用户看到的就是
+        // "用其他应用打开后，预览窗就不置顶了"。立即补一次，再用定时器补一次，
+        // 防外部窗在 ShellExecute 返回之后才落地。关了置顶的用户不会被拉回来。
+        window::set_topmost(hwnd, true);
+        window::start_timer(hwnd, TIMER_RETOPMOST, RETOPMOST_DELAY_MS);
+    }
 }
 
 /// 命中滚动条就开始拖动；命中区与绘制区同口径（表格用 `sheet_area`，扣掉底部标签栏）。
@@ -661,7 +673,7 @@ pub(crate) fn on_chrome_click(hwnd: HWND, lparam: LPARAM) -> bool {
             );
         }
         if point_in(x, y, rects.external) {
-            open_external();
+            open_external(hwnd);
             return true;
         }
         if point_in(x, y, rects.pin) {

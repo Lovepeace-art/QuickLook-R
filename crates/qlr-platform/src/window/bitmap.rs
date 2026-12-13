@@ -59,6 +59,10 @@ pub fn paint_bitmap_fit(
         }
         // 这条路径给图片/文档用，缩小时仍要 HALFTONE 保画质。
         paint_bitmap_fit_dc(target, content, width, height, bgra, false);
+        // 浮层模式下内容铺满整块客户区，会把开头画的顶栏盖掉；正文画完补一次。
+        if let Some(spec) = chrome {
+            repaint_chrome_overlay(target, rc, spec);
+        }
         super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }
@@ -254,6 +258,8 @@ pub fn paint_video_full(
         let pic = video_picture_area(content);
         paint_bitmap_fit_dc(target, pic, width, height, bgra, true);
         paint_progress_bar_dc(target, content, pos_ms, dur_ms);
+        // 浮层模式下画面从客户区顶端铺下来，会盖掉顶栏；正文画完补一次。
+        repaint_chrome_overlay(target, rc, chrome);
         super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }
@@ -358,6 +364,10 @@ pub fn paint_bitmap_scaled(
             SRCCOPY,
         );
 
+        // 浮层模式下内容铺满整块客户区，会把开头画的顶栏盖掉；正文画完补一次。
+        if let Some(spec) = chrome {
+            repaint_chrome_overlay(target, rc, spec);
+        }
         super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }
@@ -506,6 +516,10 @@ pub fn paint_bitmap_at(
             draw(target, content);
         }
 
+        // 浮层模式下位图从客户区顶端铺下来，会把开头画的顶栏整条盖掉；正文画完补一次。
+        if let Some(spec) = chrome {
+            repaint_chrome_overlay(target, rc, spec);
+        }
         super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }

@@ -61,6 +61,13 @@ pub(crate) const TIMER_VIDEO: usize = 0x77;
 /// 顶栏自动隐藏的光标轮询定时器（2026-12-13）：每 100ms 看一次光标是否在窗口顶部。
 pub(crate) const TIMER_CHROME: usize = 0x7B;
 pub(crate) const CHROME_HOVER_MS: u32 = 100;
+/// 「在其他应用打开」后补置顶的定时器（1.15.10）。
+///
+/// `ShellExecuteW` 起的新窗口如果也是置顶窗，会把本窗压到下面；立即补一次后
+/// 再延迟 300 ms 补一次，覆盖"外部窗后落地"的情况。300 ms 是实测启动耗时与
+/// "别让用户在 Settings 里刚关掉置顶又被拉回来"的折中。
+pub(crate) const TIMER_RETOPMOST: usize = 0x7C;
+pub(crate) const RETOPMOST_DELAY_MS: u32 = 300;
 /// 表格 Ctrl+C 轮询定时器（1.9.4）。
 ///
 /// 为什么不靠全局键盘钩子：预览窗是 `WS_EX_NOACTIVATE`，前台永远不是我们，
