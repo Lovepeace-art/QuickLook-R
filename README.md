@@ -1,6 +1,6 @@
 # QLRust
 
-**用 Rust 原生重写的 QuickLook 替代品** —— 空格预览、跟随资源管理器选中项、内置原生渲染、插件扩展。单进程 Win32 原生窗口，主程序约 5.6 MB；随包提供 libmpv / PDFium 等 DLL，**无需安装 Office 或 .NET 运行时**。当前版本 **1.15.11**。
+**用 Rust 原生重写的 QuickLook 替代品** —— 空格预览、跟随资源管理器选中项、内置原生渲染、插件扩展。单进程 Win32 原生窗口，主程序约 4.2 MB；随包提供 libmpv / PDFium 等 DLL，**无需安装 Office 或 .NET 运行时**。当前版本 **1.15.11**。
 
 ## 支持的格式
 
@@ -44,7 +44,7 @@ SVG / HTML / EPUB / PSD / 字体（插件）
 | 看一张 1280×720 图的内存 | **18.4 MB** | 163.1 MB |
 | 看文件期间内存（18 夹具均值） | **30.5 MB（10.9–94.4）** | 722.4 MB（553–990） |
 | 空闲内存 / 句柄 / 线程 | **10.0 MB / 197 / 7**¹ | 95.7 MB / 500 / 16¹ |
-| 分发包 / 主程序 | **22.4 MB / 5.6 MB 单 exe** | 约 278 MB / 托管程序集 |
+| 分发包 / 主程序 | **22.0 MB / 4.2 MB 单 exe** | 约 278 MB / 托管程序集 |
 | 能出窗的夹具 | **17 / 18** | 14 / 18 |
 | 支持的扩展名 | **168（内置，另有插件扩展）** | **416（29 种语言）** |
 | 字体预览 | **支持（字体插件，ttf/otf/ttc/otc）** | 支持（DirectWrite 样本页） |
@@ -76,7 +76,7 @@ SVG / HTML / EPUB / PSD / 字体（插件）
 
 ## 安装
 
-**绿色版（推荐）**：从 [Releases](https://github.com/Lovepeace-art/QuickLook-R/releases) 下载 `qlrust-1.15.11-win64.zip`（约 22.4 MB，含 exe、7 个 DLL 插件、`pdfium.dll`、`libmpv-2.dll` 与 `SHA256SUMS.txt`），解压到任意目录，双击 `qlrust.exe` 即可。目录里有 `portable.lock` 时数据（配置/日志）写在同目录 `UserData\`，不碰注册表。
+**绿色版（推荐）**：从 [Releases](https://github.com/Lovepeace-art/QuickLook-R/releases) 下载 `qlrust-1.15.11-win64.zip`（约 22.0 MB，含 exe、7 个 DLL 插件、`pdfium.dll`、`libmpv-2.dll` 与 `SHA256SUMS.txt`），解压到任意目录，双击 `qlrust.exe` 即可。目录里有 `portable.lock` 时数据（配置/日志）写在同目录 `UserData\`，不碰注册表。
 
 **安装版**（免管理员，装到 `%LOCALAPPDATA%\Programs\QLRust` 并注册"打开方式"）：
 
