@@ -177,7 +177,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-**当前基线（1.15.10，2026-12-13）**：`cargo test --workspace` → **499 passed / 0 failed / 17 ignored**；fmt / clippy（`--all-targets -- -D warnings`）零输出。跑单测前须把 `TEMP`/`TMP` 指到仓内可写目录（`<仓库>\target\test-temp`），否则 `qlr-app` 的 update 用例会因 `%TEMP%` 权限报 `PermissionDenied`（环境坑，非产品 bug）。性能量级：冷启动 8–15 ms、4K JPEG 12–35 ms、PDF 2–3 ms。
+**当前基线（1.15.11，2026-12-13）**：`cargo test --workspace` → **499 passed / 0 failed / 17 ignored**；fmt / clippy（`--all-targets -- -D warnings`）零输出。跑单测前须把 `TEMP`/`TMP` 指到仓内可写目录（`<仓库>\target\test-temp`），否则 `qlr-app` 的 update 用例会因 `%TEMP%` 权限报 `PermissionDenied`（环境坑，非产品 bug）。性能量级：冷启动 8–15 ms、4K JPEG 12–35 ms、PDF 2–3 ms。
 
 端到端脚本（都会自己造便携目录、WMI 启动真进程、PrintWindow 截图、打印 PASS/SKIP 汇总）：
 
@@ -223,7 +223,7 @@ cargo test
 ## 10. 版本与发布
 
 - 版本号**三处同步**：`Cargo.toml`（workspace `version`）、`crates/qlr-app/resources/qlrust.rc`（`FILEVERSION` / `PRODUCTVERSION` / 字符串四份）、`README.md`。
-- 产物：`cargo build --release` → `target\release\qlrust.exe`（~5.6 MB，`panic=abort` + fat LTO + strip）+ `qlr_plugin_*.dll`；打包 `scripts/pack.ps1 -Version 1.15.10`；安装/卸载 `scripts/install.ps1` / `uninstall.ps1`（有 `portable.lock` 时为便携模式）。
+- 产物：`cargo build --release` → `target\release\qlrust.exe`（~5.6 MB，`panic=abort` + fat LTO + strip）+ `qlr_plugin_*.dll`；打包 `scripts/pack.ps1 -Version 1.15.11`；安装/卸载 `scripts/install.ps1` / `uninstall.ps1`（有 `portable.lock` 时为便携模式）。
 - 分发形态跟着原版走：便携目录 + `portable.lock` + `plugins\` + `pdfium.dll` + **`libmpv-2.dll`**（视频用，pack 脚本显式复制，见 #233）。可选格式插件（tar/fidelity）不随正式包发布（#194）。
 - GitHub 发布：仓库 `QuickLook-R`（GPL-3.0-or-later，见 `LICENSE` / `NOTICE.md`）；发布流程与已完成项见 `docs/dev/HANDOFF.md`「发布准备记录」。
 

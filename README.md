@@ -1,6 +1,6 @@
 # QLRust
 
-**用 Rust 原生重写的 QuickLook 替代品** —— 空格预览、跟随资源管理器选中项、内置原生渲染、插件扩展。单进程 Win32 原生窗口，主程序约 5.6 MB；随包提供 libmpv / PDFium 等 DLL，**无需安装 Office 或 .NET 运行时**。当前版本 **1.15.10**。
+**用 Rust 原生重写的 QuickLook 替代品** —— 空格预览、跟随资源管理器选中项、内置原生渲染、插件扩展。单进程 Win32 原生窗口，主程序约 5.6 MB；随包提供 libmpv / PDFium 等 DLL，**无需安装 Office 或 .NET 运行时**。当前版本 **1.15.11**。
 
 ## 支持的格式
 
@@ -76,7 +76,7 @@ SVG / HTML / EPUB / PSD / 字体（插件）
 
 ## 安装
 
-**绿色版（推荐）**：从 [Releases](https://github.com/Lovepeace-art/QuickLook-R/releases) 下载 `qlrust-1.15.10-win64.zip`（约 22.4 MB，含 exe、7 个 DLL 插件、`pdfium.dll`、`libmpv-2.dll` 与 `SHA256SUMS.txt`），解压到任意目录，双击 `qlrust.exe` 即可。目录里有 `portable.lock` 时数据（配置/日志）写在同目录 `UserData\`，不碰注册表。
+**绿色版（推荐）**：从 [Releases](https://github.com/Lovepeace-art/QuickLook-R/releases) 下载 `qlrust-1.15.11-win64.zip`（约 22.4 MB，含 exe、7 个 DLL 插件、`pdfium.dll`、`libmpv-2.dll` 与 `SHA256SUMS.txt`），解压到任意目录，双击 `qlrust.exe` 即可。目录里有 `portable.lock` 时数据（配置/日志）写在同目录 `UserData\`，不碰注册表。
 
 **安装版**（免管理员，装到 `%LOCALAPPDATA%\Programs\QLRust` 并注册"打开方式"）：
 

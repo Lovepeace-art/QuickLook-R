@@ -1,8 +1,8 @@
 # 更新日志（CHANGELOG）
 
-> 完整历史发布见 **GitHub Releases**（tag：`v1.8.2` … `v1.15.10`）。下方只记录仓库内的工程化变更。
+> 完整历史发布见 **GitHub Releases**（tag：`v1.8.2` … `v1.15.11`）。下方只记录仓库内的工程化变更。
 
-## Unreleased — 质量优化（2026-12）
+## 1.15.11（2026-12-13）— 质量优化 + 移除放大镜功能
 
 本轮为**工程/质量**优化，不改变用户可见功能：
 
@@ -15,3 +15,5 @@
 - **测试台账**：新增 `docs/dev/TESTS-IGNORED.md`，把全部 `#[ignore]` 测试按"硬件 / 基准 / 夹具"三类
   归档并给出精确跑法。
 - **文档**：新增本文件与 `docs/TROUBLESHOOTING.md`。
+- **移除「放大镜」功能**：删除按住 Shift 唤出的 220×220 屏幕像素放大镜头、Shift+滚轮调倍数，以及设置页「快捷键」里对应的改键项与 `hotkeys.lens_hold` 配置；清理全部相关绘制/输入/常量/文档与截图（`docs/screenshots/preview-lens.png`）。代码零 `lens` 残留，纯位图预览不再有该叠加层。
+- **版本三处同步升 1.15.11**（`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md`）。
