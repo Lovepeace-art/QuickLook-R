@@ -29,6 +29,7 @@
 //! （`0x80070005`），见 `docs/dev/CONVENTIONS.md` 坑 #9。
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use qlr_core::{log_debug, log_warn};
 use windows::Win32::Foundation::{HWND, MAX_PATH};
@@ -39,8 +40,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Ole::IOleWindow;
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
 use windows::Win32::UI::Shell::{
-    IFolderView2, IShellBrowser, IShellItem, IShellWindows, SIGDN, SIGDN_FILESYSPATH,
-    SIGDN_PARENTRELATIVEPARSING, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindowFindWindowOptions,
+    IFolderView, IFolderView2, IShellBrowser, IShellItem, IShellWindows, SHGetPathFromIDListW,
+    SIGDN, SIGDN_FILESYSPATH, SIGDN_PARENTRELATIVEPARSING, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+    ShellWindowFindWindowOptions,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow, IsWindowVisible,
@@ -71,6 +73,8 @@ pub enum Source {
     Foreground,
     /// 桌面（`Progman` / `WorkerW`），走 `FindWindowSW(SWC_DESKTOP)` 单独取
     Desktop,
+    /// 前台是资源管理器但没有可用选区，退回最近一次成功拿到、且未过期的选区
+    Remembered,
     /// 四条路都失败
     #[default]
     None,
@@ -83,6 +87,7 @@ impl Source {
             Source::Frame => "frame",
             Source::Foreground => "swfo",
             Source::Desktop => "desktop",
+            Source::Remembered => "remembered",
             Source::None => "none",
         }
     }
@@ -179,9 +184,70 @@ pub fn current_selection() -> Selection {
     // 前台窗口通常就是 `CabinetWClass` frame；`query_by_hwnd` 会自己处理
     // "frame ↔ 标签子窗口"的配对，所以这里只需要一条路径。
     if let Some((paths, source)) = query_shell(&shell_windows, fg) {
+        remember_selection(&paths, root_key(fg).0);
         return Selection { paths, source };
     }
+    // **绝不跨窗口兜底**（1.15.11 / m09012）：跟随轮询与投机预热只能认**前台窗口自己**的选区。
+    // 以前这里会在"前台是资源管理器但取不到选区"时枚举所有 shell browser、取第一个非空选区，
+    // 结果预览会自己跳到**另一个窗口**里选中的文件（用户反馈：图片预览开着就跳到别的窗口的视频）。
+    // "焦点落在没选区的窗口时仍能按空格打开后台窗口的选区"（m06972）已经挪进
+    // [`current_selection_for_hotkey`]——只有用户主动按空格才走那条路。
     Selection::default()
+}
+
+/// 热键专用：取当前选区；实在取不到时，依次用
+/// ① **别的资源管理器窗口**里真实存在的选区、② **同一资源管理器窗口**最近一次成功选区兜底。
+///
+/// 只给"按空格"这条用户主动发起的路径用。跟随轮询/投机预热必须走
+/// [`current_selection`]（严格、只认前台窗口自己的选区），否则预览会自己跳到别的窗口选中的文件。
+pub fn current_selection_for_hotkey() -> Selection {
+    let selection = current_selection();
+    if !selection.paths.is_empty() {
+        return selection;
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() || !crate::hotkey::is_shell_class(&class_of(fg)) {
+        return selection;
+    }
+    // 兜底 1（m06972）：前台是资源管理器但取不到选区时，枚举所有 shell browser，
+    // 取第一个有选区的——用户主动按空格就是想"打开我选的那个文件"。
+    // 只在这条用户主动发起的路径上做；跟随/预热绝不跨窗口抢选区（m09012）。
+    if let Some(shell_windows) = shell_windows_cached() {
+        for entry in collect_browsers(&shell_windows) {
+            if let Some(paths) = paths_from_browser(&entry.browser)
+                && !paths.is_empty()
+            {
+                remember_browser(entry.hwnd, &entry.browser);
+                log_debug!(
+                    SCOPE,
+                    "热键兜底：前台 {:?} 无选区，改用 browser 0x{:X} 的选区（{} 项）",
+                    class_of(fg),
+                    entry.hwnd.0 as isize,
+                    paths.len()
+                );
+                remember_selection(&paths, root_key(fg).0);
+                return Selection {
+                    paths,
+                    source: Source::Tab,
+                };
+            }
+        }
+    }
+    // 兜底 2：同一资源管理器窗口最近一次成功选区。
+    let root = root_key(fg).0;
+    let Some(paths) = last_selection_fresh(root) else {
+        return selection;
+    };
+    log_debug!(
+        SCOPE,
+        "前台 {:?} 全部无选区，回退到最近一次选区（{} 项）",
+        class_of(fg),
+        paths.len()
+    );
+    Selection {
+        paths,
+        source: Source::Remembered,
+    }
 }
 
 fn variant_i4(value: i32) -> VARIANT {
@@ -280,6 +346,11 @@ thread_local! {
     /// 跟随轮询是每 90 ms 一次，缓存下来最省。COM 接口是线程局部的，所以按线程存。
     static SHELL_WINDOWS: core::cell::RefCell<Option<IShellWindows>> =
         const { core::cell::RefCell::new(None) };
+    /// 最近一次成功拿到的选区（1.15.9）：用户从预览窗点回来、或锁窗后
+    /// 资源管理器右键/空白点击把选区清掉时，`GetSelection` 会返回空。
+    /// 记下来当"新鲜度 5 分钟"的兜底，否则空格会像坏了一样什么都不开。
+    static LAST_SELECTION: core::cell::RefCell<Option<(Vec<PathBuf>, Instant, isize)>> =
+        const { core::cell::RefCell::new(None) };
     /// 上次成功命中的 browser（目标 HWND 的顶层祖先 → IShellBrowser）。
     /// 键用 `GA_ROOT`：前台窗口常常是标签子窗口，命中过 frame 之后同一个窗口里换文件
     /// 也能直接复用这个 browser。
@@ -314,6 +385,26 @@ fn try_cached_browser(target: HWND) -> Option<Vec<PathBuf>> {
             return None;
         }
         Some(paths)
+    })
+}
+
+/// 记下最近一次成功拿到的选区（只留 5 分钟，避免很久以后按空格弹出陈旧文件）。
+fn remember_selection(paths: &[PathBuf], root: isize) {
+    if paths.is_empty() {
+        return;
+    }
+    LAST_SELECTION.with(|cell| {
+        *cell.borrow_mut() = Some((paths.to_vec(), Instant::now(), root));
+    });
+}
+
+/// 最近一次成功选区（5 分钟内、且属于同一个资源管理器窗口才算数）。
+fn last_selection_fresh(root: isize) -> Option<Vec<PathBuf>> {
+    LAST_SELECTION.with(|cell| {
+        let borrow = cell.borrow();
+        let (paths, at, key) = borrow.as_ref()?;
+        (*key == root && at.elapsed() < Duration::from_secs(300) && !paths.is_empty())
+            .then(|| paths.clone())
     })
 }
 
@@ -500,6 +591,12 @@ fn paths_from_browser(browser: &IShellBrowser) -> Option<Vec<PathBuf>> {
         let count = items.GetCount().unwrap_or(0) as u32;
         log_debug!(SCOPE, "GetSelection 命中 {count} 项");
         if count == 0 {
+            // 选区为空 ≠ 用户没有"目标"：资源管理器里文件仍有焦点（只是
+            // 选中态被点掉）时，`GetFocusedItem` 还能把它找回来。
+            if let Some(path) = focused_path(&folder) {
+                log_debug!(SCOPE, "选区为空，退回焦点项：{}", path.display());
+                return Some(vec![path]);
+            }
             return None;
         }
 
@@ -549,6 +646,30 @@ fn paths_from_browser(browser: &IShellBrowser) -> Option<Vec<PathBuf>> {
             }
         }
         (!paths.is_empty()).then_some(paths)
+    }
+}
+
+/// 取资源管理器当前"焦点项"的文件系统路径（选区为空时的兜底）。
+fn focused_path(folder: &IFolderView2) -> Option<PathBuf> {
+    unsafe {
+        let view: IFolderView = folder.cast().ok()?;
+        let index = view.GetFocusedItem().ok()?;
+        if index < 0 {
+            return None;
+        }
+        let pidl = view.Item(index).ok()?;
+        if pidl.is_null() {
+            return None;
+        }
+        let mut buffer = [0u16; MAX_PATH as usize];
+        let ok = SHGetPathFromIDListW(pidl, &mut buffer).as_bool();
+        CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
+        if !ok {
+            return None;
+        }
+        let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+        let path = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
+        path.exists().then_some(path)
     }
 }
 

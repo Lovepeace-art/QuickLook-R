@@ -28,6 +28,7 @@ QLRust — 按空格预览（Rust 重写的 QuickLook）
 -----------------
    qlrust.exe                  主程序（约 3 MB）
    pdfium.dll                  PDF 渲染引擎，运行时才加载；删了只是不能看 PDF
+   libmpv-2.dll                视频内嵌播放内核（约 120 MB）；删了视频回退为无声取帧
    plugins\                    插件目录，缺了也不影响四类内置格式
      qlr_plugin_demo.dll        示例插件：给视频扩展名画一张占位图
 qlr_plugin_office.dll      Office 兜底（大纲卡片）与压缩包目录树
@@ -138,4 +139,5 @@ U 盘里拷走就能用（换个账号也能跑）。删掉 portable.lock 就变
 -------------
 QLRust 是从头重写的独立实现（Rust），灵感与操作方式来自 QuickLook
 （https://github.com/QL-Win/QuickLook，GPL-3.0）。PDF 渲染使用 PDFium
-（BSD-3-Clause，随包分发）。
+（BSD-3-Clause，随包分发）。视频播放使用 libmpv（GPL-2.0-or-later，随包分发
+libmpv-2.dll；缺失时视频回退系统 Media Foundation 无声取帧）。

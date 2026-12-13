@@ -4,6 +4,46 @@
 
 use super::*;
 
+/// 顶栏自动隐藏是否开启（2026-12-13）。
+pub(crate) fn chrome_auto_hide() -> bool {
+    with_state(|s| s.config.auto_hide_chrome).unwrap_or(false)
+}
+
+/// 当前顶栏是否收起（自动隐藏开启 + 光标不在顶部）。
+pub(crate) fn chrome_compact() -> bool {
+    chrome_auto_hide() && !with_state(|s| s.chrome_hover).unwrap_or(true)
+}
+
+/// 顶栏是否走"浮层"模式：自动隐藏开启时顶栏画在内容之上，窗口大小不变、其它边不动。
+pub(crate) fn chrome_overlay() -> bool {
+    chrome_auto_hide()
+}
+
+/// 自动隐藏轮询：光标进/出窗口顶部时切换顶栏显隐并重画一次。
+///
+/// 只对「窗口可见 + 开了自动隐藏」生效；其它情况直接返回，不产生任何重绘。
+pub(crate) fn on_chrome_hover_tick(hwnd: HWND) {
+    let (visible, auto, hover) =
+        with_state(|s| (s.visible, s.config.auto_hide_chrome, s.chrome_hover))
+            .unwrap_or((false, false, true));
+    if !visible || !auto {
+        return;
+    }
+    // 双阈值做滞回，避免光标卡在边界时「显示→收起→显示」每 100ms 闪。
+    // 顶栏是**浮层**：窗口大小/位置完全不动，只切换"画不画顶栏"，所以没有几何反馈。
+    let band = if hover {
+        window::chrome_height() + dpi::px(12)
+    } else {
+        dpi::px(12)
+    };
+    let top = window::cursor_in_client_top(hwnd, band);
+    if top != hover {
+        with_state(|s| s.chrome_hover = top);
+        log_debug!(SCOPE, "顶栏自动隐藏：{}", if top { "显示" } else { "收起" });
+        repaint(hwnd);
+    }
+}
+
 /// 文本重画时一行显示文字的所有权：来自折行缓存（`Arc<Vec<String>>` 里的一行，共享、零拷贝）
 /// 或需要尾部补省略号时的临时拥有串。1.15.x 优化：用共享代替逐行 `String::clone`。
 enum RowText {
@@ -586,6 +626,10 @@ fn adjust_text_zoom(hwnd: HWND, factor: f32) {
 /// 顶栏/目录/滚动条的点击。返回 `true` 表示这次点击已被消费（不要再去拖窗口）。
 pub(crate) fn on_chrome_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let (x, y) = client_xy(lparam);
+    // 顶栏收起时顶部不是按钮区，点击应该落到内容上（例如图片拖动）。
+    if chrome_compact() {
+        return false;
+    }
     let client = window::client_rect(hwnd);
     let rects = window::chrome_rects(client);
 
@@ -906,8 +950,12 @@ pub(crate) fn repaint(hwnd: HWND) {
             toast: toast.as_deref(),
             pinned: with_state(|s| s.pinned).unwrap_or(false),
             zoom: zoom_available(),
+            compact: chrome_compact(),
+            overlay: chrome_overlay(),
         };
-        window::paint_chrome_strip(hwnd, &chrome);
+        if !chrome_compact() {
+            window::paint_chrome_strip(hwnd, &chrome);
+        }
         return;
     }
     // §7 第二刀：顶层通道按后端解析出的 `Surface` 路由，不再各自探测状态。
@@ -948,6 +996,8 @@ pub(crate) fn repaint(hwnd: HWND) {
             toast: toast.as_deref(),
             pinned: with_state(|s| s.pinned).unwrap_or(false),
             zoom: zoom_available(),
+            compact: chrome_compact(),
+            overlay: chrome_overlay(),
         };
         // 传空 rows：只把底色和顶栏画出来，内容区留给子窗口。
         window::paint_doc(hwnd, Some(&chrome), None, &[]);
@@ -992,6 +1042,8 @@ pub(crate) fn repaint(hwnd: HWND) {
         toast: toast.as_deref(),
         pinned,
         zoom: zoom_available(),
+        compact: chrome_compact(),
+        overlay: chrome_overlay(),
     };
     let layout = frame(hwnd);
 
@@ -1048,13 +1100,39 @@ pub(crate) fn repaint(hwnd: HWND) {
                         }
                     }
                 }
+                if current_kind() == Some(format::Kind::Video)
+                    && with_state(|s| s.mpv.is_some()).unwrap_or(false)
+                {
+                    // 1.15.9 libmpv 后端：视频像素由 mpv 子窗口自己渲染，父窗口只画顶栏 + 进度条。
+                    super::media::sync_mpv_surface(hwnd);
+                    let (pos, dur) = super::media::mpv_progress().unwrap_or((0, 0));
+                    window::paint_video_shell(hwnd, &chrome, pos, dur);
+                    paint_overlays(hwnd, &layout);
+                    paint_lens_if_any(hwnd);
+                    return;
+                }
                 if fit_bitmap {
                     // 视频（1.7.9）：播放时 `s.video` 里有"当前这一帧"，它比渲染出来的首帧新。
                     // 用帧画（而不是首帧位图），窗口改大小/被别的窗口盖住后重画才不会"倒带"。
                     let painted_frame =
                         with_state(|s| s.video.as_ref().and_then(|v| v.last.clone())).flatten();
-                    // 视频底部有进度条：贴图时要把那条留出来，否则这一帧会把进度条盖掉。
-                    let reserve_bar = current_kind() == Some(format::Kind::Video);
+                    // 视频（1.15.9）：顶栏 + 画面 + 底部细进度条整窗一次合成，滚轮缩放后不留旧顶栏重影；
+                    // 黑底贴图，撑满屏幕时不会有白边。
+                    if current_kind() == Some(format::Kind::Video) {
+                        let (fw, fh, fbgra): (u32, u32, &[u8]) = match painted_frame.as_ref() {
+                            Some(f) => (f.width, f.height, &f.bgra),
+                            None => (b.width, b.height, &b.bgra),
+                        };
+                        let dur = with_state(|s| s.video.as_ref().map(|v| v.duration_ms))
+                            .flatten()
+                            .unwrap_or(0);
+                        let pos = super::media::video_position_ms().unwrap_or(0);
+                        window::paint_video_full(hwnd, &chrome, fw, fh, fbgra, pos, dur);
+                        paint_overlays(hwnd, &layout);
+                        paint_lens_if_any(hwnd);
+                        return;
+                    }
+                    let reserve_bar = false;
                     match painted_frame {
                         Some(frame) => window::paint_bitmap_fit(
                             hwnd,
@@ -1590,6 +1668,25 @@ pub(crate) fn repaint(hwnd: HWND) {
             }
         }
     }
+    if current_kind() == Some(format::Kind::Video) {
+        // 视频（1.15.9）：首帧还没到时也不能露白/露占位页——铺一块黑底 + 细进度条，
+        // 首帧一上屏就无缝替换（用户报“预览时会有一帧空白”）。
+        if with_state(|s| s.mpv.is_some()).unwrap_or(false) {
+            super::media::sync_mpv_surface(hwnd);
+            let (pos, dur) = super::media::mpv_progress().unwrap_or((0, 0));
+            window::paint_video_shell(hwnd, &chrome, pos, dur);
+        } else {
+            let black = [0u8; 4];
+            let dur = with_state(|s| s.video.as_ref().map(|v| v.duration_ms))
+                .flatten()
+                .unwrap_or(0);
+            let pos = super::media::video_position_ms().unwrap_or(0);
+            window::paint_video_full(hwnd, &chrome, 1, 1, &black, pos, dur);
+        }
+        paint_overlays(hwnd, &layout);
+        paint_lens_if_any(hwnd);
+        return;
+    }
     let lines = get_lines();
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
     let overlay = |hdc: HDC, content: RECT| paint_overlays_dc(hdc, &layout, content);
@@ -1640,7 +1737,11 @@ pub(crate) fn paint_overlays_dc(hdc: HDC, layout: &Frame, content: RECT) {
     }
     // 音频/视频进度条（1.7.9）：整窗重画时也要画一次，否则拖动窗口/改大小之后那条就没了
     // （`TIMER_AUDIO`/`TIMER_VIDEO` 只在播放时刷，暂停状态下不会有第二次机会补上）。
-    if let Some((pos, dur)) = playback_progress() {
+    // 1.15.9：视频不能走这里——视频的 14px 无文字进度条已由 `paint_video_full` 画好，
+    // 这里再画会盖成 52px 带文字的音频条（用户反馈“暂停后进度条上方还有文字”）。
+    if !with_state(|s| s.video.is_some() || s.mpv.is_some()).unwrap_or(false)
+        && let Some((pos, dur)) = playback_progress()
+    {
         let playing = playback_playing();
         window::paint_audio_bar_dc(hdc, content, pos, dur, playing);
     }
@@ -1672,7 +1773,10 @@ pub(crate) fn paint_overlays(hwnd: HWND, layout: &Frame) {
     }
     // 音频/视频进度条（1.7.9）：位图通道（图片/视频/SVG）走的是这里而不是 `_dc` 版本，
     // 而贴图会把整块内容区先铺一遍底色——不补这一笔，进度条就会在重画时消失。
-    if let Some((pos, dur)) = playback_progress() {
+    // 1.15.9：视频的进度条已由 `paint_video_full` 画过，这里跳过，避免 52px 音频条覆盖。
+    if !with_state(|s| s.video.is_some() || s.mpv.is_some()).unwrap_or(false)
+        && let Some((pos, dur)) = playback_progress()
+    {
         let playing = playback_playing();
         window::paint_audio_bar(hwnd, layout.below_chrome, pos, dur, playing);
     }

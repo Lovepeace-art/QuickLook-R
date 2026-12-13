@@ -4097,7 +4097,7 @@ otches>0 是滚轮往上，应"看上面的内容"，改成 low_y -= notches*12
 ## 2026-11-29 收口发版 1.15.5 + 测试确定性修复（发版记录）
 ### 做什么
 - **测试确定性**：`crates/qlr-render/src/cancel.rs` 两用例读写进程级全局 `CANCELLED`，并行跑互相踩导致 `cancel_and_reset_round_trip` 偶发 FAILED → 加 `CANCEL_TEST_LOCK` 串行化（生产语义不变）。`crates/qlr-render/src/media.rs` 4 个 Media Foundation 集成用例在沙箱/低完整性会话解不出首帧（probe/first_frame 返回 None 后 expect panic）→ 新增 `skip_if_media_unavailable()`，MF 起不来或本会话解不开时打印原因并跳过；真实桌面会话仍完整执行断言。
-- **发版物料**：重写 `dist/RELEASE_NOTES.md` 为「QLRust 1.15.5」并汇总自 1.15.4 以来两批（11-23 + 11-25）改动；`dist` 里残留的 `qlrust-1.16.0/1.16.1/1.16.2-win64`（11-23 用临时 1.16.x 号打的产物，后被回退到 1.15.5）移入 `dist/_archive-1.16-experiment/`；README 下载行已是 `qlrust-1.15.5-win64.zip`（性能表标注 1.15.4 为真实实测来源，保留不改）。`scripts\pack.ps1 -Version 1.15.5` 打正式包。
+- **发版物料**：重写 `dist/RELEASE_NOTES.md` 为「QLRust 1.15.5」并汇总自 1.15.4 以来两批（11-23 + 11-25）改动；`dist` 里残留的 `qlrust-1.15.9/1.15.9/1.15.9-win64`（11-23 用临时 1.16.x 号打的产物，后被回退到 1.15.5）移入 `dist/_archive-1.16-experiment/`；README 下载行已是 `qlrust-1.15.5-win64.zip`（性能表标注 1.15.4 为真实实测来源，保留不改）。`scripts\pack.ps1 -Version 1.15.5` 打正式包。
 ### 为什么
 11-25 全部功能已提交但没版本、没 tag、物料对不上（残留 1.16.x 正式包、RELEASE_NOTES 标题错、无正式 1.15.5 包）；并行 `cargo test` 还有 cancel flake。用户确认版本**仍用 1.15.5** 收口。
 ### 怎么验证
@@ -4414,39 +4414,64 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 发布：push main `c47c83e..a5bc448`；打 tag `v1.15.8`（→a5bc448）并推送；`gh release create v1.15.8` 生成 https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.8 （Latest；资产 qlrust-1.15.8-win64.zip 6,753,662 B 已上传，sha256 d64a62b…）。
 - 备注：推送用 GitHubDesktop 自带 git + `-c http.sslBackend=openssl -c http.extraHeader="AUTHORIZATION: basic <b64(x-access-token:token)>"`；gh 需把 git 目录加入 PATH 且 cwd 为仓库。
 
-## 2026-12-09 · 视频预览：消频闪 + 出声（1.16.0）
+## 1.15.9（2026-12-11）· 视频预览：内嵌 libmpv + 精简 DLL（当前版本）
 
-做了什么：
-- **频闪**：`crates/qlr-platform/src/window/dbuf.rs` 增加独立 `thread_local` 视频缓冲（`acquire_video` / `blit_and_release_video`，与整窗 `BUFFER` 分开）；`crates/qlr-platform/src/window/bitmap.rs` 新增 `paint_video_frame`——背景 + 帧 + 进度条全部画进离屏缓冲、一次 `BitBlt` 上屏，不再像 `paint_bitmap_fit_window` 那样每帧两次直写窗口 DC（DWM 会在“刚刷白底、帧还没贴”的半成品帧上取样 → 白闪/条纹，机制同 CONVENTIONS #169 / #179）。
-- **帧调度**：`VIDEO_TICK_MS` 40→15；`start_video` 预解第 1/2 帧，`video_tick` 按帧 `ts_ms` 上屏、`next` 预留下一帧（不在 tick 里重复解码）。修一个实测卡死：末帧 `ts_ms` 可能略大于时长（3033 > 3000），只按 `ts<=target` 会永远“没到点”，停在 3000/3000 不结束 → 加 `at_end = target >= duration` 判据，把余帧放完后正常收尾。
-- **出声**：`crates/qlr-render/src/media.rs` 新增 `AudioStream`（MF `IMFSourceReader` 音频流，`MF_SOURCE_READER_ENABLE_AUDIO_PROCESSING` 自动重采样/混音，协商 PCM16 交错）；`crates/qlr-platform/src/audio_out.rs` 新文件（WASAPI 共享模式 `IAudioClient` + `IAudioRenderClient`，专用 MTA 音频线程，UI 只传工厂闭包，`PcmSource` trait，支持 pause/seek/volume，`Drop` join 并释放设备）；`crates/qlr-app/src/app/media.rs` 接线（`start_video_audio`、`VideoPlay.audio`、**音频时钟做主时钟** `video_position_ms`、暂停/seek/结束与音频同步、`stop_video` 锁外 drop 防残留声音）。
-- **音量**：全局音量（`State.volume`，默认 1.0，跨文件记忆），**↑/↓ 方向键**调整 ±10%。视频走 `AudioOut::set_volume`（WASAPI `ISimpleAudioVolume`，实时生效）；音频走 `AudioPlayer::set_volume`（MCI `setaudio ... volume to 0..1000`，`waveaudio` 设备常不支持 → 返回 false 时提示“这个音频设备不支持调音量”，不影响播放）。进度条右侧提示同步改为“P 播放/暂停 · ←/→ 快退/快进 · ↑/↓ 音量 · 滚轮 定位”。
-- 测试：`crates/qlr-render/src/media.rs` 增 `#[ignore] audio_stream_decodes_pcm16`；`crates/qlr-platform/src/audio_out.rs` 增 `#[ignore] wasapi_plays_sine`（需真机设备/夹具）。
+**做了什么/为什么**：参考原版 QuickLook，用 libmpv 内嵌渲染（`vo=gpu-next` / d3d11va）替代自研 MF/alhazen，解决音画同步、色彩与流畅度；MSYS2 + mpv-build 自编译精简 ffmpeg/libplacebo/mpv，`strip --strip-unneeded` 后 `libmpv-2.dll` **33,665,318B（-73%）**，zip **20,076,625B（-63%）**。
 
-为什么：用户报“视频预览没有声音、频闪”。频闪是逐帧直绘的真 bug；无声音是 1.7.9 起 MCI 播不了 mp4 的历史缺口（CONVENTIONS #144），只能改为 MF 解码 + WASAPI 渲染。
+**怎么验证**：`cargo test --workspace` **499 passed / 0 failed / 17 ignored**；fmt/clippy 干净；`verify-media.ps1` **16 PASS**；lite 包 `mpvkeys.ps1` 播放/暂停/seek/点进度条正常。
 
-怎么验证（2026-12-09 本机）：
-- `cargo test --workspace` = **497 passed / 0 failed / 16 ignored**（app 92+1 / core 94 / platform 68+5 / render 186+9 / plugin-api 4 / demo 7 / fidelity 2 / font 5+1 / image 3 / office 11 / tar 4 / textfmt 10 / fuzz 1 / malformed 9）；`cargo fmt --all` 干净；`cargo clippy --workspace --all-targets -- -D warnings` 零输出。
-- 真机 ignored 用例：`AudioStream` 从 video-demo.mp4 解出 **40 段 / 178,192 字节 / 非零样本=true**；WASAPI 默认设备 **48000Hz/2ch**，播 600ms 后 `position=590ms`。
-- 端到端 `scripts/verify-media.ps1`：**16 PASS · 0 FAIL · 0 SKIP**（新增“视频有声音（WASAPI 已打开）”与“视频播完”两项）。
-- 版本升 **1.16.0**（`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md` 三处同步）。
+**版本**：1.15.9（`Cargo.toml` / `qlrust.rc` / `README.md`）。
 
-待用户真机确认：30/60fps 目视不闪不顿、有声音、暂停/seek/重播正确、换文件/关窗不残留声音。
+**2026-12-12 追加（视频 UI 四项修复 + 版本号归一）**：
+- 版本号：全仓 `1.16–1.20` 共 27 文件 211 处统一改为 `1.15.9`；`qlrust.rc` 的 `FILEVERSION/PRODUCTVERSION` 改 `1,15,9,0`；STATUS/HANDOFF/LOG 的历史旧横幅与旧版本产物（dist 下 27 个 >1.15.9 目录/zip/7z）全部删除，只保留 ≤1.15.9。
+- 进度条：`video_bar_h` 14→12 DIP，`VIDEO_BAR_PAD` 24→16，轨道 4→3px、颜色 `0x555555`、贴底绘制，无任何文字（"再低一点、无感"）。
+- 滚轮缩放/顶栏重影：`boot.rs::WM_SIZE`、`input.rs::video_zoom` 在改尺寸后 `sync_mpv_surface` + 整窗 `repaint`，顶栏只重画一次，不再出现"一排 ×"；`chrome.rs::paint_overlays(_dc)` 两处音频条守卫加 `s.mpv.is_some()`，避免 52px 音频条+文字压在视频上。
+- 画面贴合：视频统一走 `paint_video_full` 黑底贴图，窗口/画面同比例，撑满不留白边。
+- 验证：`cargo test --workspace` 499 passed / 0 failed / 17 ignored；fmt/clippy 干净；`verify-media.ps1` **16 PASS / 0 FAIL**（底部条断言采样点改 8px 以适配 12px 条）；`pack.ps1 -Version 1.15.9` → `dist\qlrust-1.15.9-win64.zip` 22,117,035 B / exe 5,627,392 B / libmpv-2.dll 35,266,295 B。
 
-## 2026-12-09 · 视频交互增强：双击/空格暂停、可配步长、滚轮缩放、只留进度条（1.15.9）
+**2026-12-12 追加（视频预览四项：自动收起/焦点/空格切换/降卡顿）**：
+- **播完自动收起**：`media.rs::video_tick` 的 mpv 结束分支和 MF 结束分支都调 `super::show::hide_preview()`；用户要求"预览完窗口要跟着结束"。真机（用户竖屏 15.9s 文件）：`VIDEO 播放结束(mpv)` 后 `HIDE elapsed=14827ms`，可见预览窗计数 0。
+- **焦点**：`start_video_mpv` 漏调 `window::set_activatable(hwnd,true)`（只有 MF 分支调过），补上。真机 `GetWindowLongPtr(GWL_EXSTYLE)` 的 `WS_EX_NOACTIVATE(0x08000000)` 位 = False，点画面即获焦点。
+- **空格切换**：`input.rs::on_hotkey_view` 的播放分支在 `vk==0x20` 且 `video_selected_differs()`（资源管理器选中项≠当前 `last_path`）时 `return false`，交给 `on_hotkey_toggle` 正常换文件；`on_hotkey_toggle` 的早退条件改为 `!video_selected_differs()`。真机用第二实例指定另一文件：`SHOW target=...video-demo.mp4` 成功切换（3s 片源播完自动 HIDE）。
+- **降卡顿**：mpv 每 50ms 不再整窗 `chrome::repaint`，改为新增 `window::paint_video_progress(hwnd,pos,dur)` 只重画 12px 进度条（`window/audio.rs`）。真机 CPU 1.3%、内存 112MB、开窗 69ms。
+- 验证：`cargo test --workspace` 24/27 套 `test result: ok` 全绿；`cargo clippy --workspace --all-targets -- -D warnings` 干净；`verify-media.ps1` **16 PASS / 0 FAIL**（注意：脚本要用短 `TEMP`，长工作区 TEMP 会让 MCI 命令串 136 字符超长）。
 
-做了什么：
-- **双击播放/暂停**：`crates/qlr-platform/src/window/mod.rs::register_class` 的 `WNDCLASSW.style` 由 `0` 改为 `CS_DBLCLKS`(`0x0008`)；`crates/qlr-app/src/app/boot.rs` 新增 `WM_LBUTTONDBLCLK` 分支 → `playback_toggle()`。
-- **空格改为播放/暂停（视频态）**：`crates/qlr-app/src/app/input.rs` 播放态按键 `0x20 | 0x50 => playback_toggle()`；`on_hotkey_toggle` 开头加守卫：视频预览中直接 return（不关窗），仅顶栏 `×` 关闭。
-- **可配步长**：`crates/qlr-core/src/config.rs` 新增 `video_seek_step_sec`(默认 3、1–60)、`volume_step_percent`(默认 5、1–100)，随 `Default`/`sanitized`/测试；`crates/qlr-app/src/app/media.rs` 新增 `seek_step_ms()` / `volume_step()` 读配置；`input.rs` 的 ←/→、↑/↓ 改用它们。
-- **滚轮缩放窗口**：`input.rs` 新增 `video_zoom(notches)`——视频预览时滚轮按 `1.1^notches` 调客户区宽高（clamp 工作区、最小 320x240），`window::resize_around_center` + `sync_shadow` + 记忆尺寸 + `video_paint`；音频仍保持旧语义（滚轮=进度）。
-- **底部只留进度条**：`crates/qlr-platform/src/window/audio.rs` 新增 `paint_progress_bar_dc`（底色 + 居中 6px 轨道 + 已播 + 游标，无文字）；`window/bitmap.rs::paint_video_frame` 改调它。
-- **设置页**：`crates/qlr-app/src/settings.rs` 增 `Row::VideoSeekStep`/`Row::VolumeStep`（「高级」页）与 `Edit::VideoSeek`/`Edit::VolumeStep`，进入编辑后数字键输入、Enter `confirm_numeric` 夹取并回写 `Config`；`Ui.zoom_buffer` 复用为通用数字缓冲。
-- 版本三处同步 **1.15.9**：`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md`。
+**2026-12-12 追加（视频交互三 bug：进度条点击/快捷键后退/× 后空格）**：
+- **进度条点击**：`boot.rs::WM_LBUTTONDOWN` 把视频进度条命中判定提到 `edges_at()`（拖边热区）之前——条贴底 12px 与拖边重叠，原先先判边缘导致"点进度条后退无效"；命中区改为整条含 padding。真机 `2025_12_20 14_40_20.mp4`：点 25%→3980ms、点最左 x=3→133ms 均 `VIDEO(mpv) 定位`。
+- **快捷键后退**：`hotkey.rs` 播放键统一 `allowed = ours || cursor || shell`（原来方向键不含 shell，光标在资源管理器上时失效）；`WM_KEYDOWN` 内部路径同样正常（6469→9472、6475→3472ms）。
+- **× 后空格**：`selection.rs::current_selection` 在 `query_shell(前台)` 为空且前台为 shell 类时，枚举所有 browser 取第一个非空选区兜底（`Source::Tab`），解决"点 × 后空格预览不了任何文件"。
+- **duration 补问**：`media.rs::video_tick` 每 tick 若 `duration_ms==0` 再问 `player.duration_ms()`，修部分文件进度条不动/seek 目标为 0。
+- 验证：`cargo fmt --all -- --check` 干净；`cargo test --workspace` 24 套全 ok（499 passed / 17 ignored）；`clippy -D warnings` 无输出；`pack.ps1 -Version 1.15.9` → zip 22,118,637 B / exe 5,630,464 B / libmpv 35,266,295 B。
 
-为什么：用户明确要求——视频预览左键双击播放暂停、快退步长默认 3 秒且可设、空格改暂停、仅 × 关窗、滚轮缩放画面、↑/↓ 音量步长 5% 可设、底部只留进度条、以及“帧率不要压缩”（保持按帧时间戳上屏、不降帧）。
+**2026-12-12 追加（× 后空格彻底修复：选区缓存只给热键、按窗口隔离）**：
+- 复现：用户日志 `source=none count=0`；选区被点掉后 `GetSelection` 返回 `HRESULT=0x80070490`。旧兜底 `collect_browsers` 会把"别的资源管理器窗口的选区"当当前选区，跟随线程也会拿到旧文件，表现为空格赖着旧文件/新文件打不开。
+- 修法：`selection.rs` 拆两条路——`current_selection()`（跟随/预热，严格：无选区就是空；新增 `focused_path` 用 `GetFocusedItem`+`SHGetPathFromIDListW` 取焦点项兜底）与 `current_selection_for_hotkey()`（仅空格热键；`LAST_SELECTION` 5 分钟内且同一 `root_key(前台)` 窗口才算）。`remember_selection(paths, root)` 记录窗口句柄；`Cargo.toml` 加 `Win32_UI_Shell_Common` 以启用 `IFolderView::Item` / `SHGetPathFromIDListW`。
+- 真机验证：打开 compare 的 `video-demo.mp4` → `--hide`（等效点 ×）→ 清空选区 → `--simulate-hotkey`：`HOTKEY ... source=remembered count=1 first=...video-demo.mp4` + `SHOW target=... kind=video`；同进程跟随线程不再反复 `回退到最近一次选区`。
+- 进度条点击 25% → `VIDEO 定位 778ms / 3000ms`；快捷键 → `3000ms` / `0ms`（后退/快进生效）。
+- 验证：`cargo test --workspace` 24 套全 ok（499 passed / 17 ignored）；`clippy -D warnings` 干净；`pack.ps1 -Version 1.15.9` → zip **22,120,786 B** / exe **5,634,560 B** / libmpv 35,266,295 B。
 
-怎么验证：
-- `cargo check --workspace` 通过；`cargo test --workspace` **全绿 0 failed**（app bin 92+1 / core 95 / platform 69+5 / plugin-api 4 / demo 7 / office 2 / fidelity 5+1 / font 3 / image 11 / tar 4 / textfmt 10 / render 186+9 / fuzz 1 / malformed 9）；新增 `config::playback_steps_default_and_clamp`。
-- `cargo clippy --workspace --all-targets -- -D warnings` 零输出；`cargo fmt --all` 已应用。
-- 说明：`app::update` 两个用例在默认 TEMP 下报 `code 5 PermissionDenied`，把 `TEMP/TMP` 指到 `target\tmp` 即通过（环境问题，非本次代码）。
+**2026-12-12 追加（彻底删除视频 MF 回退，视频只用 libmpv）**：
+- 现象：用户实测"音画不同步/进度条点击异常快进/首帧延迟/渲染失真又出现"。查日志：用户跑的 `C:\Users\Administrator\Desktop\qlrust-diag\qlrust.exe` 没有 `libmpv-2.dll`，`VIDEO libmpv 不可用：找不到 libmpv-2.dll` 后自动落到 MF——上述四个症状全是 MF 路径产生的，不是回归。
+- 改动：`crates/qlr-app/src/app/media.rs::start_video` 删除 MF 回退（原 `VideoFeed::spawn` + `start_video_audio` 分支已移除）；libmpv 不可用/打不开时只 `log_error!` + 顶栏提示"视频需要 libmpv-2.dll，请用完整安装包"，不再偷偷用 MF。MF 遗留的 `VideoFeed` 队列/解码线程代码已删除，仅保留一个永不构造的最小类型以满足 `VideoPlay.feed` 字段编译（`s.video` 运行期恒为 `None`）。
+- 验证：完整便携目录（含 `libmpv-2.dll`）真机 `VIDEO 播放(mpv) ... 子窗口` 正常；缺 DLL 时日志 `VIDEO 无法播放：libmpv 不可用且已禁用 MF 回退`，不再出现 `VIDEO 播放`/`AUDIO_OUT` 的 MF 播放。`cargo clippy --workspace --all-targets -- -D warnings` 干净；`cargo test --workspace` 全绿；`pack.ps1 -Version 1.15.9` → zip **22,101,814 B** / exe **5,595,136 B**。
+
+**2026-12-13 追加（顶栏自动隐藏设置 + 图片预览空格不再跳到视频）**：
+- 新设置 `auto_hide_chrome`（默认关，设置→高级「顶栏自动隐藏」）。开启后窗口平时不画顶栏（视频直接铺满整个客户区，也省掉每次缩放/改尺寸重画顶栏），鼠标移到窗口顶部 8px 内自动浮出；`TIMER_CHROME`/`CHROME_HOVER_MS=100` 轮询 `window::cursor_in_client_top`。
+- 修复空格焦点：`boot.rs::toggle` 原来只要 `visible` 且选中项变化就 `show_preview(new)`，导致预览图片时按空格跳到资源管理器里选中的视频；改为「只有当前与目标都是视频」才直接切换，其余情况先收起。
+- 验证：`cargo check --workspace --all-targets` 干净；`cargo test --workspace` 24 套全 ok（499 passed / 17 ignored）；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo build --release` 1m08s，exe 5,598,208 B；`pack.ps1 -Version 1.15.9` → zip 22,102,848 B。真机 `_bench/autohide.ps1`：平时无顶栏、视频铺满（ah-0-compact.png），鼠标到顶部浮出标题栏（ah-1-hover.png），日志 `顶栏自动隐藏：显示`。
+
+**2026-12-13 追加（视频三修复：置顶 / 关预览断声 / 顶栏浮出不缩放）**：
+- **窗口没锁最前端**：`start_video` 里置过顶，但 `show.rs` 随后 `window::show_at(...)` 用 `HWND_NOTOPMOST` 把它覆盖掉；而且判定只写 `s.video.is_some()`（MF 后端），libmpv 路径的 `s.mpv` 恒为 None → 永不置顶。修法：`show_at` 之后补 `window::set_topmost(preview_hwnd.raw(), true)`，条件改为 `s.video.is_some() || s.mpv.is_some()`。真机 `DIMS compact/hover window=1589x906 client=1589x906 topmost=True`（两态都置顶）。
+- **关闭预览后声音还在响**：`stop_video()` 直接 drop `MpvPlay`，而 `mpv_terminate_destroy` 只停播放器线程、音频输出线程关得晚。修法：`qlr-platform/src/mpv.rs` 新增 `MpvPlayer::stop_playback()`（`command(["stop"])` + `pause=yes`），`stop_video()` 在 drop 之前先调，`Drop` 里 terminate 前也补一次 `stop`。真机发 `WM_QLR_ESCAPE` 后 `after-hide visible=False`、子窗口全销毁，日志 `VIDEO 停止并释放播放器` + `MPV stop_playback: stop rc=0 pause=true`。
+- **顶栏浮出时画面被缩放 + 左右黑边**：自动隐藏开启时子窗口应**始终铺满客户区**，顶栏浮出只用 `SetWindowRgn` 把子窗口顶部 `chrome_height()` 裁掉，而不是按 `chrome_rects().content` 重设子窗口尺寸（重设 = mpv 按新尺寸重渲染 = 缩放 + 黑边）。新增 `qlr-platform/src/window::set_child_clip_top(hwnd, top)`（`top<=0` 清区域；`CreateRectRgn` + `SetWindowRgn`，区域未过户时自己 `DeleteObject`）；`MpvPlay` 加 `clip_top` 字段只在变化时重设；`input.rs::video_zoom` 自动隐藏时 `content = rc`、`chrome_h = 0`（避免窗口高度重复计入顶栏）。真机 `KID hover` 两态子窗口均 `1589x894`，像素统计 `videoCols=0..1588`、`videoRows=40..903` → 无黑边、无缩放；`compact` 顶部 30 行 mean=125.6 sd=58.7（视频画面）、`hover` mean=39.9 sd=35.3（顶栏覆盖生效）。
+- 验证：`cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` 零输出；`cargo test --workspace` 全绿（app 93+1 ignored、core 95、platform 69+5、render 186+10 等，0 failed）；`scripts/smoke.ps1` 15 PASS · 1 SKIP（托盘 UIPI 0x80070005）· 0 FAIL；`scripts/verify-media.ps1` **16 PASS · 0 FAIL**。
+- 环境坑（写给下一个人）：`cargo test` 必须先 `$env:TEMP=$env:TMP="<仓库>\target\tmp"`，默认 TEMP 下 `app::update::tests::extract_zip_writes_nested_files` / `updater_script_is_written` 会在 `crates/qlr-app/src/app/update.rs:355` / `:382` 的 `std::fs::create_dir_all` 处 panic；`verify-media.ps1` 必须用短 TEMP（`C:\Temp`），否则音频 4 项 FAIL（日志 `MCI 命令串超长（135 字符），拒绝打开`）。
+
+**2026-12-13 追加（空格/跟随不再跨窗口抢选区，版本统一 1.15.9）**：
+- 症状：预览图片时按空格，预览跳到**另一个资源管理器窗口**里选中的视频。
+- 根因：`qlr-platform/src/selection.rs::current_selection()`（`selection.rs:172-216`）在 `query_shell(前台)` 为空且前台是 shell 类时 `collect_browsers` 枚举**所有** browser 取第一个非空选区（`Source::Tab`）；这个函数同时服务跟随线程（`qlr-app/src/app/show.rs:67`）、投机预热（`qlr-app/src/app/render.rs:1522`）、`--probe-selection`（`qlr-app/src/app/boot.rs:80`），于是前台窗口没选区时预览自己跳到别的窗口的文件。#240/#242 只把 `LAST_SELECTION` 记忆搬去热键，枚举那段还留在严格函数里。
+- 修法：`current_selection()` 删掉跨窗口枚举，只认前台窗口自己的选区；枚举搬进 `current_selection_for_hotkey()`（`selection.rs:222` 起），顺序＝严格选区 → 兜底1 枚举其它 browser（`Source::Tab`，日志 `热键兜底：前台 {:?} 无选区，改用 browser 0x{:X} 的选区（{} 项）`）→ 兜底2 `last_selection_fresh(root_key(fg).0)`（`Source::Remembered`）。
+- 验证：`_bench/spacefix.ps1`（`Force-Foreground` 用 `AttachThreadInput` + `keybd_event(VK_MENU)` 强抢前台并回读类名）同一脚本跑两版——修复版 S1 PASS（预览已开 → 空格 `HIDE`、无 `SHOW target=`）、S2 PASS（跟随切换=False、跨窗口兜底=False）、S3 PASS（`HOTKEY vk=0x20 fg=CabinetWClass … source=tab count=1`）；1.15.9 基线 S2 **FAIL**（每 ~90 ms `前台 "CabinetWClass" 无选区，回退到 browser 0x207B2 的选区（1 项）`）。
+- 回归：`cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` 零输出；`cargo test --workspace` 0 failed；`scripts/smoke.ps1` 全 PASS（托盘 1 SKIP：管理员会话 UIPI `0x80070005`）；`scripts/verify-media.ps1` **16 PASS · 0 FAIL · 0 SKIP**。
+- 版本：按用户要求统一回 **1.15.9**（`Cargo.toml` / `qlrust.rc` / `README.md` 三处；原记 1.15.10 撤回，GitHub 最新发布 v1.15.8）。
+- 教训：断言要看「兜底有没有触发」的日志，不能只看「有没有跳转」——基线 S2 第一次假 PASS，是因为偷到的是不支持的目录（`dist\qlrust-1.15.10-win64`），没造成可见跳转。

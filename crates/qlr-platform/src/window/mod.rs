@@ -11,15 +11,16 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
-    BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLORONCOLOR, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-    DEFAULT_GUI_FONT, DEFAULT_PITCH, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW,
-    EndPaint, FW_BOLD, FW_NORMAL, FillRect, FrameRect, GetDC, GetMonitorInfoW, GetStockObject,
-    GetTextExtentExPointW, GetTextExtentPoint32W, HALFTONE, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ,
-    InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, OUT_TT_PRECIS,
-    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY,
-    SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchBlt,
+    BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLORONCOLOR, ClientToScreen,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateRectRgn,
+    CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_GUI_FONT, DEFAULT_PITCH, DIB_RGB_COLORS,
+    DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, FW_BOLD, FW_NORMAL, FillRect,
+    FrameRect, GetDC, GetMonitorInfoW, GetStockObject, GetTextExtentExPointW,
+    GetTextExtentPoint32W, HALFTONE, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, OUT_TT_PRECIS, PAINTSTRUCT,
+    RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY, SelectObject,
+    SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, SetWindowRgn, StretchBlt,
     StretchDIBits, TRANSPARENT,
 };
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
@@ -37,8 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
     IDI_APPLICATION, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MB_ICONWARNING,
     MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetCursor,
+    RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA,
     UpdateLayeredWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL,
     WM_SETREDRAW, WNDCLASS_STYLES, WNDCLASSW, WNDPROC, WS_CHILD, WS_VISIBLE, WindowFromPoint,
@@ -238,6 +239,28 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
     Some((p.x, p.y))
 }
 
+/// 光标是否落在客户区顶部 `height` 像素以内（屏幕坐标比较，顶栏自动隐藏用）。
+pub fn cursor_in_client_top(hwnd: HWND, height: i32) -> bool {
+    let Some((x, y)) = cursor_pos() else {
+        return false;
+    };
+    let rc = client_rect(hwnd);
+    let mut tl = POINT {
+        x: rc.left,
+        y: rc.top,
+    };
+    let mut br = POINT {
+        x: rc.right,
+        y: rc.bottom,
+    };
+    unsafe {
+        if !ClientToScreen(hwnd, &mut tl).as_bool() || !ClientToScreen(hwnd, &mut br).as_bool() {
+            return false;
+        }
+    }
+    x >= tl.x && x <= br.x && y >= tl.y && y <= tl.y + height
+}
+
 /// 把窗口整体挪动 (dx, dy)——左键拖动用的就是它。
 ///
 /// 为什么不挪**内容**（改绘制偏移）：拖动每帧都要重画一整张位图，
@@ -311,6 +334,63 @@ pub fn window_rect(hwnd: HWND) -> RECT {
         let _ = GetWindowRect(hwnd, &mut rc);
     }
     rc
+}
+
+/// 按屏幕坐标移动/改大小（不激活、不改 Z 序）。给"顶栏浮出时只向上扩 30px"用。
+pub fn set_window_rect(hwnd: HWND, rect: RECT) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            rect.left,
+            rect.top,
+            (rect.right - rect.left).max(1),
+            (rect.bottom - rect.top).max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// 给子窗口设置“顶部裁掉多少像素”的窗口区域（HRGN）。
+///
+/// 视频顶栏浮出时，父窗口只画顶部一条；把子窗口的顶部 `top` 像素裁掉，
+/// 露出父窗口画的顶栏，而视频本身**不缩放、不变形、左右不加黑边**。
+/// `top <= 0` 时清除区域，恢复整块子窗口。
+pub fn set_child_clip_top(hwnd: HWND, top: i32) {
+    unsafe {
+        if top <= 0 {
+            let _ = SetWindowRgn(hwnd, None, true);
+            return;
+        }
+        let rc = client_rect(hwnd);
+        if rc.right <= 0 || rc.bottom <= top {
+            return;
+        }
+        let rgn = CreateRectRgn(0, top, rc.right, rc.bottom);
+        if rgn.is_invalid() {
+            return;
+        }
+        let ok = SetWindowRgn(hwnd, Some(rgn), true);
+        if ok == 0 {
+            // 失败时区域所有权没过户，必须自己释放，否则泄漏 GDI 对象。
+            let _ = DeleteObject(rgn.into());
+        }
+    }
+}
+
+/// 置顶/取消置顶（视频预览强制置顶用；不改位置尺寸、不激活）。
+pub fn set_topmost(hwnd: HWND, on: bool) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
 }
 
 /// 鼠标指针形状。
@@ -623,6 +703,29 @@ pub fn client_rect(hwnd: HWND) -> RECT {
         let _ = GetClientRect(hwnd, &mut rc);
     }
     rc
+}
+
+/// 视频开窗前的黑底预填（1.15.9）。
+///
+/// 用户报“预览视频时会有一帧空白”。窗口 `ShowWindow` 到首帧上屏之间，
+/// 若客户区还没画过任何东西，DWM 会先合成一帧未绘制内容（白/空白）。
+/// 这里在显示前直接用 `GetDC` 把客户区涂成视频该有的黑底，之后首帧铺满即可，
+/// 不会再闪一帧白。
+pub fn fill_client_black(hwnd: HWND) {
+    unsafe {
+        let rc = client_rect(hwnd);
+        if rc.right <= rc.left || rc.bottom <= rc.top {
+            return;
+        }
+        let hdc = GetDC(Some(hwnd));
+        if hdc.0.is_null() {
+            return;
+        }
+        let brush = CreateSolidBrush(COLORREF(0));
+        FillRect(hdc, &rc, brush);
+        let _ = DeleteObject(brush.into());
+        ReleaseDC(Some(hwnd), hdc);
+    }
 }
 
 /// 窗口所在显示器的工作区（已排除任务栏）。失败时退回主屏全尺寸。
@@ -1164,6 +1267,17 @@ pub fn set_activatable(hwnd: HWND, activatable: bool) {
         };
         if next != style {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            // 扩展样式改动要让系统重算一次非客户区/命中规则：不调这一步，有的系统上
+            // `WS_EX_NOACTIVATE` 立刻仍然生效（点了还是不给焦点），到下次改尺寸才刷新。
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 }

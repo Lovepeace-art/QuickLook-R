@@ -556,12 +556,36 @@ fn media_window_size_locks_to_picture_aspect() {
     assert_eq!(h, 900);
     // 视频（1.8.1 同图片口径）：比例锁死，但要额外留出底部进度条的高度。
     let (w, h) = window_size_for(work, format::Kind::Video, Some((1280, 720)), &config, None);
-    let content_h = h - window::chrome_height() - window::audio_bar_h();
+    let content_h = h - window::chrome_height() - window::video_bar_h();
     let want = (w as f64 * 720.0 / 1280.0).round() as i32;
     assert!(
         (content_h - want).abs() <= 1,
         "视频内容区 {w}x{content_h} 不是 16:9（期望高 {want}）"
     );
+}
+
+#[test]
+fn video_bar_is_thinner_than_audio_bar_and_reserves_bottom() {
+    // 1.15.9：视频底部进度条要"更低、更无感"——比纯音频那条薄。
+    assert!(window::video_bar_h() > 0);
+    assert!(
+        window::video_bar_h() < window::audio_bar_h(),
+        "视频进度条必须比音频条更薄"
+    );
+    let area = RECT {
+        left: 0,
+        top: 0,
+        right: 320,
+        bottom: 240,
+    };
+    let bar = window::video_bar_rect(area);
+    assert_eq!(bar.left, 0);
+    assert_eq!(bar.right, 320);
+    assert_eq!(bar.bottom, 240);
+    assert_eq!(bar.top, 240 - window::video_bar_h());
+    // 画面区正好在进度条上方收边，不会盖住进度条。
+    let pic = window::video_picture_area(area);
+    assert_eq!(pic.bottom, bar.top);
 }
 
 #[test]
@@ -639,8 +663,8 @@ fn clamp_media_resize_reserves_video_bar() {
         bottom: true,
         ..ResizeEdges::default()
     };
-    let out = clamp_media_resize(rc, edges, 2.0, window::audio_bar_h());
-    let content_h = out.bottom - out.top - window::chrome_height() - window::audio_bar_h();
+    let out = clamp_media_resize(rc, edges, 2.0, window::video_bar_h());
+    let content_h = out.bottom - out.top - window::chrome_height() - window::video_bar_h();
     assert_eq!(out.right - out.left, content_h * 2);
     assert_eq!(out.top, 0, "拖下边时上边界不能动");
 }
@@ -1008,7 +1032,7 @@ fn last_frame_cache_respects_byte_budget() {
     assert_eq!(frames.len(), LAST_FRAME_CAP);
 }
 
-/// 视频帧在 `State` 里存 `Arc<RawFrame>`（结构评审 §7-1）：锁内只加引用计数，
+/// 视频帧在 `State` 里存 `Arc<Frame>`（结构评审 §7-1）：锁内只加引用计数，
 /// 贴图（3.6 MB 的 `StretchDIBits`）放到锁外。这里钉住"确实是共享而不是拷贝"。
 #[test]
 fn video_frame_is_shared_not_copied() {

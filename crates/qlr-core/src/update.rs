@@ -7,8 +7,8 @@
 //!   二进制/被占用的 dll 会踩一堆坑（见 `docs/dev/RELEASE.md`）。先做"检查 → 提示 → 打开下载页"。
 //!
 //! 兼容两种清单来源：
-//! 1. 自己托管的 `latest.json`：`{ "version": "1.16.0", "url": "...", "sha256": "...", "notes": "..." }`
-//! 2. GitHub `releases/latest` API：`{ "tag_name": "v1.16.0", "html_url": "...", "body": "..." }`
+//! 1. 自己托管的 `latest.json`：`{ "version": "1.15.9", "url": "...", "sha256": "...", "notes": "..." }`
+//! 2. GitHub `releases/latest` API：`{ "tag_name": "v1.15.9", "html_url": "...", "body": "..." }`
 //!    （字段名不同，[`UpdateManifest::parse`] 会归一化）
 
 use serde::Deserialize;
@@ -273,10 +273,10 @@ mod tests {
     #[test]
     fn parses_self_hosted_manifest() {
         let m = UpdateManifest::parse(
-            r#"{"version":"1.16.0","url":"https://x/y.zip","sha256":"abc","notes":"hi"}"#,
+            r#"{"version":"1.15.9","url":"https://x/y.zip","sha256":"abc","notes":"hi"}"#,
         )
         .unwrap();
-        assert_eq!(m.version, "1.16.0");
+        assert_eq!(m.version, "1.15.9");
         assert_eq!(m.url, "https://x/y.zip");
         assert_eq!(m.sha256.as_deref(), Some("abc"));
         assert_eq!(m.notes.as_deref(), Some("hi"));
@@ -285,11 +285,11 @@ mod tests {
     #[test]
     fn parses_github_releases_shape() {
         let m = UpdateManifest::parse(
-            r#"{"tag_name":"v1.17.2","html_url":"https://github.com/o/r/releases/tag/v1.17.2","body":"notes"}"#,
+            r#"{"tag_name":"v1.15.9","html_url":"https://github.com/o/r/releases/tag/v1.15.9","body":"notes"}"#,
         )
         .unwrap();
-        assert_eq!(m.version, "v1.17.2");
-        assert_eq!(m.url, "https://github.com/o/r/releases/tag/v1.17.2");
+        assert_eq!(m.version, "v1.15.9");
+        assert_eq!(m.url, "https://github.com/o/r/releases/tag/v1.15.9");
         assert_eq!(m.notes.as_deref(), Some("notes"));
         assert!(m.sha256.is_none());
     }
@@ -303,17 +303,17 @@ mod tests {
     #[test]
     fn is_newer_compares_numerically() {
         assert!(is_newer("1.15.4", "1.15.5"));
-        assert!(is_newer("1.15.4", "1.16.0"));
+        assert!(is_newer("1.15.4", "1.15.9"));
         assert!(
             is_newer("1.9.0", "1.15.0"),
             "不能按字符串比（'1.9' > '1.15' 是错的）"
         );
-        assert!(is_newer("1.15.4", "v1.16.0"), "容忍前导 v");
-        assert!(!is_newer("1.16.0", "1.16.0"));
-        assert!(!is_newer("1.16.0", "1.15.9"));
+        assert!(is_newer("1.15.4", "v1.15.9"), "容忍前导 v");
+        assert!(!is_newer("1.15.9", "1.15.9"));
+        assert!(!is_newer("1.15.9", "1.15.9"));
         assert!(!is_newer("2.0.0", "1.99.99"));
         // 预发布后缀不参与比较
-        assert!(!is_newer("1.16.0-beta", "1.16.0"));
+        assert!(!is_newer("1.15.9-beta", "1.15.9"));
     }
 
     #[test]
@@ -334,15 +334,15 @@ mod tests {
 
     #[test]
     fn github_assets_pick_win64_zip() {
-        let j = r#"{"tag_name":"v1.16.0","html_url":"https://github.com/o/r/releases/tag/v1.16.0","assets":[
+        let j = r#"{"tag_name":"v1.15.9","html_url":"https://github.com/o/r/releases/tag/v1.15.9","assets":[
             {"name":"notes.txt","browser_download_url":"https://x/notes.txt","size":10},
-            {"name":"qlrust-1.16.0-win64.zip","browser_download_url":"https://x/a.zip","size":12345,"digest":"sha256:ABCDEF"}
+            {"name":"qlrust-1.15.9-win64.zip","browser_download_url":"https://x/a.zip","size":12345,"digest":"sha256:ABCDEF"}
         ]}"#;
         let m = UpdateManifest::parse(j).unwrap();
         assert_eq!(m.download_url.as_deref(), Some("https://x/a.zip"));
         assert_eq!(m.size, Some(12345));
         assert_eq!(m.sha256.as_deref(), Some("abcdef"));
-        assert_eq!(m.url, "https://github.com/o/r/releases/tag/v1.16.0");
+        assert_eq!(m.url, "https://github.com/o/r/releases/tag/v1.15.9");
     }
 
     #[test]

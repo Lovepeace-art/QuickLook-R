@@ -49,6 +49,40 @@ pub fn picture_area(area: RECT) -> RECT {
     }
 }
 
+/// 视频底部进度条高度（1.15.9）：比音频条矮得多，只放一条细轨，尽量不打扰画面。
+pub fn video_bar_h() -> i32 {
+    dpi::px(12)
+}
+
+/// 视频进度条占的那一块（内容区底部一条）。
+pub fn video_bar_rect(area: RECT) -> RECT {
+    let height = (area.bottom - area.top).max(0);
+    let h = video_bar_h().min(height);
+    RECT {
+        left: area.left,
+        top: area.bottom - h,
+        right: area.right,
+        bottom: area.bottom,
+    }
+}
+
+/// 视频画面该占的那一块 = 内容区去掉底部细进度条。
+pub fn video_picture_area(area: RECT) -> RECT {
+    let bar = video_bar_rect(area);
+    RECT {
+        left: area.left,
+        top: area.top,
+        right: area.right,
+        bottom: bar.top.max(area.top + 1),
+    }
+}
+
+/// 进度条左右留白（绘制与点击命中共用，保证点哪跳哪与看到的轨道一致）。
+pub const VIDEO_BAR_PAD: i32 = 16;
+
+/// 视频进度条轨道颜色（1.15.9）：暗灰，贴在黑底上尽量"无感"，不再像一条白线。
+const VIDEO_TRACK_RGB: u32 = 0x0055_5555;
+
 /// 毫秒 → `m:ss`（音频用；超过一小时给 `h:mm:ss`）。
 fn fmt_time(ms: u64) -> String {
     let total = ms / 1000;
@@ -174,27 +208,28 @@ pub fn paint_audio_bar_dc(hdc: HDC, area: RECT, pos_ms: u64, dur_ms: u64, playin
 #[allow(unused_unsafe)]
 pub fn paint_progress_bar_dc(hdc: HDC, area: RECT, pos_ms: u64, dur_ms: u64) {
     unsafe {
-        let bar = audio_bar_rect(area);
+        let bar = video_bar_rect(area);
         if bar.right <= bar.left || bar.bottom <= bar.top {
             return;
         }
-        fill_solid(hdc, bar, AUDIO_BAR_BG_RGB);
-        let pad = 24;
+        // 视频条底色用黑（1.15.9）：和画面/黑边融为一体，撑满屏幕时不会在底部留一条白边。
+        fill_solid(hdc, bar, VIDEO_BACKGROUND_RGB);
+        let pad = VIDEO_BAR_PAD;
         let inner_left = bar.left + pad;
         let inner_right = bar.right - pad;
         if inner_right <= inner_left {
             return;
         }
-        // 轨道竖直居中，条高 6 px；上下留白由 `audio_bar_rect` 的 52 px 高度给。
-        let th = 6;
-        let track_top = bar.top + ((bar.bottom - bar.top - th) / 2).max(0);
+        // 轨道贴底、3 px，尽量不占画面、不显眼（用户要求"进度条再低一点、无感"）。
+        let th = 3;
+        let track_top = (bar.bottom - th - 2).max(bar.top);
         let track = RECT {
             left: inner_left,
             top: track_top,
             right: inner_right,
             bottom: track_top + th,
         };
-        fill_solid(hdc, track, AUDIO_TRACK_RGB);
+        fill_solid(hdc, track, VIDEO_TRACK_RGB);
         let total = dur_ms.max(1) as f64;
         let ratio = (pos_ms as f64 / total).clamp(0.0, 1.0);
         let filled = track.left + ((track.right - track.left) as f64 * ratio).round() as i32;
@@ -219,5 +254,20 @@ pub fn paint_progress_bar_dc(hdc: HDC, area: RECT, pos_ms: u64, dur_ms: u64) {
         if cursor.right > cursor.left {
             fill_solid(hdc, cursor, AUDIO_FILL_RGB);
         }
+    }
+}
+
+/// 只重画视频底部进度条（1.15.9 性能）：mpv 自己渲染画面，父窗只需每 ~50ms 刷这一条轨道，
+/// 不必整窗 `repaint`（整窗重绘会让 60fps 视频明显掉帧/卡顿）。
+#[allow(unused_unsafe)]
+pub fn paint_video_progress(hwnd: HWND, pos_ms: u64, dur_ms: u64) {
+    unsafe {
+        let hdc = GetDC(Some(hwnd));
+        if hdc.0.is_null() {
+            return;
+        }
+        let content = chrome_rects(client_rect(hwnd)).content;
+        paint_progress_bar_dc(hdc, content, pos_ms, dur_ms);
+        ReleaseDC(Some(hwnd), hdc);
     }
 }

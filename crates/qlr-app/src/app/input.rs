@@ -255,7 +255,7 @@ fn on_wheel_inner(delta: i32) {
     // 视频（1.15.9）：滚轮 = 窗口/画面缩放（用户明确要求，不再用来定位）。
     // 纯音频没有画面可缩放，滚轮仍是快进/快退。
     if playback_active() {
-        let is_video = with_state(|s| s.video.is_some()).unwrap_or(false);
+        let is_video = with_state(|s| s.video.is_some() || s.mpv.is_some()).unwrap_or(false);
         if is_video {
             if notches != 0 {
                 video_zoom(notches);
@@ -979,30 +979,58 @@ pub(crate) fn video_zoom(notches: isize) {
     if cw <= 0 || ch <= 0 {
         return;
     }
+    // 用**画面区**（客户区去掉顶栏和底部细进度条）计算缩放，保持视频本身比例不变。
+    // 以前按整块客户区缩放，顶栏高度固定不跟着变，放大到后面画面比例漂移、四周露白边。
+    // 自动隐藏顶栏时，画面区就是整个客户区（顶栏浮在画面上，不占高度）；
+    // 否则按顶栏之下的内容区算。否则缩放会把浮出的顶栏高度重复计进窗口高度，画面越缩越小/露黑边。
+    let auto = super::chrome::chrome_auto_hide();
+    let content = if auto {
+        rc
+    } else {
+        window::chrome_rects(rc).content
+    };
+    let chrome_h = if auto {
+        0
+    } else {
+        (ch - (content.bottom - content.top)).max(0)
+    };
+    let bar_h = window::video_bar_h();
+    let pic_w = cw;
+    let pic_h = (ch - chrome_h - bar_h).max(1);
     let factor = if notches > 0 { 1.1_f32 } else { 1.0 / 1.1_f32 };
     let mut f = 1.0_f32;
     for _ in 0..notches.abs() {
         f *= factor;
     }
     let wa = window::work_area(preview);
-    let max_w = (wa.right - wa.left) as f32;
-    let max_h = (wa.bottom - wa.top) as f32;
-    let mut nw = (cw as f32 * f).round().max(320.0);
-    let mut nh = (ch as f32 * f).round().max(240.0);
-    if nw > max_w || nh > max_h {
-        let s = (max_w / nw).min(max_h / nh);
-        nw *= s;
-        nh *= s;
+    // 画面区最大 = 工作区减去顶栏与进度条：放到最大时窗口正好撑满屏幕宽度或高度（PotPlayer 手感）。
+    let max_pic_w = (wa.right - wa.left) as f32;
+    let max_pic_h = (((wa.bottom - wa.top) - chrome_h - bar_h) as f32).max(240.0);
+    let mut npw = (pic_w as f32 * f).max(320.0);
+    let mut nph = (pic_h as f32 * f).max(240.0);
+    if npw > max_pic_w || nph > max_pic_h {
+        let s = (max_pic_w / npw).min(max_pic_h / nph);
+        npw *= s;
+        nph *= s;
     }
-    let (nw, nh) = (nw.round() as i32, nh.round() as i32);
+    let nw = npw.round() as i32;
+    let nh = (nph.round() as i32) + chrome_h + bar_h;
     if nw == cw && nh == ch {
         return;
     }
+    // 缩放期间冻结重绘（1.15.9）：从旧尺寸到新尺寸之间，系统可能先按新客户区重画一帧，
+    // 那时顶栏还在旧位置、画面还是旧帧，DWM 合成就出现"顶栏重复/错位"的残影。
+    window::set_redraw(preview, false);
     window::resize_around_center(preview, nw, nh);
     sync_shadow();
+    // 立即把 mpv 子窗对齐到新的画面区（不能等 TIMER_MPV 的下一帧，否则缩放过程中会看到
+    // 画面没跟上、边缘露黑或顶栏残影）。
+    super::media::sync_mpv_surface(preview);
     remember_position();
     remember_size();
-    video_paint(preview);
+    // 整窗重画（顶栏 + 画面 + 进度条一次合成）：只重画内容会留下旧顶栏像素，出现重影。
+    super::chrome::repaint(preview);
+    window::set_redraw(preview, true);
     log_debug!(SCOPE, "VIDEO ZOOM {}x{} -> {}x{}", cw, ch, nw, nh);
 }
 
@@ -1901,6 +1929,11 @@ fn on_hotkey_view(vk: usize, pressed_at: u32) -> bool {
     if playback_active() {
         match vk as u32 {
             0x20 | 0x50 => {
+                // 空格：如果资源管理器里选中的已经是别的文件，交给下面的"打开/切换"逻辑，
+                // 否则视频一开就永远切不走（用户反馈"切换视频显示不出来"）。
+                if vk == 0x20 && video_selected_differs() {
+                    return false;
+                }
                 playback_toggle();
                 return true;
             }
@@ -1974,17 +2007,42 @@ fn on_hotkey_view(vk: usize, pressed_at: u32) -> bool {
     false
 }
 
+/// 资源管理器当前选中的文件，是否已经不是正在预览的那个视频。
+fn video_selected_differs() -> bool {
+    let Some(cur) = with_state(|s| s.last_path.clone()).flatten() else {
+        return false;
+    };
+    selection::current_selection()
+        .first()
+        .map(|p| p.as_path() != cur.as_path())
+        .unwrap_or(false)
+}
+
 /// 打开/收起（空格）：作用于驱动窗。
 fn on_hotkey_toggle(vk: usize, pressed_at: u32) {
     // 1.15.9：视频预览里空格已改为播放/暂停；按用户要求"只能点击 × 关闭窗口"，
     // 其它键（Esc 等）不再收起视频窗，避免误关。
-    if playback_active() && with_state(|s| s.video.is_some()).unwrap_or(false) {
+    // 视频正在放、并且资源管理器选中的还是同一个文件时，空格只做播放/暂停；
+    // 选中项已经换成别的文件时放行到下面的 toggle，让空格能切换预览。
+    if playback_active()
+        && with_state(|s| s.video.is_some() || s.mpv.is_some()).unwrap_or(false)
+        && !video_selected_differs()
+    {
         log_info!(SCOPE, "HOTKEY vk=0x{:02X} 视频预览中：仅顶栏 × 可关闭", vk);
+        return;
+    }
+    // 空格键在"窗口开着"时永远是收起当前预览（对齐 QuickLook 手感）；
+    // 这条必须在选区查询之前判，否则资源管理器选中项一变就会跳到别的文件（m07902）。
+    if with_state(|s| s.visible).unwrap_or(false) {
+        if close_blocked("空格") {
+            return;
+        }
+        hide_preview();
         return;
     }
     let now = window::now_ms();
     let hook_to_handler = now.wrapping_sub(pressed_at);
-    let found = selection::current_selection();
+    let found = selection::current_selection_for_hotkey();
     log_info!(
         SCOPE,
         "HOTKEY vk=0x{:02X} fg={} hook_to_handler={}ms {}",

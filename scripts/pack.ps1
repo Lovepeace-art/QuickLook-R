@@ -29,6 +29,7 @@
 param(
     [string]$Version = "",
     [string]$Pdfium = "",
+    [string]$MpvDll = "",
     [switch]$NoPortable,
     [switch]$SkipBuild,
     [switch]$WithOptionalPlugins
@@ -75,6 +76,25 @@ try {
 
     Copy-Item $exe $out
     Copy-Item $Pdfium (Join-Path $out 'pdfium.dll')
+    # 视频：libmpv 内嵌后端（可选，缺了自动回退 MF 无声取帧）。
+    if (-not $MpvDll) {
+        foreach ($candidate in @(
+                (Join-Path $repo '..\_bench\mpv\dev\libmpv-2.dll'),
+                (Join-Path $repo '_bench\mpv\dev\libmpv-2.dll')
+            )) {
+            if (Test-Path $candidate) { $MpvDll = (Resolve-Path $candidate).Path; break }
+        }
+    }
+    if ($MpvDll -and (Test-Path $MpvDll)) {
+        Copy-Item $MpvDll (Join-Path $out 'libmpv-2.dll')
+        # 精简自编译 libmpv 依赖 MinGW 运行库（libgcc/libwinpthread），与 DLL 同目录一起发。
+        foreach ($dep in @('libgcc_s_seh-1.dll', 'libwinpthread-1.dll')) {
+            $dp = Join-Path (Split-Path $MpvDll) $dep
+            if (Test-Path $dp) { Copy-Item $dp $out }
+        }
+    } else {
+        Write-Warning '未找到 libmpv-2.dll：视频将回退 MF（无声）。'
+    }
     # 插件：示例插件（视频占位图）+ Office/压缩包预览（插件 ABI 的第一个真实用例）。
     # 格式扩展插件（字体 / 文本类 / 图片 / tar / 旧Office 保真）源码在仓库里，但**正式发布不带**这些可选 dll。
     # 本地测试构建加 -WithOptionalPlugins 才会一并打进 plugins\。

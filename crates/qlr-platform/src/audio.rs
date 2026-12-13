@@ -359,7 +359,7 @@ mod tests {
         );
     }
 
-    /// 音量命令（1.16.0）：`setaudio ... volume to 0..1000`。
+    /// 音量命令（1.15.9）：`setaudio ... volume to 0..1000`。
     ///
     /// 很多 `waveaudio` 设备根本不支持 `setaudio`，所以这里只验证"命令不会 panic、
     /// 返回 false 而不报错"；`mpegvideo`（mp3/mp4）通常才支持。真实可听效果靠真机试听。

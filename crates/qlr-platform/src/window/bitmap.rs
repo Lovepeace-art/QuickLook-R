@@ -47,7 +47,7 @@ pub fn paint_bitmap_fit(
         };
         // 视频底部要留出进度条：不留的话每一帧都会把那条盖掉（1.7.9 实测）。
         let content = if reserve_bar {
-            picture_area(content)
+            video_picture_area(content)
         } else {
             content
         };
@@ -57,7 +57,8 @@ pub fn paint_bitmap_fit(
             let _ = EndPaint(hwnd, &ps);
             return;
         }
-        paint_bitmap_fit_dc(target, content, width, height, bgra);
+        // 这条路径给图片/文档用，缩小时仍要 HALFTONE 保画质。
+        paint_bitmap_fit_dc(target, content, width, height, bgra, false);
         super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }
@@ -81,7 +82,7 @@ pub fn paint_bitmap_fit_window(hwnd: HWND, area: RECT, width: u32, height: u32, 
         let brush = CreateSolidBrush(COLORREF(BITMAP_BACKGROUND_RGB));
         FillRect(hdc, &area, brush);
         let _ = DeleteObject(brush.into());
-        paint_bitmap_fit_dc(hdc, area, width, height, bgra);
+        paint_bitmap_fit_dc(hdc, area, width, height, bgra, true);
         ReleaseDC(Some(hwnd), hdc);
     }
 }
@@ -90,7 +91,14 @@ pub fn paint_bitmap_fit_window(hwnd: HWND, area: RECT, width: u32, height: u32, 
 ///
 /// 和 [`paint_bitmap_fit`] 同一个口径（`min(cw/w, ch/h)` + 居中），只是不自取 DC、
 /// 不开 `BeginPaint`——播放时每帧只有这一块要更新，从 WM_TIMER 里 GetDC 画完即走。
-pub fn paint_bitmap_fit_dc(hdc: HDC, area: RECT, width: u32, height: u32, bgra: &[u8]) {
+pub fn paint_bitmap_fit_dc(
+    hdc: HDC,
+    area: RECT,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    fast_downscale: bool,
+) {
     if width == 0 || height == 0 || bgra.len() < (width as usize * height as usize * 4) {
         return;
     }
@@ -119,9 +127,14 @@ pub fn paint_bitmap_fit_dc(hdc: HDC, area: RECT, width: u32, height: u32, bgra: 
             },
             ..Default::default()
         };
-        // 1:1 直贴（视频帧缩放后正好等于内容区）不需要插值：COLORONCOLOR 省掉逐像素滤波，
-        // 4K 一帧从十几毫秒降到几毫秒。尺寸不一致才上 HALFTONE。
-        if dw == width as i32 && dh == height as i32 {
+        // 1:1 直贴不需要插值：COLORONCOLOR 省掉逐像素滤波（4K 一帧从十几毫秒降到几毫秒）。
+        // 另外**大比例缩小**（任一边缩到一半以下）也走 COLORONCOLOR：HALFTONE 是逐像素
+        // 软件滤波，4K→800px 一帧几十毫秒，正是“预览大文件很卡”的主因；视频预览对这点
+        // 混叠不敏感，优先保证帧率。只有小比例缩放/放大才用 HALFTONE 保画质。
+        // 视频（`fast_downscale`）一律走 COLORONCOLOR：HALFTONE 逐像素滤波在 1080p→窗口
+        // 这种“不到 2 倍”的缩放下每帧要十几毫秒，是播放掉帧的主因；视频帧率高，画质让位于帧率。
+        let big_downscale = fast_downscale;
+        if (dw == width as i32 && dh == height as i32) || big_downscale {
             SetStretchBltMode(hdc, COLORONCOLOR);
         } else {
             SetStretchBltMode(hdc, HALFTONE);
@@ -145,7 +158,7 @@ pub fn paint_bitmap_fit_dc(hdc: HDC, area: RECT, width: u32, height: u32, bgra: 
     }
 }
 
-/// 视频逐帧播放：把「背景 + 画面帧 + 底部进度条」画进同一块离屏缓冲，再一次上屏（1.16.0）。
+/// 视频逐帧播放：把「背景 + 画面帧 + 底部进度条」画进同一块离屏缓冲，再一次上屏（1.15.9）。
 ///
 /// 这是 1.7.9 频闪的根因修法：旧路径 `video_paint`（`paint_bitmap_fit_window`，GetDC 直绘
 /// 内容区）+ `paint_audio_now`（`paint_audio_bar`，第二次 GetDC 直绘底部条）是**两次上屏**，
@@ -190,18 +203,82 @@ pub fn paint_video_frame(
             Some(b) => (b.dc(), local),
             None => (hdc, content),
         };
-        let brush = CreateSolidBrush(COLORREF(BITMAP_BACKGROUND_RGB));
+        let brush = CreateSolidBrush(COLORREF(VIDEO_BACKGROUND_RGB));
         FillRect(target, &area, brush);
         let _ = DeleteObject(brush.into());
-        // 画面只占内容区去掉底部进度条那一块，进度条单独画——否则每帧都会把条擦掉。
-        let pic = picture_area(area);
-        paint_bitmap_fit_dc(target, pic, width, height, bgra);
+        // 画面只占内容区去掉底部细进度条那一块，进度条单独画——否则每帧都会把条擦掉。
+        let pic = video_picture_area(area);
+        paint_bitmap_fit_dc(target, pic, width, height, bgra, true);
         // 视频底部只保留进度条（1.15.9），不画时间/键位提示。
         paint_progress_bar_dc(target, area, pos_ms, dur_ms);
         if let Some(b) = buf.take() {
             super::dbuf::blit_and_release_video(hdc, content.left, content.top, cw, ch, Some(b));
         }
         ReleaseDC(Some(hwnd), hdc);
+    }
+}
+
+/// 视频画面底色（1.15.9）：黑底，与 PotPlayer 一致——等比缩放/贴边时露出的边缘是黑的，
+/// 不会像白底那样在“撑满屏幕”时出现一圈白边。
+pub const VIDEO_BACKGROUND_RGB: u32 = 0x0000_0000;
+
+/// 视频整窗重画（1.15.9）：顶栏 + 画面 + 底部进度条在**同一次** `BeginPaint` 离屏缓冲里合成，
+/// 供滚轮缩放 / 改变窗口尺寸后调用。只重画内容（`paint_video_frame`）会留下旧顶栏像素 → 重影。
+#[allow(clippy::too_many_arguments)]
+pub fn paint_video_full(
+    hwnd: HWND,
+    chrome: &Chrome<'_>,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    pos_ms: u64,
+    dur_ms: u64,
+) {
+    if width == 0 || height == 0 || bgra.len() < (width as usize * height as usize * 4) {
+        return;
+    }
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc: HDC = BeginPaint(hwnd, &mut ps);
+        if hdc.0.is_null() {
+            let _ = EndPaint(hwnd, &ps);
+            return;
+        }
+        let rc = client_rect(hwnd);
+        let buf = super::dbuf::acquire(hdc, rc);
+        let target = buf.as_ref().map(|b| b.dc()).unwrap_or(hdc);
+        let brush = CreateSolidBrush(COLORREF(VIDEO_BACKGROUND_RGB));
+        FillRect(target, &rc, brush);
+        let _ = DeleteObject(brush.into());
+        let content = paint_chrome(target, rc, chrome);
+        let pic = video_picture_area(content);
+        paint_bitmap_fit_dc(target, pic, width, height, bgra, true);
+        paint_progress_bar_dc(target, content, pos_ms, dur_ms);
+        super::dbuf::blit_and_release(hdc, rc, buf);
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+/// 视频「外壳」重画（1.15.9，libmpv 后端）：顶栏 + 底色 + 底部进度条，**不画视频像素**
+/// ——画面由 libmpv 的子窗口自己渲染，父窗口只需把顶栏与进度条画出来。
+pub fn paint_video_shell(hwnd: HWND, chrome: &Chrome<'_>, pos_ms: u64, dur_ms: u64) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc: HDC = BeginPaint(hwnd, &mut ps);
+        if hdc.0.is_null() {
+            let _ = EndPaint(hwnd, &ps);
+            return;
+        }
+        let rc = client_rect(hwnd);
+        let buf = super::dbuf::acquire(hdc, rc);
+        let target = buf.as_ref().map(|b| b.dc()).unwrap_or(hdc);
+        let brush = CreateSolidBrush(COLORREF(VIDEO_BACKGROUND_RGB));
+        FillRect(target, &rc, brush);
+        let _ = DeleteObject(brush.into());
+        let content = paint_chrome(target, rc, chrome);
+        paint_progress_bar_dc(target, content, pos_ms, dur_ms);
+        super::dbuf::blit_and_release(hdc, rc, buf);
+        let _ = EndPaint(hwnd, &ps);
     }
 }
 

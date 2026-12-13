@@ -2085,5 +2085,258 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 - `crates/qlr-platform/src/window/mod.rs::register_class` 里 `WNDCLASSW.style` 原为 `0`，要改成 `WNDCLASS_STYLES(0x0008)`；否则只会连收两次 `WM_LBUTTONDOWN`，双击分支永不触发。
 - 双击前可能先来一次单击（`on_drag_start`），只要没移动就不影响播放/暂停。
 
+## #212 视频播放键要"全局"可用，必须走低级键盘钩子，不能靠窗口焦点
+
+**症状**：预览视频时点画面后按空格/←/→/↑/↓ 没反应，必须先把焦点弄到预览窗上。
+**根因**：预览窗是 `WS_EX_NOACTIVATE`（永不激活），`WM_KEYDOWN` 根本投不到它；而 `WH_KEYBOARD_LL` 里 `WATCHED` 只旁听了翻页/缩放四键，方向键与 P 完全没有入口，空格只在"前台是我们/资源管理器/光标在预览"时才吞。
+**修法**：`crates/qlr-platform/src/hotkey.rs` 新增 `MEDIA_KEYS`(AtomicBool) + `MEDIA_DOWN`(AtomicU32) + `set_media_keys()`；app `media::sync_media_keys()` 在 `start_audio/stop_audio/start_video/stop_video` 后置位（`visible && (audio||video)`）。钩子里按"是否在用预览"分档：空格/P 允许 `ours||cursor||shell`；←/→/↑/↓ 只允许 `ours||cursor`（不含 shell，避免抢资源管理器选中项导航）；`!foreground_is_text_entry()`；长按用 `MEDIA_DOWN.swap(vk)` 去重只触发一次；命中 `post_action(NOTIFY_MSG,vk)` + `LRESULT(1)` 吞掉。
+**数字**：改前这些键在 app 侧 `on_hotkey_view` 里本有分支，但键根本没送到；改后 `cargo check` 通过、全量测试 498 passed。
+
+## #213 进度条点击命中要用"客户端坐标 + 内缩后的条矩形"
+
+**症状**：想把底部进度条做细、且点击任意位置跳转。
+**根因/要点**：`WM_LBUTTONDOWN` 的 `lparam` 是**客户端坐标**，而进度条矩形要由 `content = window::chrome_rects(client_rect).content` 再 `window::video_bar_rect(content)` 算；细条（14px）如果按整宽命中，用户点在左右极边缘会误触缩放手感——所以命中区左右各内缩 `VIDEO_BAR_PAD=24`，进度用 `frac=(vx-left)/(right-left)`。
+**修法**：`crates/qlr-app/src/app/boot.rs` `WM_LBUTTONDOWN` 在 edges 判定之后、`on_chrome_click` 之前：`if s.visible && s.video.is_some()` 且 `y∈[bar.top,bar.bottom)`、`x∈[left+24,right-24)` → `video_seek_to((dur*frac).round())` → `LRESULT(0)`。`media::video_seek_to` 内部同时 seek 视频 `FrameStream` 与音频 `AudioStream`、重置 `anchor_at`。
+**数字**：单测 `video_bar_is_thinner_than_audio_bar_and_reserves_bottom` 断言 `video_bar_h() < audio_bar_h()` 且 `video_picture_area.bottom == video_bar_rect.top`。
+
+## #214 视频改窗口尺寸后必须整窗重绘（顶栏 + 画面 + 条一次合成），只重画内容会留顶栏重影
+
+**症状**：视频滚轮缩放时顶栏出现重影/残影，内容区换了但顶部标题栏还是旧尺寸的像素。
+**根因**：`video_zoom` 改完窗口只调 `video_paint`（只贴内容区），顶栏没有重画；而且 `chrome.rs` 的 Video 分支走 `paint_bitmap_fit` 只画画面、不画进度条，重绘后条会消失。
+**修法**：`crates/qlr-platform/src/window/bitmap.rs` 新增 `paint_video_full(hwnd, chrome, w, h, bgra, pos, dur)`：一次 `BeginPaint` + `dbuf::acquire` 铺底 → `paint_chrome` → `paint_bitmap_fit_dc(画面区)` → `paint_progress_bar_dc` → `blit_and_release`。`video_zoom` 改完窗口调 `super::chrome::repaint()`；`chrome.rs` Video 分支走 `paint_video_full`。
+**数字**：`cargo test --workspace` 499 passed；`verify-media.ps1` 16 PASS。
+
+## #215 视频缩放要按“画面区”算尺寸，不能按整个客户区（顶栏固定高 → 比例漂移/白边）
+
+**症状**：视频窗口放大到接近撑满屏幕时，画面比例漂移、四周露出白边。
+**根因**：顶栏高度固定不随缩放变化；若按整个客户区（含顶栏 + 进度条）等比缩放，画面区比例会随尺寸漂移；且底色是白（`BITMAP_BACKGROUND_RGB`），露出的边就是白边。
+**修法**：`video_zoom` 取 `content = window::chrome_rects(client).content`，画面区高 = 客户区高 − 顶栏 − `video_bar_h()`；按画面区等比缩放，`新窗口高 = 新画面高 + 顶栏 + 条高`；最大 = 工作区（宽或高先到先夹），放到最大正好撑满一维。视频底色改 `VIDEO_BACKGROUND_RGB=0x0000_0000`（黑），与 PotPlayer 一致，露边是黑不是白。
+**数字**：`verify-media.ps1` 16 PASS（底部条深色占比 100%）。
+
 ## #211 设置页数值项的 7 处联动，漏一处就点不开或保存不回写
 新增一个可编辑数值设置要同时改 `crates/qlr-app/src/settings.rs` 的：`Row` 变体 + `Edit` 变体 + `value_text`（显示）+ `on_click`（进入编辑/清空缓冲）+ `on_key` 数字分支与 `confirm_numeric`（夹取范围）+ `apply_binding`/`describe`（写回/说明）+ `save_and_close`（拼进元组并写 `Config`）。复用 `Ui.zoom_buffer` 当通用数字缓冲即可，别为每项新开字段。
+
+## #216 视频“大文件很卡”的两个 UI 线程热点：无上限解码循环 + 每帧 HALFTONE 缩放
+
+**症状**：720p 小视频播放正常，稍大的文件（1080p+ / 高码率）整体卡顿、拖窗口/按键都迟钝。
+**根因**：①`crates/qlr-app/src/app/media.rs::video_tick` 在 `with_state` 锁内 `loop` 连续 `next_frame()`，把积压的“到点帧”一次性解完；单帧解码一旦超过 `VIDEO_TICK_MS=15`，这一轮就无限延长，消息泵回不来。②`crates/qlr-render/src/media.rs::request_rgb32` 只协商 `RGB32` 不求尺寸，播放时 `paint_bitmap_fit_dc` 每帧把整幅大图 `HALFTONE` 软件缩到窗口，4K 一帧 8M 像素，几十毫秒起。
+**修法**：`video_tick` 每 tick 最多解 3 帧；`start_video` 不再预解第二帧；`paint_bitmap_fit_dc` 增 `fast_downscale` 参数，视频路径对大比例缩小（任一边缩到一半以下）用 `COLORONCOLOR`，不再逐像素 HALFTONE。**弯路（#218）**：试过用 `MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING` + `MF_MT_FRAME_SIZE` 让 MF 直接输出窗口尺寸，本机 `MFCreateSourceReaderFromURL` 回 `E_INVALIDARG 0x80070057`，视频打不开，已回退。
+**数字**：`verify-media.ps1` 16 PASS；`cargo test --workspace` 499 passed。720p 1:1 仍走 `COLORONCOLOR`；大分辨率缩小改走 `COLORONCOLOR`（快速、轻微混叠），只有小比例缩放/放大仍用 HALFTONE。
+
+## #217 预览窗要能“点击取焦”时用 `set_activatable`，别全局去掉 `WS_EX_NOACTIVATE`
+
+**症状**：视频预览时按键仍依赖全局钩子；用户希望点一下画面就能用键盘。
+**根因**：预览窗为不抢资源管理器焦点一直是 `WS_EX_NOACTIVATE`，永远拿不到键盘焦点；但视频没有编辑控件，点一下取焦不会影响输入。
+**修法**：`crates/qlr-platform/src/window/mod.rs::set_activatable(hwnd,true)` 只对**视频**清 `WS_EX_NOACTIVATE`（打开仍 `SW_SHOWNOACTIVATE`），`stop_video` 恢复 `false`；`crates/qlr-app/src/app/boot.rs` 加 `WM_KEYDOWN|WM_SYSKEYDOWN` 兜底（仅播放 6 键）调 `on_hotkey`。**别**对图片/文本/Office 全局放开——会抢焦点、打断跟随选中项。
+**数字**：`verify-media.ps1` 16 PASS；`cargo test --workspace` 499 passed。
+
+## #218 MF `ADVANCED_VIDEO_PROCESSING` 在本机会让视频打不开（弯路，勿再试）
+
+**症状**：想让 MF 把解码直接缩到窗口尺寸，设 `MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING` + `MF_MT_FRAME_SIZE` 后，`MFCreateSourceReaderFromURL` 回 `E_INVALIDARG (0x80070057)`，视频完全打不开；`MFSTARTUP_FULL` 也救不了。
+**修法**：全部回退，`FrameStream` 只走 `open()` 出原生分辨率，缩放交给绘制层。**数字**：回退后 `verify-media.ps1` 16 PASS。
+
+## #219 视频卡顿的正解是“后台线程解码 + 有界帧队列”，不是在 UI 线程调小每 tick 帧数
+
+**症状**：1080p 视频播放整体卡、拖窗/按键迟钝；把 `video_tick` 每 tick 解 3 帧仍不够。
+**根因**：UI 线程解码 1080p 实测 **24.06 ms/帧**（`bench_frame_stream_decode`，41.6 fps），无论每 tick 解几帧都喂不动 15ms 定时器，且解码期间消息泵被占。
+**修法**：`crates/qlr-app/src/app/media.rs` 新增 `VideoFeed`：独立解码线程用 `FrameStream` 预解、`Condvar` 有界队列（`FEED_MAX=4`），UI 线只 `take_until(target)` 取帧上屏（ffmpeg 式解耦）。`session.rs` `VideoPlay` 用 `feed` 取代 `stream/next`。**必须**把 `FrameStream` 的创建/使用限定在解码线程（`unsafe impl Send` 注释已更新）。
+**数字**：`cargo test --workspace` 499 passed；`verify-media.ps1` 16 PASS；1080p 基准 24.06 ms/帧。
+
+## #220 PrintWindow 截到空白/一半：窗口必须在主屏内且完整可见
+
+**症状**：缩放探针 `zoom-after.png` 全白，误以为产品缩放后不画。
+**根因**：窗口 `320,160-1600,924` 一半在 1536 宽屏幕外，`PrintWindow` 只拿到可见部分/空白（同 #129）。**修法**：截图前先 `SetWindowPos` 把窗口完整挪回主屏再抓。**数字**：`zoom-before.png` 正常，属探针问题非产品 bug。
+
+## #221 视频重画时被 52px 音频条盖住（暂停后“进度条上方还有文字”）
+
+**症状**：视频暂停/重画后，底部出现 52px 浅灰条，左侧 `0:03 / 0:27 · 已暂停`、右侧键位提示；明明视频只用 14px 细进度条。
+**根因**：`crates/qlr-app/src/app/chrome.rs::paint_overlays` 与 `paint_overlays_dc` 末尾都无条件 `if let Some((pos,dur))=playback_progress(){ window::paint_audio_bar[_dc](...) }`；视频的 `playback_progress()` 同样返回值，于是整窗重画（暂停 toast→invalidate、缩放、改大小）就把音频条覆盖到视频细条上。`media.rs::paint_audio_now` 也是同一坑。
+**修法**：两处守卫改为 `!with_state(|s| s.video.is_some()) && let Some(...)`；`paint_audio_now` 在 `s.video.is_some()` 时转 `video_paint`。视频进度条只由 `paint_video_full` / `paint_video_frame`（`paint_progress_bar_dc`，14px 无文字）画。
+**数字**：实机暂停探针 `_bench\media\paused-1174.png` 仅剩深色细条；`verify-media.ps1` 16 PASS；`cargo test` 499 passed。
+
+## #222 后台解码线程必须拿 UI 目标时间戳丢帧/追帧，否则音画越放越不同步
+
+**症状**：视频播放声音正常，但画面逐渐落后于声音（1080p/60fps 明显）。
+**根因**：`crates/qlr-app/src/app/media.rs::video_feed_thread` 只按“队列满等待”，不比较 UI 当前播放位置；解码 24ms/帧喂不动 60fps，队列始终落后，`take_until(target)` 只能拿到旧帧。
+**修法**：`FeedQueue` 加 `target_ms`，`VideoFeed::set_target()` 由 `video_tick` 每 tick 用 `video_position_ms()`（音频时钟）更新；解码线程丢弃 `frame.ts_ms + 100 < target` 的过期帧，落后 >800ms 时 `stream.seek(target)` 并清队列追上（ffmpeg drop + catch-up）。
+**数字**：`cargo test` 499 passed；`verify-media.ps1` 16 PASS（画面在动/播完）。
+
+## #223 解码线程逐帧丢“过期帧”会掏空队列 → 画面冻结；应整段 seek 追帧
+
+**症状**：1.15.9 后声音正常、画面很快停住；刚打开也停一会才动。
+**根因**：`crates/qlr-app/src/app/media.rs::video_feed_thread` 按 `frame.ts_ms + 100 < target` 逐帧丢弃过期帧。解码略慢于播放（1080p/60fps）时每帧都过期 → 全部丢弃、`frames` 被掏空，UI 无帧可上屏 = 冻结；声音在音频线程照常。另 `spawn` 在解出首帧前就置 `ready`，音频先响、画面等首帧 → 开头停顿。
+**修法**：每帧都 `push_back`；仅当 `last_ts_ms + 600 < target` 时整段 `stream.seek(target)` 并清队列追上；`spawn` 先 `next_frame()` 拿首帧再 `ready`。
+**数字**：30s testsrc2 测试片 11–27s 帧差均 >800（持续在动）；`cargo test` 499 passed；`verify-media.ps1` 16 PASS。
+
+## #224 MF 默认 RGB32 的软件颜色转换会拖垮 1080p60：改要原生 NV12
+
+**症状**：1080p60 视频解码 23ms/帧（约 40fps），播放持续落后时钟，UI 端 `seek` 追帧落在更早关键帧 → 用户看到“中间重复播放某一帧”；开头首帧解码阻塞开窗 1–2s。
+**根因**：`IMFSourceReader` 在开了视频处理后默认输出 `MFVideoFormat_RGB32`，其颜色转换走 MF 软件转换器：1080p 实测 `read≈18.4ms`、copy 1.3ms、norm 2.1ms。同一片 ffmpeg 解码 1934fps（≈0.5ms/帧），证实瓶颈是 MF 的 RGB32 转换而非解码。
+**修法**：`crates/qlr-render/src/media.rs` 要 `MFVideoFormat_NV12`，自写 `nv12_to_bgra`（BT.601/709 limited，`stride` 处理填充）做颜色转换；RGB32 仅回退。`crates/qlr-app/src/app/media.rs` 的 `CATCHUP_LAG_MS` 600→1500 只留极端兜底。
+**数字**：解码 23ms→**7–8ms/帧**（read 18.4ms→0.19ms，copy 2.1ms，norm 5.6ms）；`追帧 seek`=0；40s 帧差全程非零；`cargo test` 499 passed；`verify-media.ps1` 16 PASS。
+
+## #225 视频“先 ShowWindow 后解首帧”会闪一帧空白/占位页
+
+**症状**：预览视频时窗口出现后闪一帧白色/空白（用户报“一帧的空白”）。
+**根因**：`crates/qlr-app/src/app/show.rs` 先 `window::show_at`（show.rs:836）再 `start_video`（882-884）；首帧到达前的 `repaint` 用 `lines` 里的 `正在渲染…`，DWM 先把这帧未绘制/占位内容合成上屏。
+**修法**：视频也清掉占位行（`lines.clear()`）；`ShowWindow` 前 `qlr_platform::window::fill_client_black(hwnd)` 先涂黑客户区；`crates/qlr-app/src/app/chrome.rs` 在 `current_kind()==Video` 且首帧未到时也整窗画黑底+细进度条，不露白。
+**数字**：`_bench\blankcheck.ps1` 首采样 `white=0% black=97%`；`cargo test` 499 passed；`verify-media.ps1` 16 PASS。
+
+## #226 视频预览整体切 alhazen-core：`Player` 必须定时拉 `current_frame()`，帧是 Arc 零拷贝
+
+**背景**：1.15.9 按用户决定去掉 MF，改用 `alhazen-core 0.7.3`（features `native`/`media-foundation`/`audio-output`/`native-aac`）统一解码与出声。
+**要点**：`Player::open(Source, PlayerConfig{audio_output:Default, frame_formats:vec![FrameFormat::Bgra], autoplay:false,..})` 后要显式 `play()`；`current_frame()` 返回 `VideoFrame::Bgra{width,height,bgra:Arc<[u8]>,pts}`，只在**有新帧**时上屏（用 `ts_ms` 变化判重），不要每 tick 重画同一帧。`position()/duration()/has_audio()/seek()/pause()/set_volume()` 直接映射。封成 `crates/qlr-platform/src/video.rs::VideoPlayer`，`Frame.bgra` 是 `Arc<[u8]>`，`video_paint` 直接借 `&frame.bgra`，不复制。
+**坑**：构建需要 `nasm` 在 PATH（libav 汇编）；`rust-version` 别抬到 1.92（会触发无关 crate 的 clippy MSRV lint），保持 1.85，构建机 Rust 1.99 可满足。
+
+## #227 旧 `AUDIO_OUT` 日志断言在 alhazen 下失效 → 视频出声改用 `音轨=true`
+
+**症状**：切 alhazen 后 `verify-media.ps1` 报 `视频有声音（WASAPI 已打开）FAIL` 且 `视频画面在动 FAIL 差异采样点 0`。
+**根因**：alhazen 内置音频不再打 `AUDIO_OUT 打开 …`；旧断言 `Wait-Log` 白等满 3s，3s 短片已播到片尾，两张截图都停在末帧所以“画面在动”也 FAIL。
+**修法**：`scripts/verify-media.ps1` 改为 `Check "视频有声音（检测到音轨）" (Wait-Log "VIDEO 播放 .*音轨=true" 3000)`；断言即时返回后立刻截图。修后 **16 PASS / 0 FAIL / 0 SKIP**。
+
+## #228 视频暂停后的“冻结”验证要排除顶栏 toast，否则截图像素会误判
+
+**症状**：暂停后两次截图文件哈希不同，疑似没冻住。
+**根因**：暂停瞬间顶栏会画 `暂停` toast（会淡出），画面区其实是静止的；整图哈希把 toast 差异算进去。
+**修法**：探针比较时裁掉顶栏（y>30）和底部条（h-24），只比画面区；实测暂停两帧改像素 **0/1404676**，播放/续播各约 6%。`_bench/alhazen-keys.ps1` 即按此口径。
+
+## #229 `SetTimer` 最小约 15.6ms，视频 60fps 必须用 winmm `timeSetEvent`
+
+**症状**：视频逻辑上按帧时间戳推进，但实际只贴到 50–53fps（60fps 素材轻微丢帧）。
+**根因**：`SetTimer` 受系统时钟节拍限制，最小间隔约 15.6ms（`timeBeginPeriod(1)` 也压不到 4ms）；`VIDEO_TICK_MS=4/8` 实际触发只有 ~64Hz/15.6ms，60fps 需要 16.67ms 一帧，抖动就丢。
+**修法**：`crates/qlr-platform/src/video.rs` 用 `timeSetEvent(4, 0, cb, 0, TIME_PERIODIC | TIME_KILL_SYNCHRONOUS)`，回调里 `PostMessageW(hwnd, WM_TIMER, WPARAM(timer_id), 0)`；app 侧 `start_frame_pacer` / `stop_frame_pacer` 成对，`Drop`/暂停/结束时务必 `timeKillEvent` + `timeEndPeriod(1)`。
+**数字**：`VIDEO TICK 250Hz`，1080p60 实测 **59.9–60.0fps**，CPU 0.82 核。
+
+## #230 alhazen-core 0.7.3 在用户 1080p 素材上：画面暗约 3× + 底部 ~72 行绿条 + 仅 50fps
+
+**症状**：1.15.9/1.15.9 用 alhazen-core 解码，用户 1920x1080 h264 60fps 文件整体偏暗、底部约 72 行（H=1008/1080）发绿；同文件 1.15.9（MF `IMFSourceReader`）颜色、亮度、帧率均正确。
+**根因**：alhazen 自建 MFT + 自家 `yuv_to_bgra`/color 路径在该素材上输出错误（POC 单测同一帧比 ffmpeg 低约 3×，YUV 平面本身底部也带绿）；初步判断其 native/software 转换或 stride/height 对齐 bug，非我们 app 层。
+**修法/决定**：视频解码回退 `qlr-render::media::FrameStream`（MF RGB32/NV12），保留 `VideoFeed` 后台队列 + WASAPI + 挂钟音画时钟；alhazen 依赖保留在 workspace 但不再被 qlr-app 使用。
+**数字**：1.15.9 截图 `_bench\media\v177-big.png` 正确；1.18 `_bench\media\v179-big.png` 暗+绿；回退后 60fps、CPU 0.82 核、verify-media 16 PASS。
+
+## #231 mpv 子窗口必须在父窗口「尺寸就位」后再建
+
+**症状**：接入 libmpv 后日志一直只有 `VIDEO 播放 …`（MF），没有 `VIDEO 播放(mpv)`，且没有任何 warn。
+**根因**：`show.rs` 在 `show_at` 之前调 `start_video`，此时隐藏的多媒体窗客户区仍是 0×0；`start_video_mpv` 用 `window::video_picture_area(content)` 得到空矩形后直接 `return false`（静默），于是回退 MF。
+**修法**：`start_video` 前先 `window::set_client_size(preview_hwnd, rect.w, rect.h)`（无边框 popup 客户区=整窗）；`show_at` 会再设一次同样尺寸，无害。
+**数字**：修后日志立即出现 `VIDEO 播放(mpv) ... 子窗口 HWND(0x...)`。
+
+## #232 播放动作判据必须同时包含 `s.mpv`
+
+**症状**：mpv 视频能播，但空格/暂停、←→ seek、↑↓ 音量、点底部进度条全无反应；日志无 `VIDEO(mpv) 暂停/定位`。
+**根因**：`boot.rs`（WM_LBUTTONDOWN 进度条点击、WM_KEYDOWN 兜底）、`input.rs`（滚轮/切换保护）、`media.rs`（`paint_audio_now` 转视频）里判据写的是 `s.video.is_some()`；mpv 路径状态在 `s.mpv`，判据全部为假。
+**修法**：全部改为 `s.video.is_some() || s.mpv.is_some()`；进度条 seek 的 `duration_ms` 取 `s.video` 或 `s.mpv` 任一。
+**数字**：修后 `mpvkeys.ps1`：暂停两帧时间码均 2.812s、续播→6.567s、→ 键 6.567s、点 75% → 30.318s。
+
+## #233 libmpv 是随包 123 MB 的 DLL，pack 脚本必须显式复制
+
+**症状**：本地 `target\release` 能播（dll 在 `_bench\mpv\dev`），但打出来的绿色包没有 `libmpv-2.dll`，用户机器上视频静默回退 MF（无声音）。
+**根因**：`scripts/pack.ps1` 原来只复制 `qlrust.exe` + `pdfium.dll` + 插件。
+**修法**：`pack.ps1` 加 `-MpvDll` 参数，默认在 `..\_bench\mpv\dev\libmpv-2.dll` / `_bench\mpv\dev\libmpv-2.dll` 找，找到复制为 `libmpv-2.dll`，找不到只 warning（视频回退 MF）。
+**数字**：`libmpv-2.dll` 123,267,584B；含它后发布 zip 约 46 MB。
+
+## #234 Windows 自编译精简 libmpv（MSYS2 + mpv-build）
+
+**症状**：想让 `libmpv-2.dll` 从 117.6MB 瘦身；裸编 mpv 0.42 连续失败。
+**根因与修法**（逐条）：
+1. `ccache: Permission denied` → `export CCACHE_DISABLE=1; export CCACHE_DIR=<workspace>\_bench\ccache`。
+2. `No module named 'jinja2'`（libplacebo `tools/glsl_preproc/main.py`）→ `pacman -S mingw-w64-x86_64-python-jinja mingw-w64-x86_64-python-mako`（包名不是 `python-jinja2`）。
+3. `mpv 0.42` 强制依赖 `libass` 与 `libavfilter`（`meson.build:1068` 等）→ 必须编 libass（autoconf/automake/libtool），ffmpeg 不能 `--disable-avfilter`。
+4. `ffmpeg --disable-postproc` 报 unknown option（新版移除）→ 删掉。
+5. `d3d11` 需要 shaderc **且** spirv-cross（`mpv/meson.build:1068-1072`）→ `-Dshaderc=enabled`，并静态编 spirv-cross。
+6. `spirv_cross_c.h` 找不到：自定义 pc `prefix=/mingw64` 生成 `-I/mingw64/...` 在 Windows gcc 下无效 → `C_INCLUDE_PATH=<msys>\mingw64\include;<msys>\mingw64\include\spirv_cross`。
+7. 静态 spirv-cross 只给 `-lspirv-cross-c` 链接大量 undefined → pc 的 Libs 聚合 `-lspirv-cross-c -lspirv-cross-core -lspirv-cross-cpp -lspirv-cross-glsl -lspirv-cross-hlsl -lspirv-cross-msl -lspirv-cross-reflect -lspirv-cross-util -lstdc++`。
+8. `mpv_options` 用 PowerShell 写会带 CRLF，meson 把 `release\r` 当非法值 → **必须 LF**。
+
+**数字**：strip 后 48.2MB→35.27MB；发行 zip 22.1MB；解压 50.1MB。
+
+## #235 "多条顶栏/多条进度条"先别改渲染，先数窗口
+
+**症状**：用户截图里一个视频预览窗出现多条标题栏和进度条叠在一起，像渲染递归。
+**根因**：`_bench\wincount.ps1` 数到只有 1 个 `QLRust.PreviewWindow`；`userfile-screen.png` 单窗口干净——用户预览的 mp4 本身是**旧 bug 的屏幕录制**，画面里的多条就是录像内容。
+**修法/教训**：遇到"重复 UI"先 `EnumWindows` 数窗口 + `CopyFromScreen` 看真实桌面，再怀疑绘制代码；不要被内容里的录像骗了。真正的 bug 是播完不关、空格不能切换、无焦点。
+
+## #236 视频打开后空格失效是 `on_hotkey_view` 先吃掉了
+
+**症状**：视频打开后按空格无法切换到资源管理器里新选中的文件。
+**根因**：`input.rs::on_hotkey_view` 在 `playback_active()` 时无条件把 `0x20/0x50` 变成播放/暂停并 `return true`，`on_hotkey_toggle` 永远收不到。
+**修法**：`vk==0x20` 且 `video_selected_differs()`（资源管理器选中项 ≠ 当前 `last_path`）时返回 `false` 继续往下走；`on_hotkey_toggle` 的早退条件同步加 `!video_selected_differs()`。
+
+## #237 mpv 播放时父窗口别每帧整窗 repaint
+
+**症状**：视频播放"本身也很卡"。
+**根因**：mpv 自己渲染画面，父窗口 50ms 一次的 `chrome::repaint` 会整窗重绘，和子窗口 D3D 合成抢带宽。
+**修法**：新增 `window::paint_video_progress(hwnd,pos,dur)` 只刷底部 12px 进度条；真机 CPU 1.3%、内存 112MB、开窗 69ms。
+
+## #238 视频进度条点击先于"拖边改大小"判定
+
+**症状**：点视频底部进度条（尤其左右两端）不跳转、没反应。
+**根因**：进度条贴在客户区最底 12px，正好落在 `WM_LBUTTONDOWN` 的拖边热区内；代码先判 `edges_at()`，命中的点击被当成"改大小"吞掉，后面的进度条分支永远到不了。
+**修法**：在 `boot.rs::WM_LBUTTONDOWN` 里把"视频进度条命中 → `video_seek_to`"提到 `edges_at()` **之前**（紧跟 `scrollbar_drag_at`）；命中区用整条 `bar.left..bar.right`（含 `VIDEO_BAR_PAD`）。真机 `2025_12_20 14_40_20.mp4`：点 25% → 3980ms、点最左 x=3 → 133ms，`VIDEO(mpv) 定位` 均正常。
+
+## #239 播放键旁听要给"前台=资源管理器"放行
+
+**症状**：视频预览打开后，鼠标不在预览窗上时按 ←/→ 快退快进无效。
+**根因**：`hotkey.rs` 的播放键分支原为 `toggle → ours||cursor||shell`，但方向键只允许 `ours||cursor`；预览窗不抢焦点，光标在资源管理器上时方向键被放行给资源管理器。
+**修法**：播放键（空格/P/方向键）统一 `allowed = ours || cursor || shell`；`MEDIA_KEYS` 只在音视频预览开着时为真，不影响普通资源管理器导航。`WM_KEYDOWN` 内部路径另测：右键 6469→9472、左键 6475→3472 正常。
+
+## #240 "前台资源管理器没有选区"时枚举所有 browser 兜底
+
+**症状**：点预览顶栏 × 关闭后，再按空格"预览不了任何文件"，日志 `HOTKEY ... source=none count=0`。
+**根因**：`selection::current_selection()` 只查 `GetForegroundWindow()` 对应的 browser；× 关窗后焦点可能落到**另一个没有选区的资源管理器窗口**，真正有选区的窗口在后台。
+**修法**：`query_shell(前台)` 为空且前台是 shell 类时，`collect_browsers` 枚举所有 browser，取第一个 `paths_from_browser` 非空的选区并 `remember_browser`，返回 `Source::Tab`；日志 `前台 {:?} 无选区，回退到 browser ...`。
+**后续（#242）**：这段只留在严格 `current_selection()` 里；空格热键改用 `current_selection_for_hotkey()` 的"同一窗口最近选区"记忆，避免跟随线程/预热拿旧选区。
+**2026-12-13 修正（#248）**：枚举所有 browser 的兜底已从严格 `current_selection()` 移到 `current_selection_for_hotkey()`（只给空格热键）；严格函数不再枚举其它窗口，否则跟随线程会把别的窗口的选区当成当前选中。
+
+## #241 mpv 的 duration 刚 open 可能是 0，必须在 tick 里补问
+
+**症状**：部分视频进度条不动、点进度条 seek 目标算成 0。
+**根因**：`MpvPlay.duration_ms` 只在 `start_video` 里问一次；大文件/慢盘上 `mpv_get_property("duration")` 在 open 后立即返回 0。
+**修法**：`media.rs::video_tick` 的 mpv 分支每 tick 若 `duration_ms == 0` 就 `m.player.duration_ms()` 补问一次。真机 `big40.mp4`（2.7GB）此路径仍 0，但用户常规 15.9s 文件 `时长 15919ms` 正常、点击/快捷键 seek 全部生效。
+
+## #242 选区兜底不能污染跟随线程
+症状：点 × 关窗后按空格打不开任何文件；或反过来，空格总弹旧文件、跟随轮询每 90ms 把旧选区当"当前选中"。
+根因：`current_selection()` 同时服务热键、跟随轮询、投机预热；在其中用 `LAST_SELECTION`/枚举所有 browser 兜底，会把没有选区的资源管理器也返回旧文件。
+修法：严格函数只认真实选区（空就空）+ `GetFocusedItem` 焦点项；另开 `current_selection_for_hotkey()` 只给空格热键，`LAST_SELECTION` 带 `root_key(前台)` 且 5 分钟内才算。（2026-12-13 #248：严格函数里残留的「枚举所有 browser」兜底也一并删掉。）`Win32_UI_Shell_Common` feature 提供 `IFolderView::Item`、`SHGetPathFromIDListW`。
+数字：无选区时热键 `source=remembered` 能重开同一视频；跟随线程不再出现 `回退到最近一次选区`。
+
+## #243 视频不要再回退 MF
+症状：同一台机器上视频"音画不同步/进度条点击异常快进/首帧延迟/渲染失真"，换个 exe 又好了。
+根因：`start_video` 在 `libmpv` 不可用（多为漏拷 `libmpv-2.dll`）时静默回退 Media Foundation；MF 在部分片源上就是上述四个症状，排查时很容易误判成"改坏了"。
+修法：删除视频 MF 回退，`start_video` 只调 `start_video_mpv`；失败就 `log_error` + 顶栏提示缺 DLL。MF 的 `VideoFeed` 解码线程一并删除，`VideoPlay.feed` 仅保留不构造的占位类型。
+数字：缺 DLL 日志为 `VIDEO 无法播放：libmpv 不可用且已禁用 MF 回退`；完整目录里为 `VIDEO 播放(mpv)`。
+
+## #244 compact 模式下内容区必须用整个客户区
+症状：开启「顶栏自动隐藏」后，视频顶部仍有一条 30px 黑边。
+根因：内容区仍是「客户区 − chrome_height」算出来的，窗口尺寸里也预留了顶栏。
+修法：`chrome_compact()` 为真时 `content` 直接取整个 client rect；`window_size_for` 的 `chrome_reserve` 置 0；`media_window_size` 新增 `chrome_h` 参数并由调用方按设置传 0 或 `chrome_height()`。
+数字：big40.mp4 真机截图视频从 y=0 铺满整窗（1589×906），鼠标进顶部才出现 30px 顶栏。
+
+## #245 视频窗口的置顶会被 `show_at` 覆盖，判定还要认 libmpv 字段
+
+**症状**：预览视频时窗口没锁在最前端，点别的窗口就被盖住。
+**根因**：`start_video` 里 `set_topmost(true)` 置过顶，但 `show.rs` 紧接着 `window::show_at(...)` 按 `config.topmost` 走 `HWND_NOTOPMOST` 覆盖掉；而且补判定的代码只写 `s.video.is_some()`——那是 MF 后端的字段，libmpv 路径用 `s.mpv`，恒为 `None` → 永不置顶。
+**修法**：`show_at` **之后**再 `window::set_topmost(preview_hwnd.raw(), true)`，条件 `s.video.is_some() || s.mpv.is_some()`。
+**数字**：真机 `DIMS compact/hover window=1589x906 client=1589x906 topmost=True`，两态都置顶。
+
+## #246 mpv 只 `terminate` 不会立刻断声
+
+**症状**：关掉预览窗（× / 空格 / Esc）后，视频声音还在继续响。
+**根因**：`stop_video()` 直接 drop `MpvPlay` → `mpv_terminate_destroy` 只停播放器线程，音频输出线程关得晚。
+**修法**：`qlr-platform/src/mpv.rs` 加 `MpvPlayer::stop_playback()`（`command(["stop"])` + `set_property("pause","yes")`），`stop_video()` 在 drop **之前**先调，`Drop` 里 terminate 前也补一次。
+**数字**：发 `WM_QLR_ESCAPE` 后 `after-hide visible=False`、子窗口全销毁，日志 `VIDEO 停止并释放播放器` + `MPV stop_playback: stop rc=0 pause=true`。
+
+## #247 顶栏浮出不能重设 mpv 子窗口尺寸，只能裁区域
+
+**症状**：开启「顶栏自动隐藏」后，鼠标移到顶部浮出顶栏时，视频画面整体缩小并出现左右黑边。
+**根因**：浮出时按 `chrome_rects().content` 重设 mpv 子窗口 rect，mpv 会按新尺寸重新渲染 → 缩放 + 黑边。
+**修法**：自动隐藏开启时子窗口**始终铺满客户区**；顶栏浮出只用 `window::set_child_clip_top(hwnd, top)`（`CreateRectRgn(0, top, rc.right, rc.bottom)` + `SetWindowRgn`，`top<=0` 清区域；`SetWindowRgn` 失败/区域未过户时自己 `DeleteObject`）裁掉顶部 `chrome_height()`。`MpvPlay.clip_top` 记住上次值，只在变化时重设；`input.rs::video_zoom` 自动隐藏时 `content = rc`、`chrome_h = 0`，避免窗口高度重复计入顶栏。
+**数字**：`KID hover` 两态子窗口均 `1589x894`；像素统计 `videoCols=0..1588`、`videoRows=40..903`；`compact` 顶部 30 行 mean=125.6 sd=58.7（画面），`hover` mean=39.9 sd=35.3（顶栏覆盖）。
+
+## #248 跨窗口选区兜底只能给空格热键，跟随线程/预热一律不许
+
+**症状**：预览图片时按空格，预览会跳到**另一个资源管理器窗口**里选中的视频；日志里每 ~90 ms 一条 `前台 "CabinetWClass" 无选区，回退到 browser 0x… 的选区（1 项）`。
+**根因**：`qlr-platform/src/selection.rs::current_selection()`（`selection.rs:172-216`）在 `query_shell(前台)` 为空且前台是 shell 类时 `collect_browsers` 枚举**所有** browser 取第一个非空选区（`Source::Tab`）。这个函数同时服务跟随线程（`qlr-app/src/app/show.rs:67`）、投机预热（`qlr-app/src/app/render.rs:1522`）、`--probe-selection`（`qlr-app/src/app/boot.rs:80`）→ 前台没选区时预览自己跳到别的窗口的文件。#240/#242 只把 `LAST_SELECTION` 记忆搬去热键，枚举那段还留在严格函数里。
+**修法**：`current_selection()` 删掉跨窗口枚举，只认前台窗口自己的选区；枚举搬进 `current_selection_for_hotkey()`（`selection.rs:222` 起），顺序＝严格选区 → 兜底1 枚举其它 browser（`Source::Tab`，日志 `热键兜底：前台 {:?} 无选区，改用 browser 0x{:X} 的选区（{} 项）`）→ 兜底2 `last_selection_fresh(root_key(fg).0)`（`Source::Remembered`）。
+**数字**：`_bench/spacefix.ps1` 同脚本对照——修复版 S1/S2/S3 全 PASS（S2 跟随切换=False、跨窗口兜底=False）；1.15.9 基线 S2 FAIL（每 ~90 ms 兜底日志）。S3 `HOTKEY vk=0x20 fg=CabinetWClass … source=tab count=1` 证明 × 关窗后空格兜底没回归。
+**教训**：一个「兜底」函数被多条链路共用时，宽松兜底必须按调用方拆函数，不能靠调用方自觉；断言要看「兜底有没有触发」的日志，不能只看「有没有跳转」——不支持的选中项（如目录）会把 bug 掩盖成 PASS。

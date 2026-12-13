@@ -41,7 +41,7 @@
 | 能出窗的夹具 | **17 / 18** | 14 / 18 |
 | 支持的扩展名 | 123 | **416（29 种语言）** |
 | 字体预览 | 不支持 | **支持（DirectWrite 样本页）** |
-| 视频声音 | **有（WASAPI 共享模式 + MF 解码）** | 有 |
+| 视频声音 | **有（libmpv 内嵌渲染 + 自带音频输出，音画同步）** | 有 |
 | 表格 xlsx（本机实测） | **内置原生渲染，不需要装 Office**（23,167 格的真实表：解析 17.6 ms、首帧 23 ms、宿主 +6 MB） | 未装 `OfficeViewer-Native` → 打不开 |
 | 文档 docx（本机实测） | **内置原生分页 + 连续纵向滚动，不需要装 Office**（47 页报告：解析 8–10 ms、峰值常驻 ~11 MB；中文合同 1–2 ms / 8.7 MB；图片重文档懒解码后 1 ms / 6.7 MB，旧 430–440 ms / 36 MB） | 未装 `OfficeViewer-Native` → 打不开 |
 | 演示文稿 pptx（本机实测） | **内置原生分页 + 连续纵向滚动 + 原生图表自绘，不需要装 Office**（31 页提案：解析 8 ms；62 MB 演示 37 ms 且 3 个图表可显示；峰值常驻 ~8–13 MB） | 未装 `OfficeViewer-Native` → 打不开 |
@@ -89,6 +89,7 @@ pwsh -NoProfile -File "%LOCALAPPDATA%\Programs\QLRust\uninstall.ps1"   # 卸载�
 - **[PDFium](https://pdfium.googlesource.com/pdfium/)**（BSD-3-Clause）：PDF 光栅化，运行时动态加载，本仓库不分发该 DLL。
 - **[windows-rs](https://github.com/microsoft/windows-rs)**（MIT OR Apache-2.0）：Win32 / COM / Direct2D / Media Foundation 绑定。
 - **Rust 社区**：本项目零第三方 GUI/运行时依赖，全部靠 std + `windows-rs` 完成，受益于社区里关于 GDI/Direct2D/Media Foundation 的经验帖。
+- **libmpv**（`libmpv-2.dll`，随绿色包提供，1.15.9 起为按预览需求精简自编译并 strip 的 33.7 MB 版本，含 H.264/HEVC/VP9 软硬解与 AAC/MP3/Opus/AC3/EAC3/PCM 音频；不含 VP8/AV1/MPEG4/VC1/FLAC 等，遇到可换完整版 DLL）：视频内嵌解码/渲染/音频/音画同步；缺失时自动回退 Media Foundation 取帧（无声音）。
 - Windows 平台上那些"没有好文档"的部分（`IPreviewHandler` 的输入同步呼叫限制、`CreateSvgDocument` 的能力边界、MCI 的路径怪癖）都是靠实测 + 踩坑记录磨出来的，清单见 [CONVENTIONS](docs/dev/CONVENTIONS.md)。
 
 ## 许可

@@ -1,4 +1,4 @@
-//! WASAPI 共享模式音频输出（1.16.0：让视频出声）。
+//! WASAPI 共享模式音频输出（1.15.9：让视频出声）。
 //!
 //! 为什么不是 MCI：本机 MCI 打不开 mp4（`type mpegvideo` → MCIERROR=277，见 CONVENTIONS
 //! #144），视频只能走 Media Foundation 解帧；出声就得自己解码 + 自己推给声卡。这里用

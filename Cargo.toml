@@ -27,6 +27,17 @@ qlr-platform = { path = "crates/qlr-platform" }
 qlr-render = { path = "crates/qlr-render" }
 qlr-plugin-api = { path = "crates/qlr-plugin-api" }
 
+# 1.15.9：视频解码回退 Media Foundation（修 1.15.9/1.15.9 alhazen 发暗+绿条+50fps），
+#         保留帧队列/WASAPI 音画时钟；winmm 4ms 高精度取帧定时器稳 60fps。
+# 1.15.9：视频预览解码/音频全平台引擎（GPU 解码 + 帧队列 + 音画时钟）。
+# 只取预览所需子集；不启用 HLS/HTTP/DRM 等。版本 pin 死，升级要单独回归。
+alhazen-core = { version = "=0.7.3", default-features = false, features = [
+    "native",
+    "media-foundation",
+    "audio-output",
+    "native-aac",
+] }
+
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libloading = "0.8"
@@ -61,7 +72,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
-    # 1.16.0：WASAPI 音频输出（IMMDevice::Activate 的 PROPVARIANT 参数、设备格式子类型）。
+    # 1.15.9：WASAPI 音频输出（IMMDevice::Activate 的 PROPVARIANT 参数、设备格式子类型）。
     "Win32_Media_KernelStreaming",
     # 1.7.8：音频播放控制（`mciSendStringW`，winmm）。
     "Win32_Media_Multimedia",

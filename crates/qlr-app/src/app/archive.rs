@@ -448,6 +448,8 @@ pub(crate) fn paint_archive(hwnd: HWND) {
         toast: toast.as_deref(),
         pinned,
         zoom: false,
+        compact: super::chrome::chrome_compact(),
+        overlay: super::chrome::chrome_overlay(),
     };
     // 滚动条（1.7.3）：`paint_overlays` 里的那条按 `scroll_info()`（文本行/PDF 页）算，
     // 压缩包的"内容单位"是展平后的行，所以单独画一条；并和列表内容画进同一块内存 DC、

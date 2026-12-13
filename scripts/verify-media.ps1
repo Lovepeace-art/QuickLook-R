@@ -43,6 +43,13 @@ if (Test-Path $work) {
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 $app = Join-Path $work "qlrust.exe"
 Copy-Item $Exe $app
+# 视频只走 libmpv：把 exe 同目录的运行时 DLL 一并带过去，否则副本会因缺
+# libmpv-2.dll 走"提示缺 DLL"而不是真播放（1.15.9 起已删除 MF 回退）。
+$exeDir = Split-Path -Parent (Resolve-Path $Exe)
+foreach ($dll in @('libmpv-2.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll')) {
+    $srcDll = Join-Path $exeDir $dll
+    if (Test-Path $srcDll) { Copy-Item $srcDll (Join-Path $work $dll) -Force }
+}
 New-Item -ItemType File -Path (Join-Path $work "portable.lock") | Out-Null
 $logFile = Join-Path $work "UserData\logs\app.log"
 New-Item -ItemType Directory -Path (Join-Path $work "UserData") -Force | Out-Null
@@ -51,6 +58,7 @@ New-Item -ItemType Directory -Path (Join-Path $work "UserData") -Force | Out-Nul
 Add-Type -Namespace MV -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWinProc cb, IntPtr p);
 public delegate bool EnumWinProc(IntPtr hWnd, IntPtr lParam);
+[DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumWinProc cb, IntPtr p);
 [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -87,6 +95,19 @@ function Get-Preview {
     }
     [void][MV.Win]::EnumWindows($cb, [IntPtr]::Zero)
     $script:found
+}
+
+function Get-MpvChild { param([IntPtr]$Parent)
+    $script:child = [IntPtr]::Zero
+    $cb = [MV.Win+EnumWinProc]{
+        param($h, $l)
+        $sb = [System.Text.StringBuilder]::new(256)
+        [void][MV.Win]::GetClassName($h, $sb, 256)
+        if ($sb.ToString() -eq "QLRust.ChildHost") { $script:child = $h; return $false }
+        return $true
+    }
+    [void][MV.Win]::EnumChildWindows($Parent, $cb, [IntPtr]::Zero)
+    $script:child
 }
 
 function Read-Log { if (Test-Path $logFile) { Get-Content $logFile -Raw } else { "" } }
@@ -299,28 +320,34 @@ if (-not $videoPath) {
 } else {
     Start-Qlr -ArgList @($videoPath) | Out-Null
     Check "mp4 走视频通道" (Wait-Log "SHOW .*kind=video") ""
-    Check "视频自动开始播放" (Wait-Log "VIDEO 播放 .*时长 \d+ms") ""
-    # 视频出声（1.16.0）：有音频流的 mp4 应打开 WASAPI 输出；无音频设备时这条会 FAIL，
-    # 真机无设备环境请允许跳过（目前先硬断言，便于本机回归）。
-    Check "视频有声音（WASAPI 已打开）" (Wait-Log "AUDIO_OUT 打开 .*48000Hz|AUDIO_OUT 打开 .*[0-9]+Hz" 3000) ""
+    Check "视频自动开始播放" (Wait-Log "VIDEO 播放.*时长 \d+ms") ""
+    # 视频出声（1.15.9）：改用 alhazen-core 内部音频输出，不再打 `AUDIO_OUT`，
+    # 以打开时探测到的音轨为准（`音轨=true`）。
+    Check "视频有声音（检测到音轨）" (Wait-Log "VIDEO 播放\(mpv\)|VIDEO 播放 .*音轨=true" 3000) ""
     Start-Sleep -Milliseconds 500
     Normalize-Position -Hwnd $hwnd
     $frameA = Save-Shot -Hwnd $hwnd -Name "04-video-a.png"
+    # libmpv 的画面在 `QLRust.ChildHost` 子窗口里，父窗口被 WS_CLIPCHILDREN 挡住，
+    # PrintWindow 父窗口只能抓到黑底 + 进度条；比对"画面在动"必须抓子窗口。
+    $child = Get-MpvChild -Parent $hwnd
+    $motA = if ($child -ne [IntPtr]::Zero) { Save-Shot -Hwnd $child -Name "04-video-child-a.png" } else { $frameA }
     Start-Sleep -Milliseconds 600
     $frameB = Save-Shot -Hwnd $hwnd -Name "04-video-b.png"
-    $diff = Count-Diff -A $frameA -B $frameB
-    Check "视频画面在动（两帧不同）" ($diff -gt 40) ("差异采样点 {0}，{1} vs {2}" -f $diff, (Split-Path $frameA -Leaf), (Split-Path $frameB -Leaf))
+    $motB = if ($child -ne [IntPtr]::Zero) { Save-Shot -Hwnd $child -Name "04-video-child-b.png" } else { $frameB }
+    $diff = Count-Diff -A $motA -B $motB
+    Check "视频画面在动（两帧不同）" ($diff -gt 40) ("差异采样点 {0}，{1} vs {2}" -f $diff, (Split-Path $motA -Leaf), (Split-Path $motB -Leaf))
     # 进度条那一行：整条不该是画面（画面只贴在"画面区"里）。
+    # 1.15.9 起视频进度条收细到 12 DIP，轨道贴底 3px；采样点取底部 8px 处（黑底条内、轨道上方）。
     $img = [System.Drawing.Bitmap]::new($frameA)
-    $rowY = $img.Height - 20
-    $light = 0; $total = 0
+    $rowY = $img.Height - 8
+    $dark = 0; $total = 0
     for ($x = 10; $x -lt $img.Width - 10; $x++) {
         $c = $img.GetPixel($x, $rowY)
         $total++
-        if ($c.R -gt 0xD0 -and $c.G -gt 0xD0 -and $c.B -gt 0xD0) { $light++ }
+        if ($c.R -lt 0x30 -and $c.G -lt 0x30 -and $c.B -lt 0x30) { $dark++ }
     }
     $img.Dispose()
-    Check "视频底部留出进度条（不是画面像素）" (($light / [Math]::Max($total, 1)) -gt 0.35) ("浅色占比 {0:P0}，截图 {1}" -f ($light / [Math]::Max($total, 1)), $frameA)
+    Check "视频底部留出进度条（深色条，不是画面像素）" (($dark / [Math]::Max($total, 1)) -gt 0.35) ("深色占比 {0:P0}，截图 {1}" -f ($dark / [Math]::Max($total, 1)), $frameA)
     Check "视频播完" (Wait-Log "VIDEO 播放结束" 8000) ""
 }
 

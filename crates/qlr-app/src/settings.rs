@@ -91,6 +91,8 @@ enum Row {
     ContentScale,
     /// 文件被外部改动时自动重载（点一下开/关）。写回 `Config::auto_reload`。
     AutoReload,
+    /// 顶栏自动隐藏（2026-12-13）：鼠标移到窗口顶部才显示顶栏。写回 `Config::auto_hide_chrome`。
+    AutoHideChrome,
     /// 开机自动启动（点一下开/关）。写回 `Config::auto_start`，即时增删注册表 Run 项。
     AutoStart,
     /// 某个已加载插件（按下标索引 `qlr_core::plugins::host().plugins()`）。点一下切换启用/禁用。
@@ -222,6 +224,8 @@ fn sections_with(query: &str) -> Vec<Section> {
             ),
             Row::AutoReload,
             Row::Note("预览的文件被外部改动时自动重新加载（800 ms 轮询；默认关）。"),
+            Row::AutoHideChrome,
+            Row::Note("顶栏自动隐藏：鼠标移到窗口顶部才显示顶栏，平时预览内容铺满整窗（下次打开预览生效）。"),
         ],
     });
 
@@ -359,6 +363,8 @@ struct Ui {
     content_scale: u32,
     /// 文件被外部改动时自动重载；保存时写回 `Config::auto_reload`。
     auto_reload: bool,
+    /// 顶栏自动隐藏（2026-12-13）；保存时写回 `Config::auto_hide_chrome`。
+    auto_hide_chrome: bool,
     /// 开机自动启动；保存时写回 `Config::auto_start` 并即时增删注册表 Run 项。
     auto_start: bool,
     /// 当前显示的分类（左栏选中项的下标，2026-11-23 两栏布局）。
@@ -400,6 +406,7 @@ pub fn open(host: HWND, config: &Config) {
                     ui.hotkey_enabled = config.hotkey_enabled;
                     ui.content_scale = config.content_scale_percent;
                     ui.auto_reload = config.auto_reload;
+                    ui.auto_hide_chrome = config.auto_hide_chrome;
                     ui.auto_start = config.auto_start;
                     ui.section = ui.section.min(sections().len().saturating_sub(1));
                     ui.scroll = 0;
@@ -456,6 +463,7 @@ fn create(host: HWND, config: &Config, path: PathBuf) -> windows::core::Result<(
             hotkey_enabled: config.hotkey_enabled,
             content_scale: config.content_scale_percent,
             auto_reload: config.auto_reload,
+            auto_hide_chrome: config.auto_hide_chrome,
             auto_start: config.auto_start,
             section: 0,
             scroll: 0,
@@ -649,6 +657,13 @@ fn paint(hwnd: HWND) {
                     Row::AutoReload => out.push((
                         "    自动重载".to_string(),
                         if ui.auto_reload { "开" } else { "关" }.to_string(),
+                        window::TextStyle::Normal,
+                        window::TextStyle::Code,
+                        false,
+                    )),
+                    Row::AutoHideChrome => out.push((
+                        "    顶栏自动隐藏".to_string(),
+                        if ui.auto_hide_chrome { "开" } else { "关" }.to_string(),
                         window::TextStyle::Normal,
                         window::TextStyle::Code,
                         false,
@@ -1005,6 +1020,21 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
             window::invalidate(hwnd);
             return;
         }
+        // 顶栏自动隐藏：点一下开/关（下一次打开预览生效）。
+        Row::AutoHideChrome => {
+            UI.with(|cell| {
+                if let Some(ui) = cell.borrow_mut().as_mut() {
+                    ui.auto_hide_chrome = !ui.auto_hide_chrome;
+                    ui.editing = None;
+                    ui.message = Some(format!(
+                        "顶栏自动隐藏：{}",
+                        if ui.auto_hide_chrome { "开" } else { "关" }
+                    ));
+                }
+            });
+            window::invalidate(hwnd);
+            return;
+        }
         // 开机自启：点一下开/关，保存时立即增删 HKCU Run 项。
         Row::AutoStart => {
             UI.with(|cell| {
@@ -1343,6 +1373,7 @@ fn save_and_close(hwnd: HWND) {
             ui.hotkey_enabled,
             ui.content_scale,
             ui.auto_reload,
+            ui.auto_hide_chrome,
             ui.auto_start,
         ))
     });
@@ -1362,6 +1393,7 @@ fn save_and_close(hwnd: HWND) {
         hotkey_enabled,
         content_scale,
         auto_reload,
+        auto_hide_chrome,
         auto_start,
     )) = saved
     else {
@@ -1381,6 +1413,7 @@ fn save_and_close(hwnd: HWND) {
     config.hotkey_enabled = hotkey_enabled;
     config.content_scale_percent = content_scale;
     config.auto_reload = auto_reload;
+    config.auto_hide_chrome = auto_hide_chrome;
     config.auto_start = auto_start;
     match config.save(&path) {
         Ok(()) => {

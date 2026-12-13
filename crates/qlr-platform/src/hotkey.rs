@@ -118,6 +118,31 @@ static KEY_DOWN: AtomicBool = AtomicBool::new(false);
 /// 预览窗是否开着。翻页键只在开着的时候才需要被观测（否则会白占钩子回调）。
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// 播放控制键是否"全局生效"（1.15.9）。
+///
+/// 预览窗是 `WS_EX_NOACTIVATE`，空格/方向键只能靠这个低级钩子旁听。只有预览开着、
+/// 且当前确有音频/视频在播（app 侧 `sync_media_keys`）时才设为真；否则绝不抢别人的键。
+static MEDIA_KEYS: AtomicBool = AtomicBool::new(false);
+
+/// 当前按住的播放键（滤掉自动重复，避免一次长按 seek/音量跳一大段）。
+static MEDIA_DOWN: AtomicU32 = AtomicU32::new(0);
+
+/// 设置"播放控制键全局生效"开关（app 在开/停音频、视频时调用）。
+pub fn set_media_keys(on: bool) {
+    MEDIA_KEYS.store(on, Ordering::Relaxed);
+    if !on {
+        MEDIA_DOWN.store(0, Ordering::Relaxed);
+    }
+}
+
+fn is_toggle_media_key(vk: u16) -> bool {
+    matches!(vk, 0x20 | 0x50)
+}
+
+fn is_nav_media_key(vk: u16) -> bool {
+    matches!(vk, 0x25..=0x28)
+}
+
 /// 旁听类动作：**不吞键**（用户在资源管理器里仍要能用它们移动选中项/打字），
 /// 只把规范化后的键码告知 UI。
 const WATCHED: [Action; 6] = [
@@ -872,6 +897,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         // 松开：清"按下"标记（自动重复判定依赖它），按键本身放行。
         if message == WM_KEYUP || message == WM_SYSKEYUP {
             KEY_DOWN.store(false, Ordering::Relaxed);
+            MEDIA_DOWN.store(0, Ordering::Relaxed);
             return CallNextHookEx(None, code, wparam, lparam);
         }
         if message != WM_KEYDOWN && message != WM_SYSKEYDOWN {
@@ -894,6 +920,36 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         // 别的程序用 SendInput 合成出来的按键不处理（防递归/防自动化误触）。
         if info.flags.0 & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED) != 0 {
             return CallNextHookEx(None, code, wparam, lparam);
+        }
+
+        // ---- 播放控制键（1.15.9）：预览开着且确有音视频时，不依赖键盘焦点 ----
+        // 预览窗是 `WS_EX_NOACTIVATE`，用户点击画面后焦点仍在资源管理器/别的窗口，
+        // 原来空格、左右键基本收不到。这里按"是否在用预览"分档放行：
+        //   空格 / P（播放暂停）：前台是我们、光标在预览上、或前台是文件管理器均可；
+        //   方向键（seek / 音量）：只在前台是我们或光标在预览上时吞，避免抢走资源管理器
+        //   里用方向键移动选中项。前台正在输入文字时一律放行（不抢空格）。
+        if ACTIVE.load(Ordering::Relaxed)
+            && MEDIA_KEYS.load(Ordering::Relaxed)
+            && (is_toggle_media_key(vk) || is_nav_media_key(vk))
+        {
+            let ours = foreground_is_ours() || foreground_belongs_to_preview();
+            let cursor = cursor_over_preview();
+            let shell = foreground_class().is_some_and(|class| is_shell_class(&class));
+            // 播放键（空格/P/方向键）在"前台是资源管理器"时也要生效：预览窗不是焦点窗，
+            // 用户点开视频后光标往往还在资源管理器上；此前方向键只允许 ours/cursor，
+            // 于是"快捷键后退失效"（用户反馈 m06972）。MEDIA_KEYS 只在音视频预览开着时为真，
+            // 不会影响普通的资源管理器方向键。
+            let allowed = ours || cursor || shell;
+            if allowed && !foreground_is_text_entry() {
+                // 长按只触发一次（自动重复会让学生一次跳一大段），重复直接吞掉。
+                if MEDIA_DOWN.swap(vk as u32, Ordering::Relaxed) == vk as u32 {
+                    return LRESULT(1);
+                }
+                if post_action(NOTIFY_MSG.load(Ordering::Relaxed), vk, GetTickCount()) {
+                    SWALLOWED.fetch_add(1, Ordering::Relaxed);
+                    return LRESULT(1);
+                }
+            }
         }
 
         // ---- 打开/关闭预览：吞键，且只在"前台是文件管理器/我们自己的窗口"时生效 ----

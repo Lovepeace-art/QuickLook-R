@@ -83,6 +83,11 @@ pub struct Chrome<'a> {
     pub pinned: bool,
     /// 是否显示"缩小 / 放大"两个字号按钮（文本 / Office 才显示；图片/PDF 不需要）。
     pub zoom: bool,
+    /// 顶栏自动隐藏（2026-12-13）：`true` = 当前顶栏收起，内容铺满整个客户区，不画任何顶栏。
+    pub compact: bool,
+    /// 顶栏"浮层"模式（2026-12-13）：`true` = 顶栏画在内容之上、不挤占内容区，
+    /// 收起/浮出只改变顶栏自己，内容的其它边一律不动（对齐 PotPlayer 的手感）。
+    pub overlay: bool,
 }
 
 /// 顶栏各块的位置。绘制与命中测试都从 [`chrome_rects`] 取，避免两处各算一遍。
@@ -187,6 +192,11 @@ pub fn paint_chrome_strip(hwnd: HWND, chrome: &Chrome<'_>) {
 
 /// 画顶栏，返回扣掉顶栏后的内容区。
 pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
+    // 自动隐藏生效且当前收起：不画顶栏，内容区 = 整个客户区。
+    if chrome.compact {
+        return rc;
+    }
+    let overlay = chrome.overlay;
     let rects = chrome_rects(rc);
     let band = RECT {
         left: rc.left,
@@ -360,6 +370,10 @@ pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
         );
     }
 
+    if overlay {
+        // 浮层模式：顶栏压在内容之上，内容区仍是整块客户区，其它方向不位移。
+        return rc;
+    }
     rects.content
 }
 

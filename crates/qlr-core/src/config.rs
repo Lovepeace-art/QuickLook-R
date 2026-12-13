@@ -316,6 +316,10 @@ pub struct Config {
     /// 用户要求："方向键上下为调整音量大小，默认步长也是5%，同样新增设置项"。
     pub volume_step_percent: u32,
 
+    /// 顶栏自动隐藏（2026-12-13 新增）：鼠标移到窗口顶部才显示顶栏，平时预览内容铺满整窗。
+    /// 默认关；开启后窗口按"无顶栏"高度开窗，顶栏浮现时内容临时让出 30 DIP。
+    pub auto_hide_chrome: bool,
+
     /// 日志级别：`error|warn|info|debug|trace`；`QLRUST_LOG` 环境变量优先。
     pub log_level: String,
 }
@@ -346,6 +350,7 @@ impl Default for Config {
             language: "auto".to_string(),
             video_seek_step_sec: 3,
             volume_step_percent: 5,
+            auto_hide_chrome: false,
             log_level: "info".to_string(),
         }
     }
@@ -673,12 +678,12 @@ mod tests {
         assert_eq!(old.update_manifest_url, crate::update::DEFAULT_UPDATE_URL);
 
         // 新字段能正常往返。
-        let s = r#"{"update_check":false,"update_manifest_url":"https://x/latest.json","last_update_check":1700000000,"skipped_version":"1.16.0"}"#;
+        let s = r#"{"update_check":false,"update_manifest_url":"https://x/latest.json","last_update_check":1700000000,"skipped_version":"1.15.9"}"#;
         let c: Config = serde_json::from_str(s).unwrap();
         assert!(!c.update_check);
         assert_eq!(c.update_manifest_url, "https://x/latest.json");
         assert_eq!(c.last_update_check, Some(1_700_000_000));
-        assert_eq!(c.skipped_version.as_deref(), Some("1.16.0"));
+        assert_eq!(c.skipped_version.as_deref(), Some("1.15.9"));
     }
 
     /// 设置页点一下换一档，转一圈回到原点。

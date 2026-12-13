@@ -373,6 +373,8 @@ pub fn run() -> ExitCode {
     window::start_timer(preview, TIMER_SHEET_KEYS, SHEET_KEYS_POLL_MS);
     // 文件变更自动重载（1.15.x）：常驻 800 ms 一拍，`Config::auto_reload` 关着时空转。
     window::start_timer(preview, TIMER_RELOAD, RELOAD_POLL_MS);
+    // 顶栏自动隐藏（2026-12-13）：常驻 100 ms 看光标是否在窗口顶部；未开设置时空转。
+    window::start_timer(preview, TIMER_CHROME, CHROME_HOVER_MS);
 
     // 全局空格热键（A1.5）。失败不致命：还可以用 CLI / 托盘触发。
     let mut hotkey_guard = if hotkey_enabled {
@@ -597,11 +599,18 @@ pub(crate) fn toggle(path: Option<PathBuf>) {
     // 1.0.10：开了"阻止关闭"之后，空格不能再把它收起来（换成别的文件仍然允许）。
     match path {
         Some(new_path) => {
-            if visible && last.as_deref() == Some(new_path.as_path()) {
-                if close_blocked("空格") {
-                    return;
+            // 带路径的语义（CLI/自动化/选中项变化）：同文件=收起，换文件=直接切换。
+            // 注意：空格热键在 `input.rs::on_hotkey_toggle` 里先判 visible 走"收起"，
+            // 所以"预览图片按空格跳到视频"不会再发生；这里保留切换语义给显式打开。
+            if visible {
+                if last.as_deref() == Some(new_path.as_path()) {
+                    if close_blocked("空格") {
+                        return;
+                    }
+                    hide_preview();
+                } else {
+                    show_preview(Some(new_path));
                 }
-                hide_preview();
             } else {
                 show_preview(Some(new_path));
             }
@@ -848,6 +857,35 @@ unsafe extern "system" fn wndproc_body(
                 if scrollbar_drag_at(hwnd, lparam) {
                     return LRESULT(0);
                 }
+                // 视频底部进度条优先于拖边改大小：进度条位于客户区最底 12px，
+                // 正好和拖边热区重叠，先判边缘会把"点进度条"当成改大小吞掉
+                // （用户反馈"点进度条后退失效"）。命中条上就按比例 seek 并直接返回。
+                if with_state(|s| s.visible && (s.video.is_some() || s.mpv.is_some()))
+                    .unwrap_or(false)
+                {
+                    let (vx, vy) = client_xy(lparam);
+                    let content = window::chrome_rects(window::client_rect(hwnd)).content;
+                    let bar = window::video_bar_rect(content);
+                    let (l, r) = (bar.left, bar.right);
+                    if r > l && vy >= bar.top && vy < bar.bottom && vx >= l && vx < r {
+                        let dur = match with_state(|s| {
+                            s.video
+                                .as_ref()
+                                .map(|v| v.duration_ms)
+                                .or_else(|| s.mpv.as_ref().map(|m| m.duration_ms))
+                        }) {
+                            Some(Some(d)) => d,
+                            _ => 0,
+                        };
+                        if dur > 0 {
+                            let frac = ((vx - l) as f64 / (r - l) as f64).clamp(0.0, 1.0);
+                            let target = (dur as f64 * frac).round() as u64;
+                            if video_seek_to(target) {
+                                return LRESULT(0);
+                            }
+                        }
+                    }
+                }
                 let edges = edges_at(hit_rect, x, y, resize_margin(hwnd));
                 // 1.7.4 起埋点：`按下 (x, y) 客户区 WxH 边=?`——"拖边不生效"这类反馈
                 // 全看这一条就能分清是"点没到边缘"还是"点根本没进来"。
@@ -966,6 +1004,11 @@ unsafe extern "system" fn wndproc_body(
                 on_render_watchdog();
                 LRESULT(0)
             }
+            // 顶栏自动隐藏（2026-12-13）：光标进/出顶部时切换顶栏显隐。
+            WM_TIMER if wparam.0 == TIMER_CHROME => {
+                super::chrome::on_chrome_hover_tick(hwnd);
+                LRESULT(0)
+            }
             // 表格 Ctrl+C 轮询（1.9.4）：预览窗拿不到焦点、键盘钩子在这类环境
             // 不一定收得到键，用"光标在预览上 + Ctrl/C 按下"这条判据兜底。
             WM_HOTKEY if wparam.0 as i32 == hotkey::COPY_HOTKEY_ID => {
@@ -1013,6 +1056,11 @@ unsafe extern "system" fn wndproc_body(
             }
             // 视频逐帧播放（1.7.9）：解一帧贴一帧，落后就跳帧。
             WM_TIMER if wparam.0 == TIMER_VIDEO => {
+                video_tick(hwnd);
+                LRESULT(0)
+            }
+            // libmpv 后端（1.15.9）：50ms 只刷顶栏与进度条，画面由 mpv 子窗口自绘。
+            WM_TIMER if wparam.0 == TIMER_MPV => {
                 video_tick(hwnd);
                 LRESULT(0)
             }
@@ -1166,7 +1214,24 @@ unsafe extern "system" fn wndproc_body(
                 // 投影是另一个分层窗口，尺寸变了必须自己跟一次：不然改完大小投影还停在上一个
                 // 尺寸上（看起来像"画框和阴影对不上"，用户 1.8.0 报）。拖动中限流到 8 ms。
                 sync_shadow_with(true);
-                DefWindowProcW(hwnd, msg, wparam, lparam)
+                let out = DefWindowProcW(hwnd, msg, wparam, lparam);
+                // 视频内容要么是 mpv 的独立子窗口、要么是位图通道：窗口尺寸一变，必须立刻把
+                // 子窗对齐到新的画面区并整窗重画顶栏+进度条，否则拖边/滚轮缩放时画面边缘、
+                // 顶栏和底部进度条会和窗口错位（用户 1.15.9 反馈的"贴合/顶栏缩放"问题）。
+                if with_state(|s| s.mpv.is_some() || s.video.is_some()).unwrap_or(false) {
+                    super::media::sync_mpv_surface(hwnd);
+                    super::chrome::repaint(hwnd);
+                }
+                out
+            }
+            // 视频窗被点击激活后，键盘消息会直接投递到本窗口（1.15.9）。全局钩子如果
+            // 因为前台判据 / 权限没吃到，这里兜底：只接播放相关的 6 个键，别的一律走默认。
+            WM_KEYDOWN | WM_SYSKEYDOWN
+                if matches!(wparam.0, 0x20 | 0x50 | 0x25 | 0x26 | 0x27 | 0x28)
+                    && with_state(|s| s.video.is_some() || s.mpv.is_some()).unwrap_or(false) =>
+            {
+                on_hotkey(wparam.0, window::now_ms());
+                LRESULT(0)
             }
             // 点窗口就是要"激活它"（1.7.8）。
             //

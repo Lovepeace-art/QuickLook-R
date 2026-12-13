@@ -60,7 +60,7 @@ impl Drop for DblBuffer {
 thread_local! {
     static BUFFER: std::cell::RefCell<Option<DblBuffer>> =
         const { std::cell::RefCell::new(None) };
-    /// 视频逐帧播放专用的缓冲槽（1.16.0）。
+    /// 视频逐帧播放专用的缓冲槽（1.15.9）。
     ///
     /// 与 [`BUFFER`] 分开：整窗 `WM_PAINT` 的缓冲按**客户区**尺寸建，视频缓冲按**内容区**
     /// （客户区去掉顶栏）尺寸建；两者都会在尺寸变化时重建，共用一个槽会互相把对方的尺寸

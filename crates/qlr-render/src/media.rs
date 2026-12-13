@@ -28,7 +28,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_FLAG, MF_SOURCE_READER_MEDIASOURCE,
     MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFAudioFormat_PCM, MFCreateAttributes,
     MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video,
-    MFSTARTUP_LITE, MFStartup, MFVideoFormat_RGB32,
+    MFSTARTUP_LITE, MFStartup, MFVideoFormat_NV12, MFVideoFormat_RGB32,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -150,6 +150,16 @@ fn open_reader(path: &Path) -> Option<IMFSourceReader> {
         attrs
             .SetUINT32(raw(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING), 1)
             .ok()?;
+        // 1.15.9：尽量让解码/颜色转换走 GPU（否则 1080p60 纯软件约 23ms/帧、跟不上 60fps，
+        // 解码线程永远落后 → 反复“追帧”反而卡顿/重复）。两个属性都是“尽力而为”，
+        // 不被支持时忽略，退回纯软件路径。
+        let hw = attrs
+            .SetUINT32(raw(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS), 1)
+            .is_ok();
+        let adv = attrs
+            .SetUINT32(raw(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING), 1)
+            .is_ok();
+        qlr_core::log_debug!(SCOPE, "MF 硬件加速属性 hw={hw} advanced={adv}");
         attrs
     };
     // SAFETY: 两个参数都是我们持有的有效 COM 对象/指针。
@@ -187,6 +197,22 @@ fn frame_rate(mt: &IMFMediaType) -> Option<(u32, u32)> {
 const fn raw(guid: &GUID) -> *const GUID {
     guid as *const GUID
 }
+
+/// `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS` = {a634a91c-822b-41b9-a494-4de4643612b0}
+const MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: GUID = GUID {
+    data1: 0xa634_a91c,
+    data2: 0x822b,
+    data3: 0x41b9,
+    data4: [0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0],
+};
+
+/// `MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING` = {a0c69a99-21c8-4671-8703-7934162fcf1d}
+const MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING: GUID = GUID {
+    data1: 0xa0c6_9a99,
+    data2: 0x21c8,
+    data3: 0x4671,
+    data4: [0x87, 0x03, 0x79, 0x34, 0x16, 0x2f, 0xcf, 0x1d],
+};
 
 /// 视频子类型 → 四字符码。
 ///
@@ -263,6 +289,16 @@ pub fn probe(path: &Path) -> Option<MediaInfo> {
 
 /// 让 Source Reader 直接输出 RGB32（内存里就是 BGRA，省一次通道重排）。
 fn request_rgb32(reader: &IMFSourceReader) -> Option<()> {
+    request_subtype(reader, &MFVideoFormat_RGB32)
+}
+
+/// 1.15.9：优先要**原生 NV12**（解码器/GPU 最省），颜色转换由我们在 `nv12_to_bgra` 里做。
+/// RGB32 会让 MF 的软件转换器每帧多花 8–10ms，1080p60 直接跟不上。
+fn request_nv12(reader: &IMFSourceReader) -> Option<()> {
+    request_subtype(reader, &MFVideoFormat_NV12)
+}
+
+fn request_subtype(reader: &IMFSourceReader, subtype: &GUID) -> Option<()> {
     // SAFETY: 都是 COM 调用，对象由 windows crate 的包装类型持有。
     let mt: IMFMediaType = match unsafe { MFCreateMediaType() } {
         Ok(mt) => mt,
@@ -277,8 +313,8 @@ fn request_rgb32(reader: &IMFSourceReader) -> Option<()> {
             qlr_core::log_debug!(SCOPE, "设置主类型失败：{e}");
             return None;
         }
-        if let Err(e) = a.SetGUID(raw(&MF_MT_SUBTYPE), raw(&MFVideoFormat_RGB32)) {
-            qlr_core::log_debug!(SCOPE, "设置 RGB32 子类型失败：{e}");
+        if let Err(e) = a.SetGUID(raw(&MF_MT_SUBTYPE), raw(subtype)) {
+            qlr_core::log_debug!(SCOPE, "设置子类型失败：{e}");
             return None;
         }
     }
@@ -288,7 +324,7 @@ fn request_rgb32(reader: &IMFSourceReader) -> Option<()> {
             reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &mt)
         {
             // 0xC00D36B4 = MF_E_INVALIDMEDIATYPE：多半是没开视频处理器（见 `open_reader`）。
-            qlr_core::log_debug!(SCOPE, "要 RGB32 被拒：0x{:08X} {e}", e.code().0);
+            qlr_core::log_debug!(SCOPE, "要指定子类型被拒：0x{:08X} {e}", e.code().0);
             return None;
         }
     }
@@ -390,6 +426,55 @@ fn normalize_bgra(pixels: &[u8], width: u32, height: u32, stride: i32) -> Option
     Some(out)
 }
 
+/// 把一帧 NV12 缓冲转成自上而下、无填充的 BGRA（BT.601 limited range）。
+///
+/// NV12：Y 平面 `stride*height`，后面紧跟 UV 交织平面（每 2x2 共用一组 U/V）。
+fn nv12_to_bgra(pixels: &[u8], width: u32, height: u32, stride: i32) -> Option<Vec<u8>> {
+    let w = width as usize;
+    let h = height as usize;
+    let y_stride = stride.unsigned_abs() as usize;
+    let uv_stride = y_stride;
+    let uv_base = y_stride.checked_mul(h)?;
+    let need = uv_base.checked_add(uv_stride * h.div_ceil(2))?;
+    if w == 0 || h == 0 || y_stride < w || pixels.len() < need {
+        return None;
+    }
+    let mut out = vec![0u8; w * h * 4];
+    // 高清（含 720p）按 BT.709，标清按 BT.601；两者都用 limited range 定点系数。
+    let hd = h >= 720;
+    for y in 0..h {
+        let yrow = &pixels[y * y_stride..y * y_stride + w];
+        let uvrow = &pixels[uv_base + (y / 2) * uv_stride..];
+        let orow = &mut out[y * w * 4..(y + 1) * w * 4];
+        for x in (0..w).step_by(2) {
+            let u_co = &uvrow[(x / 2) * 2..(x / 2) * 2 + 2];
+            let d = u_co[0] as i32 - 128;
+            let e = u_co[1] as i32 - 128;
+            for k in 0..2 {
+                let xx = x + k;
+                if xx >= w {
+                    break;
+                }
+                let c = (yrow[xx] as i32 - 16).max(0);
+                let (kr, kg1, kg2, kb) = if hd {
+                    (459, 55, 136, 541)
+                } else {
+                    (409, 100, 208, 516)
+                };
+                let r = ((298 * c + kr * e + 128) >> 8).clamp(0, 255) as u8;
+                let g = ((298 * c - kg1 * d - kg2 * e + 128) >> 8).clamp(0, 255) as u8;
+                let b = ((298 * c + kb * d + 128) >> 8).clamp(0, 255) as u8;
+                let o = &mut orow[xx * 4..xx * 4 + 4];
+                o[0] = b;
+                o[1] = g;
+                o[2] = r;
+                o[3] = 255;
+            }
+        }
+    }
+    Some(out)
+}
+
 /// 等比缩到显示预算内（只缩不放，和 `image_view` 的默认口径一致）。
 fn fit_bitmap(
     bgra: Vec<u8>,
@@ -473,14 +558,21 @@ pub struct FrameStream {
     height: u32,
     duration_ms: u64,
     ended: bool,
+    /// 当前输出是 NV12（true）还是 RGB32（false）。NV12 走我们的转换，省掉 MF 软件转换。
+    nv12: bool,
+    dbg_n: u128,
+    dbg_read: u128,
+    dbg_copy: u128,
+    dbg_norm: u128,
 }
 
 // `IMFSourceReader` 是 COM 接口（内部是 `NonNull<c_void>`），默认不是 `Send`。
 // 壳层把它放进 `static Mutex<State>`（窗口状态本来就是全局的），所以这里要显式声明。
 //
-// SAFETY: 实际使用严格单线程——`FrameStream` 由 UI 线程创建，之后只在同一个线程的
-// `WM_TIMER`/`WM_PAINT` 里被调用；没有任何跨线程传递，也没有并发调用。
-// 换线程用（例如挪到渲染线程）会违反这条，别这么做。
+// SAFETY: 实际使用仍是"单线程独占"——`FrameStream` 只在 `qlr-app` 的视频解码线程
+// （`VideoFeed::spawn` 里）创建和使用，从不被两个线程同时调用。这里实现 `Send` 是为了
+// 让这个对象能被 `move` 进解码线程（1.15.9 起解码离开 UI 线程）；**不要**把它共享给
+// 多个线程并发调用（COM 的 `SourceReader` 不是线程安全的）。
 unsafe impl Send for FrameStream {}
 
 impl FrameStream {
@@ -494,7 +586,13 @@ impl FrameStream {
             return None;
         }
         let reader = open_reader(path)?;
-        request_rgb32(&reader)?;
+        // 优先 NV12（原生、省 MF 转换）；拿不到再退回 RGB32。
+        let nv12 = if request_nv12(&reader).is_some() {
+            true
+        } else {
+            request_rgb32(&reader)?;
+            false
+        };
         let mt =
             unsafe { reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32) }
                 .ok()?;
@@ -512,6 +610,11 @@ impl FrameStream {
             height,
             duration_ms: duration,
             ended: false,
+            nv12,
+            dbg_n: 0,
+            dbg_read: 0,
+            dbg_copy: 0,
+            dbg_norm: 0,
         })
     }
 
@@ -540,6 +643,7 @@ impl FrameStream {
             let mut flags = 0u32;
             let mut timestamp = 0i64;
             let mut sample: Option<IMFSample> = None;
+            let t_read = std::time::Instant::now();
             // SAFETY: 六个参数在调用期间都有效；sample 由 MF 填。
             unsafe {
                 self.reader
@@ -553,6 +657,7 @@ impl FrameStream {
                     )
                     .ok()?;
             }
+            let read_ms = t_read.elapsed().as_micros();
             if MF_SOURCE_READER_FLAG(flags as i32).contains(MF_SOURCE_READERF_ENDOFSTREAM) {
                 self.ended = true;
                 return None;
@@ -560,9 +665,38 @@ impl FrameStream {
             let Some(sample) = sample else {
                 continue;
             };
+            let t_copy = std::time::Instant::now();
             let (pixels, len) = copy_pixels(&sample)?;
-            let stride = current_stride(&self.reader).unwrap_or(self.width as i32 * 4);
-            let bgra = normalize_bgra(&pixels, self.width, self.height, stride)?;
+            let copy_ms = t_copy.elapsed().as_micros();
+            let stride = current_stride(&self.reader).unwrap_or(if self.nv12 {
+                self.width as i32
+            } else {
+                self.width as i32 * 4
+            });
+            let t_norm = std::time::Instant::now();
+            let bgra = if self.nv12 {
+                nv12_to_bgra(&pixels, self.width, self.height, stride)?
+            } else {
+                normalize_bgra(&pixels, self.width, self.height, stride)?
+            };
+            let norm_ms = t_norm.elapsed().as_micros();
+            self.dbg_n += 1;
+            self.dbg_read += read_ms;
+            self.dbg_copy += copy_ms;
+            self.dbg_norm += norm_ms;
+            if self.dbg_n % 120 == 0 {
+                qlr_core::log_debug!(
+                    SCOPE,
+                    "FRAME 耗时/120帧 read={}us copy={}us norm={}us",
+                    self.dbg_read / 120,
+                    self.dbg_copy / 120,
+                    self.dbg_norm / 120
+                );
+                self.dbg_n = 0;
+                self.dbg_read = 0;
+                self.dbg_copy = 0;
+                self.dbg_norm = 0;
+            }
             // 逐帧不打日志：30fps 下每秒 30 行会把日志刷爆（排查时看 "FrameStream 打开/跳到" 就够）。
             let _ = len;
             return Some(RawFrame {
@@ -618,7 +752,7 @@ pub struct PcmChunk {
     pub ts_ms: u64,
 }
 
-/// 按顺序解码**音频**的流（1.16.0：视频出声）。
+/// 按顺序解码**音频**的流（1.15.9：视频出声）。
 ///
 /// 与 [`FrameStream`] 同构，但把音频流协商成 **PCM 16bit / 交错**，并可选让 Media Foundation
 /// 的音频处理器做重采样/混音到指定 `sample_rate × channels`（与 WASAPI 设备混音格式对齐，
@@ -1042,6 +1176,50 @@ mod tests {
         assert!(stream.seek(0), "seek(0) 应成功");
         let again = stream.next_frame().expect("seek 后应仍能出帧");
         assert_eq!(again.bgra.len(), 1280 * 720 * 4);
+    }
+
+    /// 解码基准（手动跑）：`$env:QLRUST_BENCH_VIDEO` 指向一个大视频，打印每帧解码耗时。
+    ///
+    /// 用来判断“大文件卡”到底是解码慢还是贴图慢：平均 > 一帧预算（30fps→33ms）就必须
+    /// 把解码挪到独立线程。默认 ignored，不影响回归。
+    #[test]
+    #[ignore = "基准：需 QLRUST_BENCH_VIDEO 指向大视频"]
+    fn bench_frame_stream_decode() {
+        let Ok(path) = std::env::var("QLRUST_BENCH_VIDEO") else {
+            eprintln!("未设置 QLRUST_BENCH_VIDEO，跳过");
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+        let mut stream = FrameStream::open(&path).expect("应能打开基准视频");
+        eprintln!(
+            "尺寸 {}x{} 时长 {}ms",
+            stream.width(),
+            stream.height(),
+            stream.duration_ms()
+        );
+        // 预热 10 帧（首个样本包含建解码器/首 GOP）。
+        for _ in 0..10 {
+            let _ = stream.next_frame();
+        }
+        let mut sum = 0f64;
+        let mut max = 0f64;
+        let mut n = 0;
+        for _ in 0..240 {
+            let t = std::time::Instant::now();
+            if stream.next_frame().is_none() {
+                break;
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            sum += ms;
+            max = max.max(ms);
+            n += 1;
+        }
+        eprintln!(
+            "解码 {n} 帧：平均 {:.2} ms/帧，最大 {:.2} ms，折合 {:.1} fps",
+            sum / n as f64,
+            max,
+            1000.0 / (sum / n as f64)
+        );
     }
 
     #[test]

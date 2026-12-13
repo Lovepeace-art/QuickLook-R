@@ -58,6 +58,9 @@ pub(crate) const TIMER_AUDIO: usize = 0x76;
 pub(crate) const AUDIO_TICK_MS: u32 = 250;
 /// 视频逐帧播放的取帧定时器（1.7.9）。
 pub(crate) const TIMER_VIDEO: usize = 0x77;
+/// 顶栏自动隐藏的光标轮询定时器（2026-12-13）：每 100ms 看一次光标是否在窗口顶部。
+pub(crate) const TIMER_CHROME: usize = 0x7B;
+pub(crate) const CHROME_HOVER_MS: u32 = 100;
 /// 表格 Ctrl+C 轮询定时器（1.9.4）。
 ///
 /// 为什么不靠全局键盘钩子：预览窗是 `WS_EX_NOACTIVATE`，前台永远不是我们，
@@ -73,9 +76,12 @@ pub(crate) const SHEET_KEYS_POLL_MS: u32 = 25;
 pub(crate) const TIMER_RELOAD: usize = 0x79;
 /// 自动重载轮询间隔（毫秒）：800 ms 足够"改完再存一眼就看到"，又不至于频繁读盘。
 pub(crate) const RELOAD_POLL_MS: u32 = 800;
-/// 视频取帧间隔（毫秒）。40 ms ≈ 25 fps：720p 解码一帧只要几毫秒，
-/// 剩下的时间留给"到点该显示哪一帧"的判断（落后就跳帧，见 `video_tick`）。
-pub(crate) const VIDEO_TICK_MS: u32 = 15;
+/// 视频取帧定时器间隔（毫秒）。用 winmm 多媒体定时器按 4 ms 触发（`start_frame_pacer`），
+/// 60fps 才能稳定每 16.7 ms 贴一帧；落后就跳帧，见 `video_tick`。
+pub(crate) const VIDEO_TICK_MS: u32 = 4;
+
+/// libmpv 后端的进度条刷新定时器（1.15.9）：画面由 mpv 自绘，父窗口只按 50ms 刷顶栏+进度条。
+pub(crate) const TIMER_MPV: usize = 0x7a;
 /// 旧内容遮盖时长（毫秒）。实测 Word/PowerPoint 预览首帧在 120–260 ms 之间落地，
 /// 取 260 让绝大多数情况"换的那一刻已经是新画面"。
 pub(crate) const SHELL_SWAP_DELAY_MS: u32 = 260;
@@ -176,6 +182,9 @@ pub(crate) struct State {
     /// 投影浮层（1.0.10）：跟随预览窗的位置与尺寸，收起时一起隐藏。
     pub(crate) shadow: Option<Hwnd>,
     pub(crate) visible: bool,
+    /// 顶栏自动隐藏（2026-12-13）：`true` = 顶栏显示（光标在顶部），`false` = 收起铺满。
+    /// 未开 `config.auto_hide_chrome` 时恒为 `true`，行为与以前完全一致。
+    pub(crate) chrome_hover: bool,
     pub(crate) last_path: Option<PathBuf>,
     /// 自动重载用：上次看到的 `(路径, mtime)`。文件变了就 `show_preview` 重开。
     pub(crate) reload_stamp: Option<(PathBuf, std::time::SystemTime)>,
@@ -382,12 +391,15 @@ pub(crate) struct State {
     /// 音频播放进度条的刷新计时器是否开着（1.7.9）：只在播放时开着，停就杀掉。
     pub(crate) audio_ticking: bool,
 
-    /// 全局音量（0.0–1.0，1.16.0）：音频与视频共用，跨文件记忆，
+    /// 全局音量（0.0–1.0，1.15.9）：音频与视频共用，跨文件记忆，
     /// 上下方向键调整（`playback_volume`）。默认满音量。
     pub(crate) volume: f32,
 
     /// 视频预览的逐帧播放状态（1.7.9）：`Some` 就代表"当前预览是能放的视频"。
     pub(crate) video: Option<VideoPlay>,
+
+    /// libmpv 内嵌后端（1.15.9）：`Some` 时画面由 mpv 子窗口自绘，`video` 保持 `None`。
+    pub(crate) mpv: Option<super::media::MpvPlay>,
 
     /// 折行结果缓存（1.8.3-fix 批次四，结构评审 §6-6）：滚一格只有最后几行是新的，
     /// 其余行的折行（= GDI 量宽）结果可以复用。见 `crate::wrapcache`。
@@ -417,6 +429,7 @@ impl State {
             preview,
             shadow,
             visible: false,
+            chrome_hover: true,
             last_path: None,
             reload_stamp: None,
             surface: None,
@@ -483,6 +496,7 @@ impl State {
             audio_ticking: false,
             volume: 1.0,
             video: None,
+            mpv: None,
             wrap_cache: wrapcache::WrapCache::default(),
             text_geom: None,
             text_sel: None,
@@ -504,6 +518,7 @@ impl State {
     /// 每次打开时重置，属于"内容态"而非"本次预览的瞬态"。
     pub(crate) fn reset_for_hide(&mut self) {
         self.visible = false;
+        self.chrome_hover = true;
         self.pinned = false;
         self.resize_edges = None;
         self.resize_from = None;
@@ -515,6 +530,7 @@ impl State {
         self.toast = None;
         self.shell_input_pending = false;
         self.hold_frame = false;
+        self.mpv = None;
         self.page_edit = None;
         self.text_geom = None;
         self.text_sel = None;
@@ -526,32 +542,20 @@ impl State {
 ///
 /// 只有 UI 线程碰它（`TIMER_VIDEO` 也是在 UI 线程上来的），所以不需要锁。
 pub(crate) struct VideoPlay {
-    /// 逐帧解码流（Media Foundation 的 `SourceReader`）。
-    pub(crate) stream: qlr_render::media::FrameStream,
-    /// 最新解出来的一帧（窗口重画/改大小时拿它重贴，不必再解码一次）。
-    ///
-    /// 用 `Arc` 而不是裸 `RawFrame`（1.8.3-fix 批次三）：贴图要放在**锁外**做
-    /// （一帧 720p 是 3.6 MB，`StretchDIBits` 搬这段时间热键/渲染线程都在等锁，
-    /// 结构评审 §5.1-S5），而锁外贴图就得先把这个帧带出锁——`Arc` 克隆是加一次
-    /// 引用计数（~20 ns），裸 `RawFrame` 克隆是整帧拷贝（720p 约 0.4 ms）。
+    /// 后台解码线程（1.15.9 回退到 `qlr-render::media::FrameStream`）：解码在独立线程，
+    /// UI 按时间戳从队列取“该显示的那一帧”，慢时自动丢帧。
+    pub(crate) feed: super::media::VideoFeed,
+    /// 最新拿到的一帧（窗口重画/改大小时重贴，不必再解码一次）。
+    /// `Arc` 克隆只加引用计数，贴图在锁外做。
     pub(crate) last: Option<Arc<qlr_render::media::RawFrame>>,
-    /// 已经解好、等时间戳到点的下一帧（1.16.0 帧调度）。
-    ///
-    /// 播放时每一 tick 只看"下一帧的时间戳是否已经到点"：到点就上屏并继续取下一帧，没到就
-    /// 什么都不画。这样上屏时刻跟着**帧时间戳**走，而不是"每 40 ms 抓一帧"——后者在 24/30fps
-    /// 素材上会周期性重复/丢帧，看起来一顿一顿。提前解好一帧也让 tick 里只做贴图，不做解码。
-    pub(crate) next: Option<qlr_render::media::RawFrame>,
-    /// 播放锚点：这一时刻对应的时间轴位置，以及当时的挂钟时间。
+    /// 视频音轨（1.15.9）：无设备/无音轨时为 `None`（静音播放）。
+    pub(crate) audio: Option<qlr_platform::audio_out::AudioOut>,
+    /// 播放时钟锚点：`anchor_pos_ms` 对应 `anchor_at` 这一刻。
     pub(crate) anchor_pos_ms: u64,
-    pub(crate) anchor_at: std::time::Instant,
+    pub(crate) anchor_at: Instant,
     pub(crate) playing: bool,
     /// 总时长（毫秒）：进度条与"到头"判断用。
     pub(crate) duration_ms: u64,
-    /// 音频输出会话（1.16.0）：`Some` = 这个视频会出声。
-    ///
-    /// 生命周期跟着 `VideoPlay`：改文件 / 收起窗口 / 退出时 `VideoPlay` 被 drop，`AudioOut`
-    /// 的 `Drop` 会停音频线程、放 WASAPI 设备；不 drop 会把设备占住（下次预览没声音）。
-    pub(crate) audio: Option<qlr_platform::audio_out::AudioOut>,
 }
 
 /// 正在拖的边（`true` 表示这一边跟着鼠标动）。

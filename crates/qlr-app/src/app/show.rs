@@ -305,15 +305,18 @@ pub(crate) fn window_size_for(
 ) -> (i32, i32) {
     // 顶栏（1.0.9）四种格式都有：只有"按内容开窗"的格式才需要额外留一条。
     // 视频再加一条进度条的高度（1.7.9）：不留的话画面会被进度条挤扁一圈。
-    let reserve = if natural.is_some() {
+    // 顶栏自动隐藏开启时，开窗高度按"没有顶栏"算（内容铺满整窗）；顶栏浮现时临时压内容。
+    let chrome_reserve = if natural.is_some() && !config.auto_hide_chrome {
         window::chrome_height()
     } else {
         0
-    } + if kind == format::Kind::Video {
-        window::audio_bar_h()
+    };
+    let bar_reserve = if kind == format::Kind::Video {
+        window::video_bar_h()
     } else {
         0
     };
+    let reserve = chrome_reserve + bar_reserve;
     // 图片（1.15.x，方案B）：**默认**客户区 = 图片真实像素 1:1 开窗——不按 DPI 放大、不抬最小窗、
     // 不抬最小宽，大图等比缩进工作区；绘制端 `fill=true` 铺满，故不会因"内容区大于图片"留白
     //（白边根因）。
@@ -358,7 +361,12 @@ pub(crate) fn window_size_for(
         if let Some((w, h)) = natural {
             if w > 0 && h > 0 {
                 let aspect = w as f64 / h as f64;
-                (width, height) = media_window_size(work, aspect, width, media_bar(kind));
+                let chrome_h = if config.auto_hide_chrome {
+                    0
+                } else {
+                    window::chrome_height()
+                };
+                (width, height) = media_window_size(work, aspect, width, media_bar(kind), chrome_h);
             }
         }
     }
@@ -371,10 +379,10 @@ pub(crate) fn window_size_for(
     (width, height)
 }
 
-/// 视频画面下面还有一条进度条（`window::audio_bar_h()`），图片没有。
+/// 视频画面下面还有一条细进度条（`window::video_bar_h()`），图片没有。
 pub(crate) fn media_bar(kind: format::Kind) -> i32 {
     if kind == format::Kind::Video {
-        window::audio_bar_h()
+        window::video_bar_h()
     } else {
         0
     }
@@ -384,8 +392,14 @@ pub(crate) fn media_bar(kind: format::Kind) -> i32 {
 ///
 /// `content_w` 是"想开多宽"，高度由比例反算；超出工作区就先压高度再反算宽度，
 /// 绝不把内容算出 0。返回的是**整窗**尺寸（内容 + 顶栏 + 进度条）。
-pub(crate) fn media_window_size(work: RECT, aspect: f64, content_w: i32, bar: i32) -> (i32, i32) {
-    let extra = window::chrome_height() + bar;
+pub(crate) fn media_window_size(
+    work: RECT,
+    aspect: f64,
+    content_w: i32,
+    bar: i32,
+    chrome_h: i32,
+) -> (i32, i32) {
+    let extra = chrome_h + bar;
     let (ww, wh) = (work.right - work.left, work.bottom - work.top);
     let mut cw = content_w.max(min_window_w());
     let mut ch = (cw as f64 / aspect).round().max(1.0) as i32;
@@ -686,6 +700,8 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
         notify_tray_failure_once(preview_hwnd.raw());
         with_state(|s| {
             s.visible = true;
+            // 顶栏自动隐藏：打开时先收起顶栏，鼠标移到顶部再浮现。
+            s.chrome_hover = !s.config.auto_hide_chrome;
             s.last_path = Some(p.to_path_buf());
             s.last_show_at = Some(Instant::now());
         });
@@ -703,7 +719,9 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
     // 大图解码要几百毫秒，这期间露出整页"正在渲染…／文件信息"很不干净（用户反馈
     // "预览 png 还是有占位页，之前不是全部删掉了么"）。窗口已按素材比例开好，先空着，
     // 渲染帧一到直接铺满。
-    if shell || kind == format::Kind::Image {
+    // 图片/视频都不留“正在渲染…”占位页：解码期间先空着/黑底，首帧一到直接铺满。
+    // 视频（1.15.9）：用户报“会有一帧空白”，这里清掉占位文字，配合下方 ShowWindow 前黑底预填。
+    if shell || kind == format::Kind::Image || kind == format::Kind::Video {
         lines.clear();
     } else if renderable {
         lines.insert(2, "正在渲染…".to_string());
@@ -833,7 +851,33 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
             .unwrap_or_else(|| p.display().to_string());
         log_debug!(SCOPE, "标题栏 ← {name}");
     }
+    // 视频（1.15.9）：在显示窗口**之前**打开视频并解出首帧，窗口一出现就是画面，
+    // 不再"先黑一帧再出图"（用户反馈"首帧延迟"）。打开+首帧约 124 ms，这段时间窗口还没显示。
+    if kind == format::Kind::Video
+        && let Some(p) = target.as_deref()
+    {
+        // 1.15.9：mpv 后端要先按目标尺寸建好子窗口；此时窗口还没 `show_at`，
+        // 先把客户区尺寸放到位（无边框 popup，客户区=整窗），否则内容区为 0 会退回 MF。
+        let _ = window::set_client_size(
+            preview_hwnd.raw(),
+            (rect.right - rect.left).max(1),
+            (rect.bottom - rect.top).max(1),
+        );
+        start_video(p);
+    }
+    // 视频（1.15.9）：显示窗口前先把客户区涂黑，避免 ShowWindow 先合成一帧空白（用户报“一帧的空白”）。
+    if kind == format::Kind::Video {
+        window::fill_client_black(preview_hwnd.raw());
+    }
     window::show_at(preview_hwnd.raw(), rect, config.topmost);
+    // 视频预览强制置顶：`start_video` 在 `show_at` 之前把窗口设成 TOPMOST，
+    // 但这里的 `show_at(..., config.topmost)` 会在其后把 Z 序改回普通，导致
+    // “视频窗口没锁最前端”（用户实测）。窗口一显示完再置顶一次。
+    // 注意必须同时看 `s.video`（MF 后端）和 `s.mpv`（libmpv 后端），只看前者时
+    // mpv 路径永远不置顶。
+    if with_state(|s| s.video.is_some() || s.mpv.is_some()).unwrap_or(false) {
+        window::set_topmost(preview_hwnd.raw(), true);
+    }
     // 窗口已经可见，这时才能把内容交给系统预览处理器（顺序反了会卡死，见上面注释）。
     // 处理器失败（没装 Office、注册表指向的 DLL 缺失等）要立刻退回插件渲染，
     // 否则屏幕上只留着"正在渲染…"的占位文字，用户会以为卡住了。
@@ -879,9 +923,7 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
             stop_video();
         }
         format::Kind::Video => {
-            if let Some(p) = target.as_deref() {
-                start_video(p);
-            }
+            // 视频已在上面 `show_at` 之前 `start_video`（1.15.9），这里只停音频。
             stop_audio();
         }
         _ => {
@@ -892,6 +934,8 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
 
     let shown_at = with_state(|s| {
         s.visible = true;
+        // 顶栏自动隐藏：打开时先收起顶栏，鼠标移到顶部再浮现。
+        s.chrome_hover = !s.config.auto_hide_chrome;
         // `last_path` 在显示窗口**之前**就写好了（1.7.4，见上面那段注释）。
         // 自适应预渲染靠"最近按过空格没有"决定要不要提前画（1.1.0）。
         s.last_show_at = Some(Instant::now());
