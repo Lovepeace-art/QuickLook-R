@@ -1181,4 +1181,12 @@ media 15 / mediashape 13。
 - 验证：`_bench/spacefix.ps1` 同脚本对照——修复版 S1/S2/S3 全 PASS（S2 跟随切换=False、跨窗口兜底=False）；1.15.9 基线 S2 FAIL（每 ~90 ms `前台 "CabinetWClass" 无选区，回退到 browser 0x207B2 的选区（1 项）`）。S3 `HOTKEY vk=0x20 fg=CabinetWClass … source=tab count=1` → × 关窗后空格兜底未回归。
 - 回归：fmt / `clippy --workspace --all-targets -- -D warnings` 零输出；`cargo test --workspace` 0 failed；`smoke.ps1` 全 PASS（托盘 1 SKIP）；`verify-media.ps1` 16 PASS · 0 FAIL · 0 SKIP。
 - 版本：`Cargo.toml` / `qlrust.rc` / `README.md` 三处统一回 **1.15.9**（原记 1.15.10 撤回；GitHub 最新发布 v1.15.8）；`pack.ps1 -Version 1.15.9` 覆盖 `dist\qlrust-1.15.9-win64\` + 同名 zip。
-- 下一步：用户真机验收「预览图片按空格不再跳到别的窗口的视频」；未 push / 未发布。
+- 下一步：用户真机验收「预览图片按空格不再跳到别的窗口的视频」。
+
+## 已发布 GitHub Release v1.15.9（2026-12-13）
+
+- Release：https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.9 （Latest，tag v1.15.9 → 935f7fe）
+- 产物：`qlrust-1.15.9-win64.zip` **22,442,214 B**（exe FileVersion 1.15.9.0 / libmpv-2.dll 35,266,295 B / 全部 7 个 DLL 插件），另附 `SHA256SUMS.txt`。
+- 说明：中英双语，沿用 v1.15.8 格式（新增功能 / 体验优化 / 问题修复 / 其他变更）。
+- 提交：`935f7fe` feat(1.15.9): 视频预览全面重构 + 顶栏自动隐藏 + 空格选区隔离（37 files changed, 4378 insertions(+), 929 deletions(-)）。
+- 已删除撤回版本 `dist\qlrust-1.15.10-win64\` 与同名 zip。
