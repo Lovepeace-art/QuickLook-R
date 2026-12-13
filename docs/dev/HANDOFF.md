@@ -1199,4 +1199,13 @@ media 15 / mediashape 13。
 - 落点：`crates/qlr-platform/src/window/{chrome.rs,bitmap.rs,mod.rs}`、`crates/qlr-app/src/app/{chrome.rs,session.rs,boot.rs}`。
 - 版本：**1.15.10**（`Cargo.toml` / `qlrust.rc` / `README.md` 三处同步）。
 - 回归命令：`cargo check --workspace`；`cargo fmt --all -- --check`；`cargo clippy --all-targets -- -D warnings`；`cargo test --workspace`（**先** `$env:TEMP=$env:TMP="<仓库>\target\test-temp"`，否则 `update.rs:355/:382` 的 `create_dir_all` 报 `PermissionDenied`）；`cargo build --release`；端到端 `scripts/smoke.ps1` / `scripts/verify-media.ps1`（后者用短 TEMP，如 `C:\Temp`）。
-- 下一步：真机验收「图片/PDF 自动隐藏浮出顶栏可见」「外部打开后预览窗仍置顶」；未 push、未发布。
+- 状态：源码已 push（`4170797`），已发布 GitHub Release v1.15.10（详见下节）；真机验收由用户进行。
+
+## 已发布 GitHub Release v1.15.10（2026-12-13）
+
+- Release：https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.10 （Latest，tag v1.15.10 → `4170797`）
+- 产物：`qlrust-1.15.10-win64.zip` **22,443,283 B**（exe 5,603,328 B / FileVersion 1.15.10.0 / libmpv-2.dll 35,266,295 B / 全部 7 个 DLL 插件统一放 `plugins\`），另附 `SHA256SUMS.txt`（zip 内同带一份）。
+- 打包：`scripts/pack.ps1 -Version 1.15.10 -WithOptionalPlugins`（用户要求打全所有 DLL、插件归 `plugins\`）；SHA256SUMS 逐文件校验 0 异常。
+- 说明：中英双语（`dist/RELEASE_NOTES.md`，dist 不入库），问题修复 + 其他变更。
+- 提交：`4170797` fix(1.15.10): 图片/文档顶栏补画 + 外部打开后补置顶（14 files changed, 125 insertions(+), 23 deletions(-)）。
+- 备注：1.15.10 曾在 12-12 因版本策略回退撤回并删产物；本次为两个 bug 修复重新发布，产物已重建。
