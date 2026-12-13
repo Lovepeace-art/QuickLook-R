@@ -90,6 +90,7 @@ unsafe extern "system" {
 const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 const SW_SHOWNORMAL: i32 = 1;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -244,6 +245,20 @@ pub fn download_to_file(
     timeout_ms: u32,
     max_bytes: u64,
 ) -> Result<u64, String> {
+    download_to_file_with_progress(url, dest, timeout_ms, max_bytes, &mut |_, _| {})
+}
+
+/// [`download_to_file`] 的带进度版本：`on_progress(已下载字节, 总字节)`。
+///
+/// 总字节未知时（服务器没给 Content-Length）传 0。回调**按节流**触发（约每 512 KiB
+/// 或每 150 ms 一次，外加一次开始与一次结束），因此可以在里面放心地刷托盘提示 / 打日志。
+pub fn download_to_file_with_progress(
+    url: &str,
+    dest: &std::path::Path,
+    timeout_ms: u32,
+    max_bytes: u64,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<u64, String> {
     let u = split_url(url)?;
     let agent = to_wide("QLRust-Update/1");
     let host = to_wide(&u.host);
@@ -319,8 +334,26 @@ pub fn download_to_file(
                 if !(200..300).contains(&status) {
                     return Err(format!("HTTP 状态码 {status}"));
                 }
+                // 取 Content-Length 供进度显示（数值型；拿不到就按未知处理）。
+                let mut expected: u64 = 0;
+                let mut clen: u32 = 0;
+                let mut clen_sz: u32 = std::mem::size_of::<u32>() as u32;
+                if WinHttpQueryHeaders(
+                    req,
+                    WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                    std::ptr::null(),
+                    &mut clen as *mut u32 as *mut c_void,
+                    &mut clen_sz,
+                    std::ptr::null_mut(),
+                ) != 0
+                {
+                    expected = clen as u64;
+                }
                 use std::io::Write;
                 let mut total: u64 = 0;
+                let mut last_report: u64 = 0;
+                let mut last_t = std::time::Instant::now();
+                on_progress(0, expected);
                 let mut chunk = [0u8; 65536];
                 loop {
                     let mut read: u32 = 0;
@@ -339,6 +372,14 @@ pub fn download_to_file(
                     }
                     file.write_all(&chunk[..read as usize])
                         .map_err(|e| format!("写文件失败：{e}"))?;
+                    if total - last_report >= 512 * 1024 || last_t.elapsed().as_millis() >= 150 {
+                        on_progress(total, expected);
+                        last_report = total;
+                        last_t = std::time::Instant::now();
+                    }
+                }
+                if total != last_report {
+                    on_progress(total, expected);
                 }
                 Ok(total)
             })();

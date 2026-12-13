@@ -81,13 +81,48 @@ fn download_and_verify(host: HWND, m: &upd::UpdateManifest, durl: &str) {
     let dir = qlr_core::paths::data_dir().join("updates");
     let _ = std::fs::create_dir_all(&dir);
     let dest = dir.join(&name);
+    let base_tip = format!("{}（右键菜单）", version::banner());
     tray::notify(
         host,
         TRAY_ID,
         "开始下载更新",
-        &format!("v{} 正在下载…", m.version),
+        &format!("v{} 正在下载，可在托盘查看进度…", m.version),
     );
-    match qlr_platform::net::download_to_file(durl, &dest, 120_000, 512 * 1024 * 1024) {
+    // 进度 → 托盘提示：只在整数百分比变化时刷一次，避免频繁 NIM_MODIFY。
+    let mut last_pct: i32 = -1;
+    let mut on_progress = |done: u64, total: u64| {
+        let pct: i32 = done
+            .saturating_mul(100)
+            .checked_div(total)
+            .map(|v| v as i32)
+            .unwrap_or(-1);
+        if pct == last_pct {
+            return;
+        }
+        last_pct = pct;
+        let tip = if pct >= 0 {
+            format!("QLRust 更新 v{}：{pct}%", m.version)
+        } else {
+            format!(
+                "QLRust 更新 v{}：{:.1} MB",
+                m.version,
+                done as f64 / 1_048_576.0
+            )
+        };
+        tray::set_tooltip(host, TRAY_ID, &tip);
+        if pct >= 0 && pct % 10 == 0 {
+            log_info!(SCOPE, "更新下载进度 {pct}%（{done}/{total} 字节）");
+        }
+    };
+    let result = qlr_platform::net::download_to_file_with_progress(
+        durl,
+        &dest,
+        120_000,
+        512 * 1024 * 1024,
+        &mut on_progress,
+    );
+    tray::set_tooltip(host, TRAY_ID, &base_tip); // 恢复默认提示
+    match result {
         Ok(bytes) => {
             let verified = match (&m.sha256, std::fs::read(&dest)) {
                 (Some(want), Ok(data)) => upd::sha256_hex(&data).eq_ignore_ascii_case(want),
@@ -240,6 +275,47 @@ fn mark_checked() {
     }
 }
 
+/// 启动时清理上次更新残留：`updates\staging-*`、遗留 zip、`apply-update.ps1`。
+///
+/// 更新器本应在覆盖完成后自删 staging，但若被提前结束（进程树被杀）或权限异常就会残留，
+/// 让 `updates` 目录看起来"只下载没安装"。这里在每次启动时兜底清理一次。
+pub(crate) fn cleanup_stale() {
+    let dir = qlr_core::paths::data_dir().join("updates");
+    let n = cleanup_stale_dir(&dir);
+    if n > 0 {
+        log_info!(SCOPE, "已清理上次更新残留 {n} 项（updates 目录）");
+    }
+}
+
+/// 清理一个 updates 目录：删 `staging-*` 目录、`*.zip`、`apply-update.ps1`；其它文件不动。
+/// 返回删除成功的条目数。
+fn cleanup_stale_dir(dir: &Path) -> u32 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0u32;
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let name = ent.file_name();
+        let name = name.to_string_lossy();
+        let is_staging = name.starts_with("staging-");
+        let is_zip = name.ends_with(".zip");
+        let is_script = name == "apply-update.ps1";
+        if !(is_staging || is_zip || is_script) {
+            continue;
+        }
+        let ok = if p.is_dir() {
+            std::fs::remove_dir_all(&p).is_ok()
+        } else {
+            std::fs::remove_file(&p).is_ok()
+        };
+        if ok {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// 覆盖安装分两步：先解压到 `updates\staging-<版本>`，再拉起外部更新器。
 ///
 /// 之所以要外部进程：Windows 上正在运行的 `qlrust.exe` 与已加载的插件 DLL 无法被
@@ -324,6 +400,10 @@ const UPDATE_SCRIPT: &str = r#"param(
     [Parameter(Mandatory=$true)][string]$Exe
 )
 $ErrorActionPreference = 'SilentlyContinue'
+$log = Join-Path $Target 'UserData\logs\apply-update.log'
+function Log($m) { try { Add-Content -LiteralPath $log -Value ("{0} {1}" -f (Get-Date -Format 'o'), $m) } catch {} }
+Log "更新器启动 pid=$WaitPid staging=$Staging target=$Target"
+$rc = Join-Path $env:SystemRoot 'System32\robocopy.exe'
 # 等主进程退出（最多约 20 秒）
 for ($i = 0; $i -lt 100; $i++) {
     if (-not (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue)) { break }
@@ -331,16 +411,26 @@ for ($i = 0; $i -lt 100; $i++) {
 }
 Start-Sleep -Milliseconds 500
 # 覆盖安装：/E 只复制不镜像，不删 UserData；退出码 <8 视为成功
+$copied = $false
 for ($try = 0; $try -lt 30; $try++) {
-    & robocopy $Staging $Target /E /R:1 /W:1 /XF SHA256SUMS.txt /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -lt 8) { break }
+    & $rc $Staging $Target /E /R:1 /W:1 /XF SHA256SUMS.txt /COPY:DAT /NFL /NDL /NJH /NJS /NP | Out-Null
+    $code = $LASTEXITCODE
+    Log ("robocopy try={0} exit={1}" -f $try, $code)
+    if ($code -lt 8) { $copied = $true; break }
     Start-Sleep -Milliseconds 400
 }
+if (-not $copied) { Log 'robocopy 全部失败，放弃覆盖（保留旧版）' }
 # 启动新版
 Start-Process -FilePath $Exe -WorkingDirectory $Target
+Log "已启动新版 $Exe"
 Start-Sleep -Milliseconds 800
-# 清理 staging（脚本自身留在 updates 目录，下次覆盖写同名文件即可）
-Remove-Item -LiteralPath $Staging -Recurse -Force
+# 清理 staging（失败就留给下次启动的 cleanup_stale 兜底）
+for ($i = 0; $i -lt 5; $i++) {
+    Remove-Item -LiteralPath $Staging -Recurse -Force
+    if (-not (Test-Path -LiteralPath $Staging)) { break }
+    Start-Sleep -Milliseconds 300
+}
+Log ("staging 是否已清理=" + (-not (Test-Path -LiteralPath $Staging)))
 "#;
 
 #[cfg(test)]
@@ -386,5 +476,24 @@ mod tests {
         assert!(text.contains("robocopy"));
         assert!(text.contains("WaitPid"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_stale_dir_removes_staging_zip_and_script_only() {
+        let root = std::env::temp_dir().join(format!("qlr-upd-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("staging-v9.9.9")).unwrap();
+        std::fs::write(root.join("staging-v9.9.9").join("qlrust.exe"), b"x").unwrap();
+        std::fs::write(root.join("qlrust-9.9.9-win64.zip"), b"z").unwrap();
+        std::fs::write(root.join("apply-update.ps1"), b"s").unwrap();
+        std::fs::write(root.join("keep-me.txt"), b"k").unwrap();
+
+        let removed = cleanup_stale_dir(&root);
+        assert_eq!(removed, 3, "应删掉 staging 目录 + zip + ps1 共 3 项");
+        assert!(!root.join("staging-v9.9.9").exists());
+        assert!(!root.join("qlrust-9.9.9-win64.zip").exists());
+        assert!(!root.join("apply-update.ps1").exists());
+        assert!(root.join("keep-me.txt").exists(), "无关文件必须保留");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

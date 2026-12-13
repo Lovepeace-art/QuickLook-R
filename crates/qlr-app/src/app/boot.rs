@@ -309,6 +309,8 @@ pub fn run() -> ExitCode {
 
     // 对比模式：首个预览窗 = 初始驱动窗；会话登记在按窗口表里，并设它为 DRIVER。
     let _session = new_session(preview, host, config, shadow, started);
+    // 清理上次更新可能残留的 staging / zip / 更新器脚本（更新器被提前结束时会留下）。
+    super::update::cleanup_stale();
     // 启动检查更新（后台线程，不阻塞、不抢焦点）。
     super::update::startup_check(host, update_conf);
     set_driver(Some(preview.0 as isize));

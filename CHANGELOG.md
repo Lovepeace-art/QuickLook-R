@@ -2,6 +2,24 @@
 
 > 完整历史发布见 **GitHub Releases**（tag：`v1.8.2` … `v1.15.11`）。下方只记录仓库内的工程化变更。
 
+## 未发布（1.15.12 待发）— 自动更新体验修复
+
+用户反馈「检查更新还是下载到文件夹里，没有自动覆盖」。按本机 `UserData\logs\app.log` 实跑日志排查，
+**自动覆盖其实成功了**（更新后 exe 为 1.15.11、全部文件于 22:38 被 robocopy 替换）；真正的问题是下载
+全程无进度（22 MB 约 5 分钟、托盘毫无反馈），加上更新残留未清理，让人误以为"只下载没安装"。
+
+- **下载进度**：`qlr-platform/src/net.rs` 新增 `download_to_file_with_progress`（读 Content-Length，
+  按约 512 KiB / 150 ms 节流回调）；`qlr-app/src/app/update.rs` 下载时把百分比刷到托盘 tooltip，
+  每 10% 记一条日志，结束后恢复默认提示。
+- **残留清理**：新增 `update::cleanup_stale()`，启动时删 `updates\staging-*`、遗留 `*.zip`、`apply-update.ps1`。
+- **更新器加固**：`UPDATE_SCRIPT` 改用 `%SystemRoot%\System32\robocopy.exe` 绝对路径、写
+  `UserData\logs\apply-update.log`、清理 staging 失败重试 5 次。
+- **文案纠正**：设置页原写"不自动下载替换"，与 1.15.8 起行为不符，改为自动下载/校验/覆盖/重启。
+
+验证：fmt 0、clippy（`--all-targets -- -D warnings`）0、`cargo test --workspace -- --test-threads=1`
+**500 passed / 0 failed / 17 ignored**（新增 `cleanup_stale_dir_removes_staging_zip_and_script_only`）、
+`verify-docsync` 8/0、`verify-prod-panics` 3/0、`verify-unsafe-safety` 2/0。真机下载进度因沙箱无外网未端到端验证。
+
 ## 1.15.11（2026-12-13）— 质量优化 + 移除放大镜功能
 
 本轮为**工程/质量**优化，不改变用户可见功能：

@@ -203,7 +203,7 @@ fn sections_with(query: &str) -> Vec<Section> {
         rows: vec![
             Row::UpdateCheck,
             Row::Note(
-                "启动时检查新版本；发现后弹托盘提示，点『检查更新』打开下载页，不自动下载替换。",
+                "启动时检查新版本；发现后弹托盘提示，点『检查更新』会自动下载、校验并覆盖安装、重启完成升级（下载期间托盘提示进度）。",
             ),
             Row::Topmost,
             Row::Note("预览窗口是否置顶（下一次打开预览起生效）。"),

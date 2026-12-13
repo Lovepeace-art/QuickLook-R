@@ -4497,3 +4497,33 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - **版本升 1.15.11**：`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc`（FILEVERSION/PRODUCTVERSION/字符串四份）/ `README.md`（版本 + `qlrust-1.15.11-win64.zip`）三处同步；同步 `CHANGELOG.md`、`dist/RELEASE_NOTES.md`、`STATUS.md`、`AGENTS.md`。
 - **验收**：`cargo fmt --all -- --check` 0、`cargo clippy --all-targets -- -D warnings` 0、`cargo test --workspace` 全绿（render 186 passed；跳过的 `crash::tests::minidump_of_ourselves_is_written` 为已知 flaky，单跑必过）、`verify-docsync` 8/0、`verify-prod-panics` 3/0、`verify-unsafe-safety` 2/0。
 - **发布**：push `main` 并发布 GitHub Release **v1.15.11**。
+
+**2026-12-13 追加（自动更新体验修复，1.15.12 待发）**：
+- **背景**：用户反馈"检查更新还是下载到文件夹里，没有自动覆盖，可以参考 snow-shot 的更新方式"。
+- **取证结论（自动覆盖其实成功）**：读本机实跑日志 `D:\Ruanjian\qlrust-1.15.10-win64\UserData\logs\app.log`：
+  `14:33:05Z` 发现 v1.15.11；`14:38:13Z` 下载完成（22,002,050 字节，**耗时约 5 分钟**）；`14:38:14Z`
+  解压并就绪 → `WM_QLR_APPLY_UPDATE` → `quit()`；`14:38:15Z` 新进程启动。该目录下 `qlrust.exe`
+  及各 dll/plugins 的 mtime 全为 22:38:13-14(local)，`qlrust.exe` 现为 **v1.15.11.0 / 4,359,680B** —— 即
+  robocopy 已把全部文件替换成新版。用户 22:34 的抱怨发生在**下载进行中**（下载 22:38 才完成）。
+- **真正的问题**：① 下载 22MB 全程**无进度反馈**（托盘静默 5 分钟，像卡死）；② `updates\staging-v1.15.11`
+  与 `apply-update.ps1` **未被清理**（更新器进程可能被提前结束，`Remove-Item` 未生效），加剧"只下载没装"的错觉；
+  ③ 目录名仍是 `qlrust-1.15.10-win64`；④ `settings.rs:206` 与 `qlr-core/update.rs` 文档仍称"不自动下载替换"（过时）。
+- **修法**：
+  - `crates/qlr-platform/src/net.rs`：抽出 `download_to_file_with_progress(url,dest,timeout,max,on_progress:&mut dyn FnMut(u64,u64))`，
+    查询 `WINHTTP_QUERY_CONTENT_LENGTH`(5) 拿总字节，按 `total-last_report>=512 KiB || elapsed>=150ms` 节流回调，
+    开始与结束各回调一次；`download_to_file` 变为它的空回调包装（旧调用点不变）。
+  - `crates/qlr-app/src/app/update.rs::download_and_verify`：用 with_progress，百分比变化时
+    `tray::set_tooltip(host,TRAY_ID,"QLRust 更新 vX：N%")`，每 10% 记 `log_info!`，结束后恢复默认提示
+    `format!("{}（右键菜单）", version::banner())`。
+  - `update.rs` 新增 `pub(crate) fn cleanup_stale()` + `fn cleanup_stale_dir(dir:&Path)->u32`；`boot.rs:312`
+    在 `startup_check` 前调用；清理 `staging-*` 目录、`*.zip`、`apply-update.ps1`，无关文件不动。
+  - `UPDATE_SCRIPT` 加固：`$rc=Join-Path $env:SystemRoot 'System32\robocopy.exe'`；写
+    `UserData\logs\apply-update.log`（每 try 记 exit）；`/COPY:DAT`；清理 staging 重试 5 次并记录结果。
+  - `settings.rs:206` 文案改为"自动下载、校验并覆盖安装、重启完成升级（下载期间托盘提示进度）"。
+- **验证**：`cargo fmt --all -- --check` 0；`cargo clippy --workspace --all-targets -- -D warnings` 0；
+  `cargo test --workspace -- --test-threads=1` **500 passed / 0 failed / 17 ignored**（新增
+  `tests::cleanup_stale_dir_removes_staging_zip_and_script_only`）；`verify-docsync` 8/0、`verify-prod-panics` 3/0、
+  `verify-unsafe-safety` 2/0。沙箱无外网，下载进度逻辑为静态+单测验证，待发版后真机实测。
+- **参考 snow-shot**（`D:\Xin\SnowShot`）：其用独立 `bin\snow-shot-updater.exe` + `.snow-shot-update\transaction.lock`
+  + `snow-shot-installation.json`（Tauri 式独立更新器 + 事务锁）；QLRust 的 PowerShell 更新器等价，本轮补了
+  日志/重试/残留清理，未引入独立 updater 可执行体（避免打包复杂度与风险）。
