@@ -4498,7 +4498,7 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - **验收**：`cargo fmt --all -- --check` 0、`cargo clippy --all-targets -- -D warnings` 0、`cargo test --workspace` 全绿（render 186 passed；跳过的 `crash::tests::minidump_of_ourselves_is_written` 为已知 flaky，单跑必过）、`verify-docsync` 8/0、`verify-prod-panics` 3/0、`verify-unsafe-safety` 2/0。
 - **发布**：push `main` 并发布 GitHub Release **v1.15.11**。
 
-**2026-12-13 追加（自动更新体验修复，1.15.12 待发）**：
+**2026-12-13 追加（1.15.11 重发：自动更新体验修复）**：
 - **背景**：用户反馈"检查更新还是下载到文件夹里，没有自动覆盖，可以参考 snow-shot 的更新方式"。
 - **取证结论（自动覆盖其实成功）**：读本机实跑日志 `D:\Ruanjian\qlrust-1.15.10-win64\UserData\logs\app.log`：
   `14:33:05Z` 发现 v1.15.11；`14:38:13Z` 下载完成（22,002,050 字节，**耗时约 5 分钟**）；`14:38:14Z`
