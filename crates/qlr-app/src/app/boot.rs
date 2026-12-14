@@ -866,7 +866,7 @@ unsafe extern "system" fn wndproc_body(
                     .unwrap_or(false)
                 {
                     let (vx, vy) = client_xy(lparam);
-                    let content = window::chrome_rects(window::client_rect(hwnd)).content;
+                    let content = content_rect(window::client_rect(hwnd));
                     let bar = window::video_bar_rect(content);
                     let (l, r) = (bar.left, bar.right);
                     if r > l && vy >= bar.top && vy < bar.bottom && vx >= l && vx < r {
@@ -1057,7 +1057,7 @@ unsafe extern "system" fn wndproc_body(
                     window::stop_timer(hwnd, TIMER_AUDIO);
                     with_state(|s| s.audio_ticking = false);
                     let _ = with_state(|s| s.audio.as_ref().map(|p| p.seek(0)));
-                    let content = window::chrome_rects(window::client_rect(hwnd)).content;
+                    let content = content_rect(window::client_rect(hwnd));
                     window::paint_audio_bar(hwnd, content, 0, dur, false);
                     show_toast(hwnd, "播放结束");
                     log_debug!(SCOPE, "AUDIO 播放结束（{}ms）", dur);
@@ -1088,7 +1088,7 @@ unsafe extern "system" fn wndproc_body(
                 window::stop_timer(hwnd, TIMER_SHELL_INPUT);
                 // 轮询"内容真的画出来了吗"（1.7.7）。判据 = 内容区里最大那块可见后代窗口
                 // 占到 50% 以上；到点没收尾就再等 120 ms，最多 3 s（`SHELL_POLL_MAX`）。
-                let content = window::chrome_rects(window::client_rect(hwnd)).content;
+                let content = content_rect(window::client_rect(hwnd));
                 let (ratio, has_preview) = with_state(|s| {
                     (
                         s.shell_preview
@@ -1144,7 +1144,7 @@ unsafe extern "system" fn wndproc_body(
                 // 换帧不再"死等 260 ms"（1.7.8）：Excel 的 `DoPreview` 要 768 ms，
                 // 掀开得太早会露出还没画完的白/黑底（用户说的"Office 之间切换有黑边"）。
                 // 判据同 `TIMER_SHELL_INPUT`：新处理器内容占到 50% 才掀开，最多等 1.8 s。
-                let content = window::chrome_rects(window::client_rect(hwnd)).content;
+                let content = content_rect(window::client_rect(hwnd));
                 let (ratio, has_preview) = with_state(|s| {
                     (
                         s.shell_preview

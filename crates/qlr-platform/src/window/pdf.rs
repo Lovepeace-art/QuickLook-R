@@ -233,6 +233,10 @@ pub fn paint_pdf_flow(
         if let Some(draw) = overlay {
             draw(target, content);
         }
+        // 浮层模式下内容铺满整块客户区，会把开头画的顶栏盖掉；正文画完补一次。
+        if let Some(spec) = chrome {
+            repaint_chrome_overlay(target, rc, spec);
+        }
         super::dbuf::blit_and_release(hdc, rc, buf);
         let _ = EndPaint(hwnd, &ps);
     }

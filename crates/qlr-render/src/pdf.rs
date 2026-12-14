@@ -65,6 +65,21 @@ type FnBitmapFillRect = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c
 type FnBitmapDestroy = unsafe extern "C" fn(*mut c_void);
 type FnRenderPageBitmap =
     unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, c_int, c_int, c_int, c_int);
+// 表单域（签名 Widget 等）要单独 FPDF_FFLDraw 才画（FPDF_RenderPageBitmap 只画一般注释）。
+// 三个符号都是可选的：老版 pdfium 缺了也只是回到旧行为，PDF 照常渲染。
+type FnInitFormFillEnvironment = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+type FnExitFormFillEnvironment = unsafe extern "C" fn(*mut c_void);
+type FnFFLDraw = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+);
 
 // 书签/大纲（目录）相关：按**可选**符号加载，老版 pdfium 缺符号时只是没有目录，不影响渲染。
 type FnBookmarkGetFirstChild = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
@@ -92,6 +107,10 @@ struct Api {
     bitmap_fill_rect: FnBitmapFillRect,
     bitmap_destroy: FnBitmapDestroy,
     render_page: FnRenderPageBitmap,
+    // 表单域/签名等 Widget 注释的绘制（可选符号）。
+    form_init: Option<FnInitFormFillEnvironment>,
+    form_exit: Option<FnExitFormFillEnvironment>,
+    ffl_draw: Option<FnFFLDraw>,
     // 书签（目录）：可选，缺符号则为 None（PDF 照常渲染，只是不显示目录）。
     bookmark_first_child: Option<FnBookmarkGetFirstChild>,
     bookmark_next_sibling: Option<FnBookmarkGetNextSibling>,
@@ -168,6 +187,9 @@ fn load_api() -> std::result::Result<Api, String> {
                 bitmap_fill_rect: sym!("FPDFBitmap_FillRect", FnBitmapFillRect),
                 bitmap_destroy: sym!("FPDFBitmap_Destroy", FnBitmapDestroy),
                 render_page: sym!("FPDF_RenderPageBitmap", FnRenderPageBitmap),
+                form_init: sym_opt!("FPDFDOC_InitFormFillEnvironment", FnInitFormFillEnvironment),
+                form_exit: sym_opt!("FPDFDOC_ExitFormFillEnvironment", FnExitFormFillEnvironment),
+                ffl_draw: sym_opt!("FPDF_FFLDraw", FnFFLDraw),
                 bookmark_first_child: sym_opt!(
                     "FPDFBookmark_GetFirstChild",
                     FnBookmarkGetFirstChild
@@ -553,6 +575,38 @@ pub fn render_page(
                 0,
                 RENDER_FLAGS,
             );
+            if let (Some(init), Some(exit), Some(draw)) =
+                (guard.form_init, guard.form_exit, guard.ffl_draw)
+            {
+                // FPDF_FORMFILLINFO：首字段 version（int），后面全是调用方回调。
+                // 我们只要绘制外观，回调全部留空（0）即可；留够空间防止 pdfium 读越界。
+                #[repr(C)]
+                struct FormFillInfo {
+                    version: c_int,
+                    _reserved: c_int,
+                    callbacks: [usize; 128],
+                }
+                let mut info = FormFillInfo {
+                    version: 2,
+                    _reserved: 0,
+                    callbacks: [0; 128],
+                };
+                let form = init(raw, &mut info as *mut _ as *mut c_void);
+                if !form.is_null() {
+                    draw(
+                        form,
+                        bitmap,
+                        page.raw,
+                        0,
+                        0,
+                        width as c_int,
+                        height as c_int,
+                        0,
+                        RENDER_FLAGS,
+                    );
+                    exit(form);
+                }
+            }
             (guard.bitmap_destroy)(bitmap);
         }
 

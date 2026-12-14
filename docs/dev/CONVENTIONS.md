@@ -2346,3 +2346,47 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 **修法**：`show.rs:1280` 补 `window::start_timer(new, TIMER_CHROME, CHROME_HOVER_MS)`。凡 `boot.rs` 初始驱动窗挂的计时器，`pin_current()` 新建的驱动窗都要逐一对照挂齐（RELOAD 已挂，CHROME 曾漏）；以后新增计时器同理，两处同步。
 **数字**：E2E `_bench/verify-chrome-pin.ps1`（仓外）修复后 5 PASS / 0 FAIL；注释掉 `show.rs:1280` 重编后 4 PASS / 1 FAIL（第 5 步日志无「顶栏自动隐藏：显示」），恢复后回到 5 PASS。全量 499 passed / 0 failed / 17 ignored。
 **教训**：顶栏自动隐藏把「是否显示顶栏」变成由轮询驱动的全局状态，任何新建窗口路径漏挂轮询计时器 = 该窗顶栏永久收起。多窗口/锁窗类功能要建「初始窗计时器清单」逐项核对，不能靠逐个想起来。
+
+## #252 自动隐藏顶栏：所有「顶栏以下内容区」的入口都必须走 content_rect，不能只改开窗尺寸
+
+**症状**：开「顶栏自动隐藏」后，窗口顶部空出约 30 DIP 一条白带（150% 屏截图像素白 52px），内容整体下移；只有图片/PDF/文本/表格（只要走 layout）中招。
+**根因**：1.15.9/1.15.10 的 auto-hide 只改了 `show.rs::window_size_for`/视频/缩放中的 chrome_h，**`app/chrome.rs::frame()` 仍 `window::chrome_rects(client).content`（恒扣 chrome_height）**，`layout::from_client` 也走同一个 → auto-hide 收起时 geometry 仍留顶栏位置。另外 1.15.10 的 `repaint_chrome_overlay` 只补在 bitmap.rs 的四个绘制函数，text/pdf/sheet 的 paint 没有，浮出时顶栏被正文盖。
+**修法**：`app/chrome.rs` 新增 `pub(crate) fn content_rect(client) -> RECT`（`chrome_auto_hide()` → client；否则 `chrome_rects(client).content`）和 `chrome_inset() -> i32`（auto-hide → 0，否则 `chrome_height()`）；`frame()`、`layout::from_client`/`content_size_of`/`reserve_for_window`、input 的 `set_zoom_to`/`clamp_media_resize`、media/boot/shell 的 content 统一替换。`text.rs` 三处、`pdf.rs::paint_pdf_flow`、`sheet.rs::paint_sheet` 在正文后补 `repaint_chrome_overlay`。
+**教训**：auto-hide 不是只在开窗时扣一次——所有「client→content」的入口（布局/命中/尺寸/滚动条）都要统一。全仓 grep `chrome_rects` 逐点确认。
+
+## #253 `sheet_autofit` 的列宽/行高上限是 DIP，必须 `dpi::cpx(MAX_COL_W)`
+
+**症状**：150% 缩放下 Excel 最后一列被硬裁（列宽全部恰好 160px），文字只显示一半。
+**根因**：`qlr-platform/src/window/sheet.rs::sheet_autofit` 里 `MAX_COL_W=160`、`MAX_ROW_H=90` 被直接当物理像素用；同文件 `Metrics::current()` 的 header/pad 用 `dpi::cpx` 已缩过。150% 时 `cpx(160)=196`，实际把列 clamp 在 160 物理=107 DIP。
+**修法**：`let max_col_w = dpi::cpx(MAX_COL_W); let max_row_h = dpi::cpx(MAX_ROW_H);`，三处 `.min(...)` 改用它。测试线程 DPI=96 无回归。
+**数字**：截图列界 61/178/338/498/.../1735，11 列宽 117/160×7/118/160/159 → 全 160 上限；修后 150% 上限 196。
+
+## #254 大 Excel：64MB 的 `MAX_ENTRY_BYTES` 挡了合法 worksheet；失败态不清 pages 会「滚一下又出来」
+
+**症状**：打开大 xlsx 报 `渲染失败：xl/worksheets/sheet9.xml 解压后有 215196793 字节，超过单条目上限 67108864`；「实际点击一下或者滚动一下就出来了」。
+**根因 A**：`qlr-render/src/sheet.rs::read_part` 的 declared 检查用全 zip 的 `MAX_ENTRY_BYTES=64MB`，大表 worksheet 合法却被拒。**根因 B**：`app/render.rs::on_render_done` Err 分支没有清 `s.pages`/`s.page`（上次文档留下的），`on_wheel_inner` 走 `step_page` 拿旧 page 再次 `request_render` → 又画出成功画面。
+**修法**：`sheet.rs` 新增 `MAX_WORKSHEET_BYTES = 512*1024*1024`、`SheetWindow`（1MiB 窗口缓冲）+ `parse_worksheet_stream`（逐 `<row>` 流式读，内存只跟一行成正比），`read_worksheet` 走它、不占 MAX_TOTAL_BYTES；`on_render_done` Err 里 `with_state(|s| { s.pages=None; s.page=0; })`。
+**验证**：`streaming_worksheet_matches_the_string_parser`、`worksheet_over_64mb_streams_instead_of_being_rejected`；`cargo test -p qlr-render` 189 passed。
+**教训**：任何「渲染失败」都要把与旧内容相关的 state（pages/page/scroll）一起清掉，否则滚轮/点击会重入旧路径。
+
+## #255 jpeg-decoder 的 `scale` 只保证**至少一维**不小于请求，另一维会小 1 像素 → 发虚
+
+**症状**：4K/大 JPEG 预览模糊，和 Photos 观感差。
+**根因**：`render_jpeg_scaled` 用 `fit_within_opt` 算 `want_w×want_h`，`decoder.scale(want_w, want_h)` 在 5000×4000 → want 1251×1000 时 1/4 档只解出 1250×1000（宽少 1 px）→ `scale_rgba_to_bgra` 撞「一维放一维缩」返回 None → `image::thumbnail` 再缩一次再被 `fill` 拉伸。
+**修法**：`render_jpeg_scaled` 拿到 dw/dh 后 `while dw < want_w || dh < want_h { decoder.scale(dw+1, dh+1) ... }` 把档位往上抬到两维都够（到原尺寸即停，防死循环 `nw==dw&&nh==dh` break）。
+**教训**：第三方库的「scale」语义（at least one axis）不能按直觉当「至少 cover」。
+
+## #256 #8 极端高图「最小宽 240 兜底」把内容区拉变形后，位图也要按整盒出帧（别按等比缩回136）
+
+**症状**：1080×8000 超长图：窗口 240×1010（#8 把内容区宽从 136 抬到 240）但位图仍按等比 136×1010 → `paint_bitmap_at(fill=true)` 每帧 GDI HALFTONE 横拉 1.78× → 糊、缩放/移动卡顿、黑边观感。
+**根因**：`qlr-render/src/image_view.rs` 的 `fit_within_opt` / `thumbnail_dims_for` 都按原图等比算出 136×1010，不知道调用方是有意拉宽的变形盒。
+**修法**：新增 `box_is_distorted(src_w,src_h,max_w,max_h)`：`src_aspect < 0.25 && box_aspect/src_aspect > 1.05`；`render_target_size` → distorted 时返回整盒 `(max_w,max_h)`，`render_via_image`/`finish_rgba` 对 distorted 用 `image::imageops::resize(..., Triangle)` 到整盒（不 thumbnail），`render_png_boxed` distorted 放大档返回 None 退回整解（否则流式降采样稀疏→花屏）。
+**数字/判据**：1080×8000 → 240×1010 被认（1.78×），1080×5000→240×1010 也认（1.10×）——阈值不能取 1.5；1920×1080→1588×894/880×748 不认。单测 `distorted_box_renders_the_whole_box`。
+**代价**：zoom 大时按整盒出帧（24MP @ zoom=8）可能更慢；未做可见区局部绘制。
+
+## #257 PDF 签名 Widget 注释的 AP 外观要 FPDF_FFLDraw 才能画（FPDF_ANNOT 不够）
+
+**症状**：`光明致优DHA鲜牛奶195ml (1).pdf` 首页预览「差别很大」：顶部 CMA 红标 / ilac-MRA / CNAS 蓝标和右缘红章全没有（一大片白），正文正常。
+**根因**：这些彩色图标不是页面 XObject（底图只有水印），是 `/Annots` 4 个 `/Widget /FT /Sig` 签名域的 `/AP /N` Form XObject；`FPDF_RenderPageBitmap` 的 `FPDF_ANNOT(0x01)` 只画普通注释，签名表单外观必须 `FPDFDOC_InitFormFillEnvironment(doc, &FPDF_FORMFILLINFO{version:2})` 后 `FPDF_FFLDraw(form, bitmap, page, 0,0,w,h,0, FPDF_ANNOT)`。
+**修法**：`qlr-render/src/pdf.rs` 动态加载 optional 的 `FPDFDOC_InitFormFillEnvironment`、`FPDF_FFLDraw`、`FPDFDOC_ExitFormFillEnvironment` + `#[repr(C)] FormFillInfo{version:c_int,_reserved:c_int,callbacks:[usize;128]}`（置 version=2）；`render_page` 在 `FPDF_RenderPageBitmap` 后接 FFLDraw；缺符号退回原行为。
+**数字**：630×890 直调：修前 sat 659（顶 150 行 0）→ 修后 12568（顶 7121）；参考图 18872（7165）；ctypes FFLDraw 12595（7112）。`cargo test -p qlr-render` 189 passed/10 ignored，clippy 0。

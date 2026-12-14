@@ -120,7 +120,7 @@ pub struct Layout {
 
 /// 窗口已经开着：从客户区算出全部几何（绘制 / 命中 / `view_size`）。
 pub fn from_client(client: RECT, opts: Opts) -> Layout {
-    from_below(window::chrome_rects(client).content, opts)
+    from_below(crate::app::content_rect(client), opts)
 }
 
 /// 窗口还没开：只知道整窗宽高与"顶栏留多少"（`show_preview`、预热）。
@@ -185,7 +185,7 @@ pub fn from_below(below: RECT, opts: Opts) -> Layout {
 pub fn content_size_of(client: RECT) -> (u32, u32) {
     (
         (client.right - client.left).max(1) as u32,
-        ((client.bottom - client.top) - window::chrome_height()).max(1) as u32,
+        ((client.bottom - client.top) - crate::app::chrome_inset()).max(1) as u32,
     )
 }
 
@@ -195,7 +195,7 @@ pub fn content_size_of(client: RECT) -> (u32, u32) {
 /// 所以它们的 `reserve` 是 0；图片/PDF/视频/Office 按素材开窗，顶栏必须额外留出来。
 pub fn reserve_for_window(natural: Option<(u32, u32)>) -> i32 {
     if natural.is_some() {
-        window::chrome_height()
+        crate::app::chrome_inset()
     } else {
         0
     }

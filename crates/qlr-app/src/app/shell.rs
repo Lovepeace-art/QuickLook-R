@@ -292,7 +292,7 @@ pub(crate) fn sync_shell_rect() {
 ///
 /// 接管输入的（PPT）铺满内容区；其余内缩一圈，把窗口四条边留给"拖边改大小"。
 pub(crate) fn shell_content_rect(preview: HWND, owns_input: bool) -> RECT {
-    let content = window::chrome_rects(window::client_rect(preview)).content;
+    let content = content_rect(window::client_rect(preview));
     if owns_input {
         return content;
     }

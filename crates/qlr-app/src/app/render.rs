@@ -781,6 +781,13 @@ pub(crate) fn on_render_done() {
         }
         Err(e) => {
             set_content(None);
+            // 失败后上一份内容的「总页数」还留在 state 里：`frame()` 会按 s.pages 画页码框，
+            // `on_wheel_inner` 会走 `step_page` 拿旧 page 去 request_render 下一页，
+            // 用户看到的就是「报错了，但滚一下/点一下又出来了」。清掉才是真的错误态。
+            with_state(|s| {
+                s.pages = None;
+                s.page = 0;
+            });
             set_lines(vec![
                 version::banner(),
                 format!("渲染失败：{e}"),

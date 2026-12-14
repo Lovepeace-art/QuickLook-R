@@ -1877,6 +1877,10 @@ pub fn sheet_autofit(sheet: &Sheet) -> SheetFit {
 
     let m = Metrics::current();
     let pad = m.pad.max(0);
+    // 上限是 DIP，也要跟内容缩放走（150% 屏上裸 160 物理像素只等于 107 DIP：
+    // 所有列都恰好被 clamp 到 160，长文字被硬裁——用户反馈「Excel 最后一列展示不全」）。
+    let max_col_w = dpi::cpx(MAX_COL_W);
+    let max_row_h = dpi::cpx(MAX_ROW_H);
     let cols = sheet.cols as usize;
     let rows = sheet.rows as usize;
     if cols == 0 || rows == 0 || sheet.cells.is_empty() {
@@ -1912,14 +1916,14 @@ pub fn sheet_autofit(sheet: &Sheet) -> SheetFit {
                     // 这样表头不会被挤成多行、数字不再 `####`、日期也不再截断；超长文本
                     // （商品名之类）到上限就封顶，仍会像 Excel 一样截断/溢出，而不是把整列撑到
                     // 屏幕外。
-                    let need_w = tw.saturating_add(pad * 2).saturating_add(2).min(MAX_COL_W);
+                    let need_w = tw.saturating_add(pad * 2).saturating_add(2).min(max_col_w);
                     let c = cell.col as usize;
                     if need_w > col_need[c] {
                         col_need[c] = need_w;
                     }
                     // 行高：非折行格只记单行高度下限（折行格留给第二趟按最终列宽量）。
                     if !cell.style.wrap {
-                        let need_h = th.saturating_add(pad).min(MAX_ROW_H);
+                        let need_h = th.saturating_add(pad).min(max_row_h);
                         let r = cell.row as usize;
                         if need_h > row_need[r] {
                             row_need[r] = need_h;
@@ -1981,7 +1985,7 @@ pub fn sheet_autofit(sheet: &Sheet) -> SheetFit {
                     let avail = (final_col_w(cell.col) - pad * 2).max(1);
                     let font = fonts.get(text_style_for(&cell.style));
                     let text_h = measure_wrapped_height(hdc, font, &cell.text, avail);
-                    let need = text_h.saturating_add(pad).min(MAX_ROW_H);
+                    let need = text_h.saturating_add(pad).min(max_row_h);
                     let r = cell.row as usize;
                     if need > row_need[r] {
                         row_need[r] = need;
@@ -2291,6 +2295,10 @@ pub fn paint_sheet(
     // 叠加层（竖直滚动条）画进同一块内存 DC，再整窗一次 BitBlt 上屏（消侧栏频闪）。
     if let Some(draw) = overlay {
         draw(hdc, content);
+    }
+    // 浮层模式下内容铺满整块客户区，会把开头画的顶栏盖掉；整屏画完补一次。
+    if let Some(spec) = chrome {
+        repaint_chrome_overlay(hdc, rc, spec);
     }
 
     if let Some(buf) = &buffer {

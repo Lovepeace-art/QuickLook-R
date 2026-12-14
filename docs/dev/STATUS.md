@@ -1517,3 +1517,9 @@ PDF 每次预览把全文件读 3 遍、md/html 全文排版、锁中毒三套�
 - **外部打开后失置顶**：`open_external(hwnd)` 成功后，仅当本窗仍是 `WS_EX_TOPMOST`（新增 `window::is_topmost`）立即补一次置顶，再起 `TIMER_RETOPMOST`（0x7C / 300 ms）在 `boot.rs` 补一次，防外部置顶窗后落地；用户主动关了置顶不会被拉回。
 - 版本：三处同步升 1.15.10（Cargo.toml / qlrust.rc / README.md）。
 - 回归：`cargo check` / `fmt --check` / `clippy -D warnings` 零输出；`cargo test --workspace` 0 failed（TEMP 指向仓库内可写目录，见 HANDOFF 环境坑）。
+
+## 2026-12-14 · 今日反馈五连修（本地未提交，1.15.11 基础上）
+
+- 用户微信 5 条已处理 5 条：**顶栏白边**（auto-hide 时 layout 仍扣 30px → 新增 `app::content_rect`/`chrome_inset` 替换 app 内 16 处 + text/pdf/sheet 补 `repaint_chrome_overlay`）；**Excel 最后一列**（`sheet_autofit` 的 MAX_COL_W/MAX_ROW_H 改 `dpi::cpx(...)`）；**大 Excel 64MB 上限**（`parse_worksheet_stream` 流式 + 512MB；on_render_done Err 清 pages）；**图片糊/超长图**（`box_is_distorted` 整盒出帧 + JPEG 档位放大循环）；**PDF 首页彩色图标缺失**（签名 Widget 的 AP 外观要 `FPDF_FFLDraw`，`pdf.rs` 动态加载 `FPDFDOC_InitFormFillEnvironment`/`FPDF_FFLDraw`）。
+- **PDF 信息渲染不完全** 已定位并修复（用户 21:40 给的 `光明致优DHA鲜牛奶195ml (1).pdf`）：顶部 CMA/ilac-MRA/CNAS 等彩色 logo 在 /Annots 的签名 Widget AP 外观里，`FPDF_RenderPageBitmap(FPDF_ANNOT)` 不画；修后饱和像素 659→12568（参考 18872），顶 0→7121（参考 7165）；`cargo test -p qlr-render` 189 passed / 10 ignored。
+- 回归：fmt/clippy 0；`cargo test --workspace -- --skip minidump_of_ourselves_is_written` → 502 passed / 0 failed / 17 ignored（不 skip 该 flaky 会偶发 panic）。改动 17 files / +684 −27，**未提交**。

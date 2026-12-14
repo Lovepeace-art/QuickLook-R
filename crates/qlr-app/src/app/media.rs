@@ -163,7 +163,7 @@ pub(crate) fn paint_audio_now(hwnd: HWND) {
         return;
     };
     let playing = playback_playing();
-    let content = window::chrome_rects(window::client_rect(hwnd)).content;
+    let content = content_rect(window::client_rect(hwnd));
     window::paint_audio_bar(hwnd, content, pos, dur, playing);
 }
 
@@ -191,7 +191,7 @@ fn start_video_mpv(path: &Path, hwnd: HWND) -> bool {
         );
         return false;
     }
-    let content = window::chrome_rects(window::client_rect(hwnd)).content;
+    let content = content_rect(window::client_rect(hwnd));
     let pic = window::video_picture_area(content);
     if pic.right <= pic.left || pic.bottom <= pic.top {
         return false;
@@ -416,7 +416,7 @@ pub(crate) fn video_paint(hwnd: HWND) {
         super::chrome::repaint(hwnd);
         return;
     }
-    let content = window::chrome_rects(window::client_rect(hwnd)).content;
+    let content = content_rect(window::client_rect(hwnd));
     let Some((frame, dur, playing)) = with_state(|s| {
         s.video
             .as_ref()

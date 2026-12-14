@@ -65,7 +65,14 @@ const MAX_ROWS: u32 = 131_072;
 const MAX_TEXT_CHARS: usize = 512;
 /// zip **单个 part** 解压后的上限（big-20k 的 sheet1.xml 是 8.8 MB，留足余量）。
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+/// 单张 worksheet 的流式上限（**不**受 `MAX_ENTRY_BYTES` / `MAX_TOTAL_BYTES` 约束）。
+///
+/// 大表（实测反馈的 `xl/worksheets/sheet9.xml` 解压后 215,196,793 字节）走
+/// `parse_worksheet_stream`：逐 `<row>` 读，内存只跟一行成正比，因此只留一个
+/// 防"压缩炸弹"的兜底上限，不再按 64 MB 提前拒绝。
+const MAX_WORKSHEET_BYTES: u64 = 512 * 1024 * 1024;
 /// 一次解析累计解压上限（zip 炸弹防护：40 个 64 MB 的 part 也才到这个量级）。
+/// 只算能被整份读进内存的 part；worksheet 流式解析、不占这个额度。
 const MAX_TOTAL_BYTES: u64 = 192 * 1024 * 1024;
 /// 共享字符串表最多多少条 / 解码后最多多少字节。
 const MAX_SHARED_STRINGS: usize = 500_000;
@@ -208,10 +215,8 @@ fn parse_sheet_impl(path: &Path, explicit: Option<usize>) -> qlr_core::Result<Sh
     let resolved = resolved
         .or_else(|| pkg.nth_worksheet(selected))
         .ok_or_else(|| Error::msg(format!("工作表 XML 缺失（{name} 里没有 {target}）")))?;
-    let sheet_xml = pkg
-        .read_optional(&resolved)?
-        .ok_or_else(|| Error::msg(format!("工作表 XML 读不出（{name} 的 {resolved}）")))?;
-    let mut sheet = parse_worksheet(&sheet_xml, &shared, &styles);
+    // worksheet 流式解析（大表走 `parse_worksheet_stream`，不整份读成 String）。
+    let mut sheet = pkg.read_worksheet(&resolved, &shared, &styles)?;
     sheet.name = metas
         .get(selected)
         .map(|m| m.name.clone())
@@ -314,6 +319,34 @@ impl Package {
         }
         self.used = self.used.saturating_add(read as u64);
         Ok(decode_xml(&buf))
+    }
+
+    /// 读 worksheet：流式解析 `<sheetData>`，**不**把整份 XML 读成 String。
+    ///
+    /// 不走 `read_part`：`MAX_ENTRY_BYTES`（64 MB）会把大表的合法 worksheet 当错误拒绝。
+    /// 它有单独的 `MAX_WORKSHEET_BYTES` 上限，也不占 `MAX_TOTAL_BYTES` 的额度
+    /// （流式读的峰值内存只跟一行成正比，与解压后总字节无关）。
+    fn read_worksheet(
+        &mut self,
+        name: &str,
+        shared: &[String],
+        styles: &StyleSheet,
+    ) -> Result<Sheet> {
+        let declared = self
+            .zip
+            .by_name(name)
+            .map_err(|e| Error::msg(format!("工作表 XML 读不出（{name}）：{e}")))?
+            .size();
+        if declared > MAX_WORKSHEET_BYTES {
+            return Err(Error::msg(format!(
+                "{name} 解压后有 {declared} 字节，超过工作表上限 {MAX_WORKSHEET_BYTES}"
+            )));
+        }
+        let entry = self
+            .zip
+            .by_name(name)
+            .map_err(|e| Error::msg(format!("工作表 XML 读不出（{name}）：{e}")))?;
+        parse_worksheet_stream(entry, shared, styles)
     }
 }
 
@@ -1327,6 +1360,252 @@ fn collect_text(xml: &str, mut i: usize, end: usize) -> String {
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// worksheets/sheetN.xml —— 流式（大表）
+// ---------------------------------------------------------------------------
+//
+// 为什么不能整份读：反馈里的 `xl/worksheets/sheet9.xml` 解压后 215,196,793 字节，
+// 当 String 读进来再扫描，峰值要几百 MB。这里改成按块读、逐 `<row>` 解析：
+// 内存只跟「当前这一行」的大小成正比；`sheetData` 之外的两小段仍拼成 `meta`
+// 走原来的整串扫描函数（列宽 / 冻结 / 合并 / 条件格式都在那里）。
+
+/// 流式解析 worksheet 的滑动窗口。
+struct SheetWindow<R: Read> {
+    src: R,
+    buf: Vec<u8>,
+    eof: bool,
+    total: u64,
+    cap: u64,
+}
+
+impl<R: Read> SheetWindow<R> {
+    fn new(src: R, cap: u64) -> Self {
+        Self {
+            src,
+            buf: Vec::new(),
+            eof: false,
+            total: 0,
+            cap,
+        }
+    }
+
+    /// 再从源里读一块；读不到（EOF）返回 false。总量超 `cap` → Err。
+    fn more(&mut self) -> Result<bool> {
+        let mut chunk = [0u8; 64 * 1024];
+        let n = self
+            .src
+            .read(&mut chunk)
+            .map_err(|e| Error::msg(format!("worksheet 解压失败：{e}")))?;
+        if n == 0 {
+            self.eof = true;
+            return Ok(false);
+        }
+        self.total = self.total.saturating_add(n as u64);
+        if self.total > self.cap {
+            return Err(Error::msg(format!(
+                "worksheet 解压超过上限 {MAX_WORKSHEET_BYTES}"
+            )));
+        }
+        self.buf.extend_from_slice(&chunk[..n]);
+        Ok(true)
+    }
+
+    /// 找 `needle` 在 `buf[from..]` 的起点；当前 buffer 里没有就继续读，直到找到或 EOF。
+    fn find(&mut self, from: usize, needle: &[u8]) -> Result<Option<usize>> {
+        loop {
+            if let Some(rel) = find_bytes(self.buf.get(from..).unwrap_or(&[]), needle) {
+                return Ok(Some(from + rel));
+            }
+            if self.eof {
+                return Ok(None);
+            }
+            self.more()?;
+        }
+    }
+
+    /// 丢掉已消费的前缀（之后的 `find(0, ...)` 从当前位置开始）。
+    fn drain(&mut self, upto: usize) {
+        self.buf.drain(..upto.min(self.buf.len()));
+    }
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    let first = needle[0];
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        let rel = hay[i..].iter().position(|b| *b == first)?;
+        let at = i + rel;
+        if hay[at..].starts_with(needle) {
+            return Some(at);
+        }
+        i = at + 1;
+    }
+    None
+}
+
+/// `<tag` 之后允许的字节（和 `tag_matches` 的判定一致，用来避开同前缀的假标签）。
+fn is_tag_boundary(b: Option<u8>) -> bool {
+    matches!(b, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))
+}
+
+/// 与 `parse_worksheet` 等价，但输入是流：`sheetData` 逐行扫，不把整份 XML 读成 String。
+fn parse_worksheet_stream<R: Read>(
+    src: R,
+    shared: &[String],
+    styles: &StyleSheet,
+) -> Result<Sheet> {
+    let mut w = SheetWindow::new(src, MAX_WORKSHEET_BYTES);
+
+    // 找 `<sheetData ...>` 的开标签（名字必须精确到边界）。
+    let sd_at = loop {
+        let Some(at) = w.find(0, b"<sheetData")? else {
+            // 没有 sheetData：小文件，退回整串解析。
+            while w.more()? {}
+            let text = decode_xml(&w.buf);
+            return Ok(parse_worksheet(&text, shared, styles));
+        };
+        if is_tag_boundary(w.buf.get(at + 10).copied()) {
+            break at;
+        }
+        w.drain(at + 1);
+    };
+    let Some(gt) = w.find(sd_at, b">")? else {
+        return Err(Error::msg("worksheet 的 <sheetData> 标签没有闭合"));
+    };
+    let self_closing = w.buf.get(gt.saturating_sub(1)) == Some(&b'/');
+    let head = String::from_utf8_lossy(&w.buf[..sd_at]).into_owned();
+    let (default_col_w, default_row_h) = sheet_defaults(&head);
+
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut row_heights: Vec<u32> = Vec::new();
+    let mut used_cols: u32 = 0;
+    let mut used_rows: u32 = 0;
+    let mut truncated = false;
+    let mut disordered = false;
+    let mut prev_row: i64 = -1;
+
+    w.drain(gt + 1);
+    if !self_closing {
+        while let Some(r_at) = w.find(0, b"<row")? {
+            // 只找下一个 `<row`。**不能**每轮都 `find(0, "</sheetData>")`：那个 needle
+            // 在文件尾才出现，每行都得把剩余 65 MB 全读进 buffer（O(n²)，实测单测卡 10 分钟）。
+            // 已读到的 `<row` 之前出现过 `</sheetData>` 就说明正文到头了。
+            if find_bytes(&w.buf[..r_at], b"</sheetData>").is_some() {
+                break;
+            }
+            if !is_tag_boundary(w.buf.get(r_at + 4).copied()) {
+                w.drain(r_at + 1);
+                continue;
+            }
+            let Some(r_gt) = w.find(r_at, b">")? else {
+                break;
+            };
+            let tag = String::from_utf8_lossy(&w.buf[r_at..=r_gt]).into_owned();
+            let Some((r_inner, r_self_closing, _)) = open_tag(&tag, 0) else {
+                break;
+            };
+            let row_index: i64 = match attr(r_inner, "r").and_then(parse_u32) {
+                Some(n) => i64::from(n.saturating_sub(1)),
+                None => prev_row + 1,
+            };
+            if row_index < 0 {
+                w.drain(r_gt + 1);
+                continue;
+            }
+            prev_row = row_index;
+            let row = row_index.min(i64::from(u32::MAX)) as u32;
+            if row < MAX_ROWS {
+                let idx = row as usize;
+                if row_heights.len() <= idx {
+                    row_heights.resize(idx + 1, default_row_h);
+                }
+                let hidden = attr(r_inner, "hidden").is_some_and(is_true);
+                let height = attr(r_inner, "ht").and_then(parse_f64).map(row_height_px);
+                if let Some(slot) = row_heights.get_mut(idx) {
+                    if hidden {
+                        *slot = 0;
+                    } else if let Some(px) = height {
+                        *slot = px;
+                    }
+                }
+                used_rows = used_rows.max(row.saturating_add(1));
+            }
+            if r_self_closing {
+                w.drain(r_gt + 1);
+                continue;
+            }
+            let Some(row_end) = w.find(r_gt + 1, b"</row>")? else {
+                break;
+            };
+            let row_src = String::from_utf8_lossy(&w.buf[r_gt + 1..row_end]).into_owned();
+            prev_col_reset(
+                &mut disordered,
+                &mut cells,
+                row,
+                &row_src,
+                shared,
+                styles,
+                &mut used_cols,
+                &mut truncated,
+            );
+            w.drain(row_end + 6);
+        }
+    }
+
+    while w.more()? {}
+    let tail = String::from_utf8_lossy(&w.buf).into_owned();
+    let meta = format!("{head}{tail}");
+    let (frozen_rows, frozen_cols) = parse_frozen(&meta);
+    let bands = parse_col_bands(&meta, default_col_w);
+    let merges = parse_merges(&meta);
+
+    if disordered {
+        cells.sort_unstable_by_key(|c| (c.row, c.col));
+    }
+    if truncated {
+        qlr_core::log_warn!(SCOPE, "工作表单元格超过 {MAX_CELLS} 个，已截断");
+    }
+    if meta.contains("conditionalFormatting") {
+        apply_conditional_formatting(&meta, &mut cells, styles);
+    }
+
+    let mut cols = used_cols;
+    if cols == 0 {
+        cols = bands
+            .iter()
+            .map(|(_, max, _)| max.saturating_add(1))
+            .max()
+            .unwrap_or(0);
+    }
+    cols = cols.min(MAX_COLS);
+    let rows = (row_heights.len() as u32).max(used_rows).min(MAX_ROWS);
+
+    let mut col_widths = vec![default_col_w; cols as usize];
+    for (min, max, px) in &bands {
+        for col in *min..=*max {
+            if let Some(slot) = col_widths.get_mut(col as usize) {
+                *slot = *px;
+            }
+        }
+    }
+    row_heights.resize(rows as usize, default_row_h);
+
+    Ok(Sheet {
+        name: String::new(),
+        cols,
+        rows,
+        col_widths,
+        row_heights,
+        cells,
+        merges,
+        frozen_rows,
+        frozen_cols,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -3004,5 +3283,73 @@ mod tests {
         for line in per_sheet {
             println!("  sheet {line}");
         }
+    }
+
+    // ---- 流式 worksheet（1.15.12，大表 >64MB） ------------------------------
+
+    #[test]
+    fn streaming_worksheet_matches_the_string_parser() {
+        let shared = parse_shared_strings(SHARED);
+        let styles = parse_styles(STYLES, &Theme::default());
+        let from_str = parse_worksheet(SHEET_SALES, &shared, &styles);
+        let from_stream = parse_worksheet_stream(SHEET_SALES.as_bytes(), &shared, &styles)
+            .expect("流式解析 SHEET_SALES 失败");
+        assert_eq!(from_str, from_stream);
+
+        let detail = parse_worksheet_stream(SHEET_DETAIL.as_bytes(), &[], &StyleSheet::default())
+            .expect("流式解析 SHEET_DETAIL 失败");
+        assert_eq!(
+            parse_worksheet(SHEET_DETAIL, &[], &StyleSheet::default()),
+            detail
+        );
+
+        // 无 sheetData 的畸形表也要一致（退回整串解析）
+        let empty = "<worksheet><sheetPr/></worksheet>";
+        assert_eq!(
+            parse_worksheet(empty, &[], &StyleSheet::default()),
+            parse_worksheet_stream(empty.as_bytes(), &[], &StyleSheet::default())
+                .expect("流式解析空表失败")
+        );
+    }
+
+    #[test]
+    fn worksheet_over_64mb_streams_instead_of_being_rejected() {
+        // 反馈：xl/worksheets/sheet9.xml 解压后 215,196,793 字节 → 旧逻辑在
+        // read_part 的 `declared > MAX_ENTRY_BYTES` 直接报「超过单条目上限」。
+        // 这里造一个解压后 >64MB 的 worksheet，确认能走流式解析而不是被拒。
+        let pad = "x".repeat(1000);
+        let mut body = String::with_capacity(72 * 1024 * 1024);
+        body.push_str(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+        );
+        let mut row = 0u32;
+        while body.len() < 65 * 1024 * 1024 {
+            row += 1;
+            body.push_str(&format!(
+                r#"<row r="{row}"><c r="A{row}"><v>{row}</v></c><c r="B{row}" t="inlineStr"><is><t>{pad}</t></is></c></row>"#
+            ));
+        }
+        body.push_str("</sheetData></worksheet>");
+        assert!(
+            body.len() as u64 > MAX_ENTRY_BYTES,
+            "测试体必须超过 64MB 才真的覆盖旧拒绝对话框"
+        );
+
+        let path = write_xlsx(
+            "over-64mb-worksheet.xlsx",
+            &[
+                ("xl/workbook.xml", WORKBOOK),
+                ("xl/_rels/workbook.xml.rels", RELS),
+                ("xl/worksheets/sheet9.xml", body.as_str()),
+            ],
+        );
+        let doc = parse_sheet(&path).expect(">64MB 的 worksheet 不能被当错误拒绝");
+        let s = doc.sheet().expect("没有当前表");
+        assert_eq!(s.cell(0, 0).map(|c| c.text.as_str()), Some("1"));
+        assert_eq!(
+            s.cell(row - 1, 1).map(|c| c.text.chars().count()),
+            Some(512)
+        );
+        assert!(s.cells.len() > 100_000);
     }
 }

@@ -132,9 +132,14 @@ fn render_png_boxed(
     let Some((src_w, src_h)) = dimensions(path) else {
         return Ok(None);
     };
-    let (dst_w, dst_h) = fit_within_opt(src_w, src_h, max_width, max_height, upscale);
+    let (dst_w, dst_h) = render_target_size(src_w, src_h, max_width, max_height, upscale);
     // 不缩小就别折腾：逐行解码比整解慢，`thumbnail` 也够快。
     if (dst_w, dst_h) == (src_w, src_h) {
+        return Ok(None);
+    }
+    // 变形盒放大到一维超过原图后（1080×8000 的 zoom>4.5），流式降采样的"源列→目标列"
+    // 映射会稀疏铺开（很多列无样本）→ 花屏。这种档位退回 render_via_image 的 resize_exact。
+    if box_is_distorted(src_w, src_h, max_width, max_height) && (dst_w > src_w || dst_h > src_h) {
         return Ok(None);
     }
     if u64::from(src_w) * u64::from(src_h) < crate::downscale::STREAM_MIN_PIXELS {
@@ -187,14 +192,38 @@ fn render_jpeg_scaled(
         .ok_or_else(|| Error::Message("JPEG 没有尺寸信息".to_string()))?;
     let (src_w, src_h) = (info.width as u32, info.height as u32);
     let (want_w, want_h) =
-        fit_within_opt(src_w.max(1), src_h.max(1), max_width, max_height, upscale);
+        render_target_size(src_w.max(1), src_h.max(1), max_width, max_height, upscale);
 
     // `scale` 只会挑"不小于请求尺寸"的 1/2^n 档，并把**实际解出的尺寸**还给我们：
     // 这个尺寸既是缓存的分档标签，也是下一步盒式缩放的源尺寸。
     let (dw, dh) = decoder
         .scale(want_w as u16, want_h as u16)
         .map_err(|e| Error::Message(format!("设置 JPEG 缩放失败：{e}")))?;
-    let (dw, dh) = (u32::from(dw), u32::from(dh));
+    let (mut dw, mut dh) = (u32::from(dw), u32::from(dh));
+
+    // jpeg-decoder 的 `scale` 只保证"**至少一维**不小于请求"（decoder.rs 的原话是
+    // "in at least one axis"）。块边界取整会让另一维略小于 want（例：5000×4000 的
+    // want 1251×1000，1/4 档解出 1250×1000，宽差 1 px）→ `scale_rgba_to_bgra`
+    // 撞上"一维放一维缩"的 None 回退，被 `image::thumbnail` 再缩成 1250×1000，
+    // 上屏再被 fill 拉伸，发虚。这里把档位往上抬，直到两维都不小于 want
+    //（已经 1:1 解到原尺寸就到头，不再抬）。
+    while dw < want_w || dh < want_h {
+        if dw >= src_w && dh >= src_h {
+            break;
+        }
+        let (nw, nh) = decoder
+            .scale(
+                dw.saturating_add(1).min(u16::MAX as u32) as u16,
+                dh.saturating_add(1).min(u16::MAX as u32) as u16,
+            )
+            .map_err(|e| Error::Message(format!("设置 JPEG 缩放失败：{e}")))?;
+        let (nw, nh) = (u32::from(nw), u32::from(nh));
+        if nw == dw && nh == dh {
+            break;
+        }
+        dw = nw;
+        dh = nh;
+    }
 
     // 这一档已经解过：省掉整段"读熵编码 + IDCT + 转 RGBA"（4K 图 30–40 ms、48MP 66–69 ms）。
     if let Some(src) = source_cache::lookup_tagged(path, (dw, dh)) {
@@ -282,7 +311,14 @@ fn finish_rgba(rgba: &[u8], dw: u32, dh: u32, want_w: u32, want_h: u32) -> Resul
     }
     let img = image::RgbaImage::from_raw(dw, dh, rgba.to_vec())
         .ok_or_else(|| Error::Message("解码缓冲与尺寸不匹配".to_string()))?;
-    let scaled = image::imageops::thumbnail(&img, want_w, want_h);
+    // 变形盒（#8）在"一维放大"档位（如 1080×8000 的 zoom>4.5）上也会走到这里：
+    // `scale_rgba_to_bgra` 的"一维放一维缩"返回 None，`thumbnail` 只保比例 → 又缩回
+    // 136×1010 再被 GDI 拉伸。这种盒必须 resize_exact 到整盒。
+    let scaled = if box_is_distorted(dw, dh, want_w, want_h) {
+        image::imageops::resize(&img, want_w, want_h, FilterType::Triangle)
+    } else {
+        image::imageops::thumbnail(&img, want_w, want_h)
+    };
     Ok(Bitmap::from_rgba(
         scaled.width(),
         scaled.height(),
@@ -403,7 +439,7 @@ fn render_via_image(path: &Path, max_width: u32, max_height: u32, upscale: bool)
     crate::cancel::checkpoint()?;
 
     let (src_w, src_h) = (img.width().max(1), img.height().max(1));
-    let (dst_w, dst_h) = fit_within_opt(src_w, src_h, max_width, max_height, upscale);
+    let (dst_w, dst_h) = render_target_size(src_w, src_h, max_width, max_height, upscale);
 
     // 值得缓存的（像素数在上限内）：先转成 RGBA 存起来，再**用同一套缩放**出帧。
     // 命中与未命中必须走同一个缩放函数，否则同一档缩放在"第一次"和"第二次"会差 1 级色，
@@ -427,6 +463,8 @@ fn render_via_image(path: &Path, max_width: u32, max_height: u32, upscale: bool)
     // `thumbnail` 是盒式采样，比 `resize(CatmullRom)` 快约一个量级；预览场景看不出差别。
     let scaled = if (dst_w, dst_h) == (src_w, src_h) {
         img
+    } else if box_is_distorted(src_w, src_h, max_width, max_height) {
+        img.resize_exact(dst_w, dst_h, FilterType::Triangle)
     } else {
         img.thumbnail(dst_w, dst_h)
     };
@@ -451,6 +489,9 @@ pub fn fit_within(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) 
 /// `thumbnail` 给 1588×893。差这 1 px 等于把画面纵向拉伸 0.06%，
 /// 逐像素的视觉基线立刻不成立（实测 7.3 万个像素不同）。所以这一步必须照抄。
 fn thumbnail_dims_for(src_w: u32, src_h: u32, max_w: u32, max_h: u32, upscale: bool) -> (u32, u32) {
+    if box_is_distorted(src_w, src_h, max_w, max_h) {
+        return (max_w.max(1), max_h.max(1));
+    }
     let (box_w, box_h) = fit_within_opt(src_w, src_h, max_w, max_h, upscale);
     let (src_w, src_h) = (src_w.max(1), src_h.max(1));
     if (box_w, box_h) == (src_w, src_h) {
@@ -496,6 +537,43 @@ fn fit_within_opt(src_w: u32, src_h: u32, max_w: u32, max_h: u32, upscale: bool)
     (w, h)
 }
 
+/// 请求盒被调用方**有意**拉变形了（只认 #8「极端高图最小宽兜底」那一种）？
+///
+/// 出处：qlr-app `show.rs` 的 #8「极端高图最小宽兜底」——1080×8000 的长图按等比
+/// 只能开 136×1010 的窗口，兜底把内容区宽度抬到 `min_window_w()`=240（内容区变成
+/// 240×1010，宽高比 0.238 而原图 0.135）。若这里仍按等比缩出 136×1010 的位图，
+/// 上屏 `paint_bitmap_at(fill=true)` 的 GDI HALFTONE 会把整张图每帧横拉 1.78×：
+/// 糊 + 每帧全量重采样（"缩放、移动卡顿"）。所以此时把整个盒当出帧尺寸，
+/// 用盒式面积平均缩一次（与 GDI 结果比更接近面积采样），上屏就是 1:1 的 COLORONCOLOR。
+///
+/// 判据要窄：**原图是极端竖图（宽高比 < 1:4）且盒比原图宽 5% 以上**。
+/// 阈值不能取 1.5：1080×5000 被 #8 抬到 240×1010 只宽 1.10 倍（仍走 GDI 拉伸发虚）；
+/// 也不能只比"宽高比差 >2%"：`1920×1080 → 880×748` 这种任意盒会中招，把
+/// `frame_dims_match_image_crate_thumbnail` 钉死的历史像素口径弄崩（那个用例原图不是
+/// <1:4 的极端竖图，会被上面的 `src_aspect` 门槛挡掉）。
+/// 也不限"两维都缩小"：滚轮放大后盒仍是同一个变形比例（240×1010 × zoom），
+/// 放大到 zoom>1 的档位同样要按盒出帧（否则又回到 GDI 拉伸）。
+fn box_is_distorted(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> bool {
+    if src_w == 0 || src_h == 0 || max_w == 0 || max_h == 0 {
+        return false;
+    }
+    let src_aspect = src_w as f64 / src_h as f64;
+    if src_aspect >= 0.25 {
+        return false;
+    }
+    let box_aspect = max_w as f64 / max_h as f64;
+    box_aspect / src_aspect > 1.05
+}
+
+/// `fit_within_opt` 的出帧版：变形盒 → 直接等于整个盒（见 `box_is_distorted`）。
+fn render_target_size(src_w: u32, src_h: u32, max_w: u32, max_h: u32, upscale: bool) -> (u32, u32) {
+    if box_is_distorted(src_w, src_h, max_w, max_h) {
+        (max_w.max(1), max_h.max(1))
+    } else {
+        fit_within_opt(src_w, src_h, max_w, max_h, upscale)
+    }
+}
+
 /// 解码滤波器（留给 A8.1 切换用；现在固定盒式）。
 pub const FILTER: FilterType = FilterType::Triangle;
 
@@ -522,6 +600,34 @@ mod tests {
         // 极端长条形：3000x1 塞进 100x100，高度不能被截成 0
         let (w, h) = fit_within(3000, 1, 100, 100);
         assert!(w >= 1 && h >= 1, "得到 {w}x{h}");
+    }
+
+    #[test]
+    fn distorted_box_renders_the_whole_box() {
+        // #8：1080×8000 的长图被最小宽 240 抬成 240×1010 的内容区（等比应 136×1010）
+        // → 出帧尺寸直接用盒（240×1010），不再按等比缩回 136×1010。
+        assert!(box_is_distorted(1080, 8000, 240, 1010));
+        // 轻微抬宽也要认：1080×5000 被 #8 抬到 240×1010 只差 1.10 倍，但 GDI 仍在拉伸。
+        assert!(box_is_distorted(1080, 5000, 240, 1010));
+        assert_eq!(
+            render_target_size(1080, 8000, 240, 1010, false),
+            (240, 1010)
+        );
+        // 正常等比盒（1920×1080 → 1588×894）不受影响。
+        assert!(!box_is_distorted(1920, 1080, 1588, 894));
+        // 任意"盒比图瘦"的等比请求（1920×1080 进 880×748）也不许误判。
+        assert!(!box_is_distorted(1920, 1080, 880, 748));
+        assert_eq!(
+            render_target_size(1920, 1080, 1588, 894, false),
+            fit_within_opt(1920, 1080, 1588, 894, false)
+        );
+        // 滚轮放大后盒还是同一个变形比例（240×1010 × zoom）→ 仍走整盒出帧。
+        assert!(box_is_distorted(1080, 8000, 1200, 5050));
+        assert!(box_is_distorted(1080, 8000, 2400, 10100));
+        assert_eq!(
+            render_target_size(1080, 8000, 1200, 5050, true),
+            (1200, 5050)
+        );
     }
 
     #[test]

@@ -83,7 +83,7 @@ pub(crate) fn set_zoom_to(new: f32, old: f32, render: bool) {
             let cw = ((bw as f32) * new).round().max(1.0) as u32;
             let ch = ((bh as f32) * new).round().max(1.0) as u32;
             // base 记的是**内容区**尺寸：PDF 的窗口还要多出一条页码栏的高度。
-            let reserve = window::chrome_height();
+            let reserve = chrome_inset();
             window::resize_around_center(preview.raw(), cw as i32, (ch as i32) + reserve);
             (cw, ch)
         }
@@ -1243,7 +1243,7 @@ pub(crate) fn clamp_media_resize(rc: RECT, edges: ResizeEdges, aspect: f64, bar:
     if !(aspect.is_finite() && aspect > 0.0) {
         return rc;
     }
-    let extra = window::chrome_height() + bar;
+    let extra = chrome_inset() + bar;
     let mut out = rc;
     let vertical_only = (edges.top || edges.bottom) && !(edges.left || edges.right);
     let (content_w, content_h) = if vertical_only {

@@ -689,6 +689,10 @@ pub fn paint_list(
         if let Some(draw) = overlay {
             draw(hdc, content);
         }
+        // 浮层模式下内容铺满整块客户区，会把开头画的顶栏盖掉；正文画完补一次。
+        if let Some(spec) = chrome {
+            repaint_chrome_overlay(hdc, rc, spec);
+        }
 
         if let Some(buffer) = &buffer {
             let _ = BitBlt(
@@ -917,6 +921,10 @@ fn paint_doc_impl(
         if let Some(draw) = overlay {
             draw(hdc, content);
         }
+        // 浮层模式下内容铺满整块客户区，会把开头画的顶栏盖掉；正文画完补一次。
+        if let Some(spec) = chrome {
+            repaint_chrome_overlay(hdc, rc, spec);
+        }
         // 双缓冲（1.5.1）：把这块内存 DC 的内容一次性上屏。
         // 以前是"正文用 BeginPaint 画一次、目录/滚动条再用 GetDC 画一次"，两次上屏之间
         // 就是用户看到的频闪；建不起缓冲时这里退化成直画（buffer 为 None）。
@@ -1047,6 +1055,10 @@ pub fn paint_rich(
         }
         if let Some(draw) = overlay {
             draw(hdc, content);
+        }
+        // 浮层模式下内容铺满整块客户区，会把开头画的顶栏盖掉；正文画完补一次。
+        if let Some(spec) = chrome {
+            repaint_chrome_overlay(hdc, rc, spec);
         }
         if let Some(buffer) = &buffer {
             let _ = BitBlt(

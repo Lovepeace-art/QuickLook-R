@@ -4527,3 +4527,41 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - **参考 snow-shot**（`D:\Xin\SnowShot`）：其用独立 `bin\snow-shot-updater.exe` + `.snow-shot-update\transaction.lock`
   + `snow-shot-installation.json`（Tauri 式独立更新器 + 事务锁）；QLRust 的 PowerShell 更新器等价，本轮补了
   日志/重试/残留清理，未引入独立 updater 可执行体（避免打包复杂度与风险）。
+
+## 2026-12-14 · 今日反馈五连修（本地未提交）
+
+**用户微信反馈 5 条**：Excel 最后一列展示不全 + 顶栏白边；图片略糊（按 Photos 的渲染缩放）；超长图缩放/移动卡顿、黑边；大 Excel 报「超过单条目上限」但点一下/滚一下又出来；PDF 信息渲染不完全。
+
+### 1) 顶栏白边 = auto-hide 下 frame/layout 仍按「恒扣 30px 顶栏」算
+- 根因：`Config.auto_hide_chrome`（用户 1.15.10 配置已开）只在开窗尺寸/视频/缩放几处减了 chrome_h；`chrome::frame()`（chrome.rs:530）仍 `window::chrome_rects(client).content` 恒扣 `chrome_height()`，`layout::from_client`/`content_size_of`/`reserve_for_window` 同样——顶栏收起时顶部空出 30 DIP 白带（150% 屏实测截图上白 52px，`dpi::px(30)=47`+圆角）。
+- 修法：`app/chrome.rs` 新增 `content_rect(client)`（auto-hide → 整客户区；否则 `chrome_rects().content`）与 `chrome_inset()`（auto-hide → 0）；替换 app 内 16 处 `chrome_rects(...).content`/`chrome_height()` 的布局/命中/尺寸调用（frame、layout 3 处、input 2 处、media 3、boot 4、shell 1）。另在 `text.rs::paint_list`/`paint_doc_impl`/`paint_rich`、`pdf.rs::paint_pdf_flow`、`sheet.rs::paint_sheet` 铺完正文后补 `repaint_chrome_overlay`（#249 的浮层补画之前在文本/PDF/表格路径缺，auto-hide 浮出时顶栏会被正文盖掉）。
+- 验证：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；测试见下。
+
+### 2) Excel 最后一列展示不全 = 自适应列宽上限 160 没乘 DPI
+- 根因：`sheet_autofit` 的 `MAX_COL_W=160`/`MAX_ROW_H=90` 是物理像素裸值，150% 屏上 `dpi::cpx(160)=196`，而 160 物理只等于 107 DIP → 所有需要更宽的列都恰好被 clamp 在 160px（截图实测列界 61/178/338/.../1735，宽度都是 160）→ Q 列（商品名）被硬裁。
+- 修法：`qlr-platform/src/window/sheet.rs::sheet_autofit` 里 `let max_col_w = dpi::cpx(MAX_COL_W); let max_row_h = dpi::cpx(MAX_ROW_H);` 三处 min 改用它。
+- 验证：150% 下 cpx(160)=196；单测路径 `sheet_autofit` 走 `dpi::cpx`（测试线程 DPI 默认 96 → 无回归）。
+
+### 3) 大 Excel「超过单条目上限」= 64MB 上限拒掉合法 worksheet + 失败态没清 pages
+- 根因 A：`qlr-render/src/sheet.rs::read_part` 对 `xl/worksheets/sheet9.xml`（解压 215,196,793 字节）按 `MAX_ENTRY_BYTES=64MB` 的 declared 检查直接拒 → 渲染失败。但点一下/滚一下会走 `on_wheel` 的 `step_page` 用旧 `s.pages`/`s.page`（上一次文档留下的）→ `request_render` 成功 →“又出来了”。
+- 修法 A：`sheet.rs` 新增 `MAX_WORKSHEET_BYTES=512MB`、`SheetWindow` 窗口缓冲 + `parse_worksheet_stream`（逐 `<row>` 流式，内存只跟一行成正比），`read_worksheet` 走它且不占 `MAX_TOTAL_BYTES`；字符串解析器与流式解析器等价测试 `streaming_worksheet_matches_the_string_parser`，>64MB 用例 `worksheet_over_64mb_streams_instead_of_being_rejected`。
+- 修法 B：`app/render.rs::on_render_done` Err 分支清 `s.pages=None; s.page=0`，断掉「报错后滚一下又出图」的旧态。
+- 验证：`cargo test -p qlr-render` 189 passed（+ fuzz 1 + malformed 9）。
+
+### 4) 图片略糊 / 超长图卡顿黑边
+- 已落盘的 `qlr-render/src/image_view.rs`（+116 行）：`box_is_distorted` 只认 #8「极端高图最小宽兜底」造的变形盒（原图宽高比 <0.25 且盒比原图宽 >1.05×）→ `render_target_size` 按整盒出帧 + `resize_exact(Triangle)`，不再按等比缩回 136×1010 让 GDI 每帧 HALFTONE 横拉 1.78×；`render_jpeg_scaled` 补「jpeg-decoder 的 scale 只保至少一维」的档位放大循环（5000×4000 want 1251×1000 会解出 1250×1000 → 被 image::thumbnail 再缩、再被 fill 拉伸发虚）；新增 `distorted_box_renders_the_whole_box` 单测。
+- 未做到：Photos 级 2× 超采样 / 可见区局部绘制（zoom>1 的 distorted 盒按整盒 max 出帧，1080×8000 zoom=8 → 2400×10100≈24MP，可能更慢）；常规图 716 vs 695 的 3% fill 拉伸也未动。
+
+### 5) PDF 信息渲染不完全 —— 初判未定位（21:40 用户给样本后定位，见 6）
+- 只找到日志里 `STRETCH 位图宽 611 != 内容区 631`（授权书(1).pdf，631×894，RENDER 611×864）：这是 `pdf::fit_scaled` 按高度限幅的正常结果，`paint_bitmap_at` 在 `!fill && cw-bw>4` 时会居中 1:1（页面完整可见），不是“裁图”。原 PDF 已不在桌面；无更早证据。搜索全盘 app.log 无其它线索。
+
+### 6) PDF 首页「差别很大」= 签名 Widget 注释的 AP 外观未画（缺 FPDF_FFLDraw）
+- 用户 21:40 给样本 `光明致优DHA鲜牛奶195ml (1).pdf`（817,179 B，8 页，WPS 生成）：参考图顶部有 CMA 红标 / ilac-MRA / CNAS 蓝标，QLRust 里顶部是白块（正文相同）。
+- 根因：这些彩色图标不在页面 /XObject 的底图/二维码里，而在 `/Annots` 的 3 个 `/Widget /FT /Sig` 签名域（另 1 个 `BJCA:Annot` 右缘红章）的 `/AP /N` Form 外观里。`pdf.rs` 只调 `FPDF_RenderPageBitmap(..., FPDF_ANNOT)` —— 只画普通注释，不画签名 Widget 的 AP。
+- 修法：`qlr-render/src/pdf.rs` 动态加载 3 个 optional 符号 `FPDFDOC_InitFormFillEnvironment` / `FPDF_FFLDraw` / `FPDFDOC_ExitFormFillEnvironment`；`render_page` 在 RenderPage 之后 `FormFillInfo{version:2, callbacks 全 0}` 初始化表单环境 → `FPDF_FFLDraw(form, bitmap, page, 0,0,width,height,0, RENDER_FLAGS)` → exit。缺符号时退回旧行为。
+- 验证：同尺寸 630×890 直调，修前饱和像素 659（顶部 150 行 0）→ 修后 12568（顶 7121），与参考图 18872（顶 7165）/ctypes FFLDraw 12595（顶 7112）一致，顶标齐全。`cargo test -p qlr-render` 189 passed / 10 ignored（+fuzz 1 +malformed 9）；`cargo clippy -p qlr-render --all-targets -- -D warnings` 0；未加新单测。
+
+### 回归/状态
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace -- --skip minidump_of_ourselves_is_written` → **502 passed / 0 failed / 17 ignored**（基线 500 + 新增 3 个单测 − 被 skip 的 1 个）。不 skip 时 `crash::tests::minidump_of_ourselves_is_written` 在并发下偶发 panic（`MiniDumpWriteDump 应当成功`），单跑必过 —— 已知 flaky。
+- **未提交、未改版本号、未 push**。改动 17 files / +684 −27：app 7 文件 + qlr-platform/window/{pdf,sheet,text}.rs + qlr-render/{image_view,sheet,pdf}.rs + 4 docs。
+- 未做：真机 150% auto-hide 截图复核（本机当前无该配置的真实窗口跑）。

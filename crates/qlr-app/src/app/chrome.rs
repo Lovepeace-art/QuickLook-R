@@ -19,6 +19,28 @@ pub(crate) fn chrome_overlay() -> bool {
     chrome_auto_hide()
 }
 
+/// 顶栏以下的内容区：自动隐藏时顶栏是浮层，不占位 → 内容区 = 整个客户区。
+///
+/// 1.15.9 的 auto-hide 只把开窗尺寸和视频/缩放这几条路改成了"不扣顶栏"，
+/// 布局入口仍走 `chrome_rects().content`（恒扣 `chrome_height()`）→ 顶栏收起时
+/// 顶部空出一条白带（用户反馈的「顶栏白边」）。
+pub(crate) fn content_rect(client: RECT) -> RECT {
+    if chrome_auto_hide() {
+        client
+    } else {
+        window::chrome_rects(client).content
+    }
+}
+
+/// 排版要扣掉的顶部高度：自动隐藏时是 0（顶栏浮在内容上）。
+pub(crate) fn chrome_inset() -> i32 {
+    if chrome_auto_hide() {
+        0
+    } else {
+        window::chrome_height()
+    }
+}
+
 /// 自动隐藏轮询：光标进/出窗口顶部时切换顶栏显隐并重画一次。
 ///
 /// 只对「窗口可见 + 开了自动隐藏」生效；其它情况直接返回，不产生任何重绘。
@@ -508,8 +530,8 @@ fn paint_pdf_flow_view(
 pub(crate) fn frame(hwnd: HWND) -> Frame {
     let client = window::client_rect(hwnd);
     // 问滚动条信息要一块"顶栏以下"的区域（纯函数，代价可忽略）；几何本身交给
-    // `layout::from_client` 统一算，这里不切矩形。
-    let below = window::chrome_rects(client).content;
+    // `layout::from_client` 统一算，这里不切矩形。自动隐藏时顶栏是浮层，内容区 = 客户区。
+    let below = content_rect(client);
     // 目录、缩放、页数一次锁里取完（布局的输入必须是"同一瞬间"的状态）。
     let (has_toc, zoom, pages) =
         with_state(|s| (!s.toc.is_empty(), s.zoom, s.pages)).unwrap_or((false, 1.0, None));
