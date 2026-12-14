@@ -4528,7 +4528,7 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
   + `snow-shot-installation.json`（Tauri 式独立更新器 + 事务锁）；QLRust 的 PowerShell 更新器等价，本轮补了
   日志/重试/残留清理，未引入独立 updater 可执行体（避免打包复杂度与风险）。
 
-## 2026-12-14 · 今日反馈五连修（本地未提交）
+## 2026-12-14 · 今日反馈五连修（1.15.12）
 
 **用户微信反馈 5 条**：Excel 最后一列展示不全 + 顶栏白边；图片略糊（按 Photos 的渲染缩放）；超长图缩放/移动卡顿、黑边；大 Excel 报「超过单条目上限」但点一下/滚一下又出来；PDF 信息渲染不完全。
 
@@ -4563,5 +4563,5 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 ### 回归/状态
 - `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace -- --skip minidump_of_ourselves_is_written` → **502 passed / 0 failed / 17 ignored**（基线 500 + 新增 3 个单测 − 被 skip 的 1 个）。不 skip 时 `crash::tests::minidump_of_ourselves_is_written` 在并发下偶发 panic（`MiniDumpWriteDump 应当成功`），单跑必过 —— 已知 flaky。
-- **未提交、未改版本号、未 push**。改动 17 files / +684 −27：app 7 文件 + qlr-platform/window/{pdf,sheet,text}.rs + qlr-render/{image_view,sheet,pdf}.rs + 4 docs。
+- **已提交 `8a0b7d6`、版本三处同步 1.15.12、已 push 并发布 GitHub Release v1.15.12**。改动 21 files / +703 −47：app 7 文件 + qlr-platform/window/{pdf,sheet,text}.rs + qlr-render/{image_view,sheet,pdf}.rs + 4 docs + 版本号 4 处。
 - 未做：真机 150% auto-hide 截图复核（本机当前无该配置的真实窗口跑）。

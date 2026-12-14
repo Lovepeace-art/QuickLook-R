@@ -1219,11 +1219,19 @@ media 15 / mediashape 13。
 - **回归命令**：`cargo fmt --all -- --check`；`cargo clippy --all-targets -- -D warnings`；`cargo test --workspace -- --test-threads=1`（**先** `$env:TEMP=$env:TMP="<仓库>\target\test-temp"`，否则 `update.rs:355/:382` 报 `PermissionDenied`）；`cargo build --release`。当前基线：**499 passed / 0 failed / 17 ignored**，fmt/clippy/build 零输出。E2E bug 脚本 `_bench/verify-chrome-pin.ps1` 在仓外 `_bench\`，不入库。
 - **状态（已更新）**：以上 README / 5 项质量优化 / 顶栏置顶 bug 修复，连同后续「质量优化实施（无 CI）」（基线 `6dfdbd3` → `f484414`/`560e202`/`01fa468`/`a907b01`/`cebd56f`）与「移除放大镜功能」（`de26825`），均已提交。版本统一升 **1.15.11** 并 push 到 `main`，发布 GitHub Release v1.15.11（该版因自动更新下载全程无进度、残留未清理的体验问题于同日撤回，并以 **1.15.11** 同版本覆盖重发：新增下载进度提示、启动清理更新残留、更新器脚本加固；1.15.11 回归 500 passed / 0 failed / 17 ignored）。回归基线（1.15.11 当时）：`cargo test --workspace` 499 passed / 0 failed / 17 ignored，fmt/clippy 零输出，三守卫（docsync / prod-panics / unsafe-safety）全绿。
 
-## 接力说明（2026-12-14 · 今日反馈五连修，本地未提交）
+## 接力说明（2026-12-14 · 今日反馈五连修，1.15.12 已发布）
 
 - 用户在微信反馈 5 条（见 LOG 同日条目）：5 条全部已修（顶栏白边 / Excel 最后一列 / 大 Excel 64MB / 图片糊+超长图 / PDF 首页彩色图标）。PDF 由用户 21:40 给的 `光明致优DHA鲜牛奶195ml (1).pdf` 定位：首页顶部 CMA/ilac-MRA/CNAS 等是签名 Widget 的 AP 外观，`FPDF_RenderPageBitmap(FPDF_ANNOT)` 不画 → `pdf.rs` 动态加载 `FPDFDOC_InitFormFillEnvironment`/`FPDF_FFLDraw`。
-- 改动文件（17，未提交）：`crates/qlr-app/src/{layout.rs,app/{boot,chrome,input,media,render,shell}.rs}`；`crates/qlr-platform/src/window/{pdf,sheet,text}.rs`；`crates/qlr-render/src/{image_view,sheet,pdf}.rs` + 4 docs。共 +684 −27。
+- 改动文件（21，已提交 `8a0b7d6`）：`crates/qlr-app/src/{layout.rs,app/{boot,chrome,input,media,render,shell}.rs}`；`crates/qlr-platform/src/window/{pdf,sheet,text}.rs`；`crates/qlr-render/src/{image_view,sheet,pdf}.rs` + 4 docs + 版本号 4 处（Cargo.toml / qlrust.rc / README.md / Cargo.lock）。共 +703 −47。
 - 核心函数：`app/chrome.rs::content_rect(client)` / `chrome_inset()`（auto-hide → 整客户区/0）；`sheet.rs::sheet_autofit` 用 `dpi::cpx(MAX_COL_W)` / `cpx(MAX_ROW_H)`；`sheet.rs::parse_worksheet_stream` + `MAX_WORKSHEET_BYTES=512MB`；`on_render_done` Err 清 `s.pages/s.page`；`image_view.rs::box_is_distorted` / `render_target_size`；`render_jpeg_scaled` 的 while 档位放大；`render_via_image`/`finish_rgba` 的 `resize_exact`；`pdf.rs` optional `FPDF_FFLDraw`。
 - 回归：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace -- --skip minidump_of_ourselves_is_written` **502 passed / 0 failed / 17 ignored**（`crash::tests::minidump_of_ourselves_is_written` 并发偶发 panic，单跑过，见前文竞态：先 `$env:TEMP=$env:TMP=<仓库>\target\test-temp`）。
 - 未做/未验证：150% 真机 auto-hide 截图复核；Photos 级图片清晰度（仍未做 2× 超采样/仅画可见区；zoom>1 的超长图可能因整盒 24MP 出帧更慢）。
-- 下一步：① 用户真机验收 5 条；② 确认后提交（git add 这 17 个文件，不要 add -A）、升版本/发版另议。
+- 下一步：① 用户真机验收 5 条。
+
+## 已发布 GitHub Release v1.15.12（2026-12-14）
+
+- Release：https://github.com/Lovepeace-art/QuickLook-R/releases/tag/v1.15.12 （Latest，tag v1.15.12 → `8a0b7d6`）
+- 产物：`qlrust-1.15.12-win64.zip` **22,022,786 B**（exe 4,407,296 B / FileVersion 1.15.12.0 / libmpv-2.dll 35,266,295 B / 全部 7 个 DLL 插件统一放 `plugins\`），另附 `SHA256SUMS.txt`（1,242 B；zip 内同带一份）。zip sha256 `F24F3E9F0CDF1CF075C421542B562D0FA6AC7C3A099D0BADBB53EB84372CC577`。
+- 打包：`scripts/pack.ps1 -Version 1.15.12 -SkipBuild -WithOptionalPlugins`（对齐 1.15.10 的版本声明：7 个 DLL 插件全带）；SHA256SUMS 逐文件校验 0 异常。
+- 说明：中英双语（`dist/RELEASE_NOTES.md`，dist 不入库），问题修复 + 其他变更（对齐 v1.15.10 版式）。
+- 提交：`8a0b7d6` fix(1.15.12): 今日反馈五连修 — 顶栏白边 / Excel 最后一列 / 大 Excel / 图片 / PDF 图标（21 files changed, 703 insertions(+), 47 deletions(-)）。
