@@ -742,7 +742,11 @@ pub(crate) fn on_render_done() {
     let is_bitmap = matches!(&result, Ok(Canvas::Bitmap(_)));
     let rendered_text = matches!(&result, Ok(Canvas::Text(_)));
     // 新的一帧到位了，缩放预览态结束（之后的绘制按 1:1 裁剪/居中）。
-    with_state(|s| s.zoom_preview = false);
+    // 1.15.14 修（糊）：补间开头预渲染的「终点尺寸」帧也会走到这里 —— 动画还没完时
+    // 不能清 zoom_preview，否则大位图按 1:1 裁会被切掉；等补间结束由 set_zoom_to 收尾。
+    if !with_state(|s| s.zoom_anim.is_some()).unwrap_or(false) {
+        with_state(|s| s.zoom_preview = false);
+    }
     match result {
         Ok(canvas) => {
             let canvas = Arc::new(canvas);

@@ -67,7 +67,7 @@ fn create_icon() -> isize {
 /// 有文件在用就重开、没有就什么都不做，用户点了常以为坏了。开预览一律靠空格。
 pub mod menu {
     pub const SETTINGS: usize = 101;
-    pub const ABOUT: usize = 102;
+    // 102 原为「关于」：点了只写日志、没有任何可见反馈（用户报“按钮失效”），1.15.13 删除。
     pub const EXIT: usize = 103;
     pub const CHECK_UPDATE: usize = 104;
 }
@@ -123,7 +123,6 @@ pub fn show_menu(hwnd: HWND) -> usize {
         };
         let settings = to_wide("设置…");
         let check_update = to_wide("检查更新…");
-        let about = to_wide("关于");
         let exit = to_wide("退出");
 
         let _ = AppendMenuW(menu, MF_STRING, menu::SETTINGS, PCWSTR(settings.as_ptr()));
@@ -133,7 +132,6 @@ pub fn show_menu(hwnd: HWND) -> usize {
             menu::CHECK_UPDATE,
             PCWSTR(check_update.as_ptr()),
         );
-        let _ = AppendMenuW(menu, MF_STRING, menu::ABOUT, PCWSTR(about.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, menu::EXIT, PCWSTR(exit.as_ptr()));
 

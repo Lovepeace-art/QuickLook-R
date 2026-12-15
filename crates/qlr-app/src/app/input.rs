@@ -67,6 +67,10 @@ pub(crate) fn set_zoom_to(new: f32, old: f32, render: bool) {
         s.zoom = new;
         // 缩放后原来的平移量不再有意义（渲染尺寸变了），直接回中。
         s.pan = (0, 0);
+        // 1.15.13：非补间路径（快捷键/复位/拖动预览收尾）一律取消补间，避免旧动画把值拉回去。
+        if render {
+            s.zoom_anim = None;
+        }
         (s.zoom, s.base)
     })
     .unwrap_or((new, None));
@@ -952,10 +956,112 @@ pub(crate) fn wheel_zoom(notches: isize) {
     }
     // #9：每档从 1.25× 收细到 1.1×，滚轮缩放更连续、不再一格跳 1/4 那么"割裂"。
     let factor = if notches > 0 { 1.1_f32 } else { 1.0 / 1.1_f32 };
+    // 1.15.13：图片的滚轮缩放改成补间（只做图片，其它格式仍一步到位）。
+    // 1.15.14：开关关闭时保持老的一步到位行为。
+    let zoom_animation = with_state(|s| s.config.zoom_animation).unwrap_or(true);
+    if zoom_animation && matches!(current_kind(), Some(format::Kind::Image)) {
+        let mut target = with_state(|s| s.zoom).unwrap_or(1.0);
+        for _ in 0..notches.abs() {
+            target = (target * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+        }
+        start_zoom_anim(target);
+        log_debug!(SCOPE, "ZOOM 档数={notches}（补间）");
+        return;
+    }
     for _ in 0..notches.abs() {
         set_zoom(factor);
     }
     log_debug!(SCOPE, "ZOOM 档数={notches}");
+}
+
+/// 图片滚轮缩放补间用的 winmm 多媒体定时器句柄（0 = 未启动）。
+static ZOOM_ANIM_TIMER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn stop_zoom_anim_timer() {
+    let id = ZOOM_ANIM_TIMER.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if id != 0 {
+        qlr_platform::video::stop_zoom_pacer(id);
+    }
+}
+
+/// 启动图片滚轮缩放补间（1.15.13）：先记下起止值，再用定时器逐帧做。
+///
+/// 1.15.14：旧 `SetTimer` 16ms 被系统定时器粒度卡成 20~31ms（140ms 只跑了 5 个变化帧），
+/// 换成 winmm `timeSetEvent` 的 `TIME_ONESHOT` 一次一约；测试版把间隔从 16ms 降到 2ms
+/// 提高采样频率，并把 `ZOOM_ANIM_MS` 从 320 放到 480ms 降速。
+pub(crate) fn start_zoom_anim(target: f32) {
+    let Some(preview) = preview_raw() else {
+        return;
+    };
+    let current = with_state(|s| s.zoom).unwrap_or(1.0);
+    let target = target.clamp(ZOOM_MIN, ZOOM_MAX);
+    if (target - current).abs() < 1e-4 {
+        return;
+    }
+    stop_zoom_anim_timer();
+    with_state(|s| {
+        s.zoom_anim = Some(super::session::ZoomAnim {
+            from: current,
+            to: target,
+            started: std::time::Instant::now(),
+        });
+    });
+    // 1.15.14 修（糊）：补间之前先把**终点尺寸**的清晰帧排进渲染线程。
+    // 它到位时动画还没完（on_render_done 在补间中不清 zoom_preview），后面每帧就是
+    // 高清位图往下缩，而不是把动画前的旧位图放大 —— 不再发糊。
+    if let Some((bw, bh)) = with_state(|s| s.base).flatten() {
+        let w = ((bw as f32) * target).round().max(1.0) as u32;
+        let h = ((bh as f32) * target).round().max(1.0) as u32;
+        if let Some(path) = with_state(|s| s.last_path.clone()).flatten() {
+            let page = with_state(|s| s.page).unwrap_or(0);
+            request_render(&path, w, h, page);
+        }
+    }
+    let id = qlr_platform::video::start_zoom_pacer(
+        preview.0 as isize,
+        ZOOM_ANIM_TICK_MS,
+        TIMER_ZOOM_ANIM as u32,
+    );
+    if id == 0 {
+        // 极端失败：退回一步到位，别把画面停在中间值。
+        with_state(|s| s.zoom_anim = None);
+        set_zoom_to(target, current, true);
+        return;
+    }
+    ZOOM_ANIM_TIMER.store(id, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 图片滚轮缩放补间的一帧（1.15.13）。ease-out cubic：开头快、收尾慢，避免"瞬移"。
+pub(crate) fn zoom_anim_tick(hwnd: HWND) {
+    let Some(a) = with_state(|s| s.zoom_anim).flatten() else {
+        stop_zoom_anim_timer();
+        window::stop_timer(hwnd, TIMER_ZOOM_ANIM);
+        return;
+    };
+    let t = (a.started.elapsed().as_secs_f32() * 1000.0 / ZOOM_ANIM_MS as f32).clamp(0.0, 1.0);
+    let k = 1.0 - (1.0 - t).powi(3);
+    let next = a.from + (a.to - a.from) * k;
+    let current = with_state(|s| s.zoom).unwrap_or(a.from);
+    if t >= 1.0 {
+        with_state(|s| s.zoom_anim = None);
+        stop_zoom_anim_timer();
+        set_zoom_to(a.to, current, true);
+    } else {
+        set_zoom_to(next, current, false);
+        // 1.15.14 修（抖）：一次一约。上一帧落完再约下一帧（测试版 2ms），不再用周期
+        // 定时器让回调在 UI 忙时积压成簇（实测 0–2ms 三条、簇间 19–25ms）。
+        let id = qlr_platform::video::start_zoom_pacer(
+            hwnd.0 as isize,
+            ZOOM_ANIM_TICK_MS,
+            TIMER_ZOOM_ANIM as u32,
+        );
+        if id == 0 {
+            with_state(|s| s.zoom_anim = None);
+            set_zoom_to(a.to, current, true);
+            return;
+        }
+        ZOOM_ANIM_TIMER.store(id, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// 视频滚轮缩放（1.15.9）：按档改变**窗口**尺寸，画面随窗口等比缩放。
@@ -1087,6 +1193,8 @@ pub(crate) fn on_drag_start(hwnd: HWND, lparam: LPARAM) {
         s.drag_residual = 0;
     });
     window::set_capture(hwnd);
+    // 1.15.13：拖动窗口位置时换成手型（WM_SETCURSOR 也按 drag_from 判）。
+    window::set_cursor(window::CursorKind::Hand);
 }
 
 /// 拖动用的坐标：**屏幕坐标优先**。

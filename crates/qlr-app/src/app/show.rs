@@ -630,6 +630,7 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
         s.zoom = 1.0;
         s.pan = (0, 0);
         s.zoom_preview = false;
+        s.zoom_anim = None;
         // 带上一个文件残留的顶栏状态会串味：悬停按钮、页码输入、滚动条拖拽都清掉。
         s.hover_button = None;
         s.page_edit = None;

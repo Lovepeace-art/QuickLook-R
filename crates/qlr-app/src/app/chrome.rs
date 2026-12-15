@@ -569,7 +569,12 @@ pub(crate) fn open_external(hwnd: HWND) {
     let shown = path.to_string_lossy().to_string();
     let ok = window::open_external(&shown);
     log_info!(SCOPE, "在其他应用打开：{shown} ok={ok}");
-    if ok && window::is_topmost(hwnd) {
+    // 1.15.13：只认 `config.topmost` 这个唯一真源，不再拿「窗口此刻是否置顶」
+    // 当用户意愿——两者脱节时（设置里关掉置顶但当前窗还顶着）会出现
+    // “取消预览窗口置顶仍然存在”。视频始终置顶（见 show.rs 的强制置顶）。
+    let wanted =
+        with_state(|s| s.config.topmost || s.video.is_some() || s.mpv.is_some()).unwrap_or(false);
+    if ok && wanted {
         // 外部程序（尤其是自带置顶窗的播放器/阅读器）启动后会抢到 Z 序顶层，
         // 本窗虽然还是 WS_EX_TOPMOST，却会被压在它下面——用户看到的就是
         // "用其他应用打开后，预览窗就不置顶了"。立即补一次，再用定时器补一次，

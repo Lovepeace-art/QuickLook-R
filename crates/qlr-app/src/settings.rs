@@ -66,6 +66,8 @@ enum Row {
     Search,
     Item(Action),
     ImageZoom,
+    /// 图片滚轮缩放动画（1.15.14 二轮）：写回 `Config::zoom_animation`，即时生效。
+    ZoomAnimation,
     /// 视频快进/后退步长（秒）：点一下改成数字输入。
     VideoSeekStep,
     /// 音量调整步长（%）：点一下改成数字输入。
@@ -90,6 +92,8 @@ enum Row {
     AutoReload,
     /// 顶栏自动隐藏（2026-12-13）：鼠标移到窗口顶部才显示顶栏。写回 `Config::auto_hide_chrome`。
     AutoHideChrome,
+    /// 隐藏系统托盘图标（1.15.13）：写回 `Config::hide_tray`，重启后生效。
+    HideTray,
     /// 开机自动启动（点一下开/关）。写回 `Config::auto_start`，即时增删注册表 Run 项。
     AutoStart,
     /// 某个已加载插件（按下标索引 `qlr_core::plugins::host().plugins()`）。点一下切换启用/禁用。
@@ -145,6 +149,8 @@ fn sections_with(query: &str) -> Vec<Section> {
         rows: vec![
             Row::ImageZoom,
             Row::Note("图片按这个比例开窗（100% = 原图像素），窗口最大不超过工作区"),
+            Row::ZoomAnimation,
+            Row::Note("图片滚轮缩放动画：开 = 平滑过渡，关 = 一格直接缩放到下一档。"),
             Row::VideoSeekStep,
             Row::Note("视频快进 / 后退步长：左右方向键一次跳多少秒（默认 3 秒）。"),
             Row::VolumeStep,
@@ -219,6 +225,8 @@ fn sections_with(query: &str) -> Vec<Section> {
             Row::Note("预览的文件被外部改动时自动重新加载（800 ms 轮询；默认关）。"),
             Row::AutoHideChrome,
             Row::Note("顶栏自动隐藏：鼠标移到窗口顶部才显示顶栏，平时预览内容铺满整窗（下次打开预览生效）。"),
+            Row::HideTray,
+            Row::Note("隐藏系统托盘图标（重启后生效）。想恢复：手改配置文件里的 hide_tray 为 false 后重启，或运行 qlrust.exe --settings。"),
         ],
     });
 
@@ -358,6 +366,10 @@ struct Ui {
     auto_reload: bool,
     /// 顶栏自动隐藏（2026-12-13）；保存时写回 `Config::auto_hide_chrome`。
     auto_hide_chrome: bool,
+    /// 隐藏系统托盘图标（1.15.13）；保存时写回 `Config::hide_tray`。
+    hide_tray: bool,
+    /// 图片滚轮缩放动画（1.15.14 二轮）；保存时写回 `Config::zoom_animation`。
+    zoom_animation: bool,
     /// 开机自动启动；保存时写回 `Config::auto_start` 并即时增删注册表 Run 项。
     auto_start: bool,
     /// 当前显示的分类（左栏选中项的下标，2026-11-23 两栏布局）。
@@ -400,6 +412,8 @@ pub fn open(host: HWND, config: &Config) {
                     ui.content_scale = config.content_scale_percent;
                     ui.auto_reload = config.auto_reload;
                     ui.auto_hide_chrome = config.auto_hide_chrome;
+                    ui.hide_tray = config.hide_tray;
+                    ui.zoom_animation = config.zoom_animation;
                     ui.auto_start = config.auto_start;
                     ui.section = ui.section.min(sections().len().saturating_sub(1));
                     ui.scroll = 0;
@@ -457,6 +471,8 @@ fn create(host: HWND, config: &Config, path: PathBuf) -> windows::core::Result<(
             content_scale: config.content_scale_percent,
             auto_reload: config.auto_reload,
             auto_hide_chrome: config.auto_hide_chrome,
+            hide_tray: config.hide_tray,
+            zoom_animation: config.zoom_animation,
             auto_start: config.auto_start,
             section: 0,
             scroll: 0,
@@ -560,6 +576,13 @@ fn paint(hwnd: HWND) {
                         window::TextStyle::Code,
                         ui.editing == Some(Edit::ImageZoom),
                     )),
+                    Row::ZoomAnimation => out.push((
+                        "    图片缩放动画".to_string(),
+                        if ui.zoom_animation { "开" } else { "关" }.to_string(),
+                        window::TextStyle::Normal,
+                        window::TextStyle::Code,
+                        false,
+                    )),
                     Row::VideoSeekStep => out.push((
                         "    视频快进步长".to_string(),
                         value_text(ui, Edit::VideoSeek),
@@ -650,6 +673,13 @@ fn paint(hwnd: HWND) {
                     Row::AutoHideChrome => out.push((
                         "    顶栏自动隐藏".to_string(),
                         if ui.auto_hide_chrome { "开" } else { "关" }.to_string(),
+                        window::TextStyle::Normal,
+                        window::TextStyle::Code,
+                        false,
+                    )),
+                    Row::HideTray => out.push((
+                        "    隐藏系统托盘".to_string(),
+                        if ui.hide_tray { "开" } else { "关" }.to_string(),
                         window::TextStyle::Normal,
                         window::TextStyle::Code,
                         false,
@@ -1019,6 +1049,36 @@ fn on_click(hwnd: HWND, lparam: LPARAM) {
             window::invalidate(hwnd);
             return;
         }
+        // 隐藏系统托盘：点一下开/关（重启后生效）。
+        Row::HideTray => {
+            UI.with(|cell| {
+                if let Some(ui) = cell.borrow_mut().as_mut() {
+                    ui.hide_tray = !ui.hide_tray;
+                    ui.editing = None;
+                    ui.message = Some(format!(
+                        "隐藏系统托盘：{}（重启后生效；恢复改 config.json 的 hide_tray=false）",
+                        if ui.hide_tray { "开" } else { "关" }
+                    ));
+                }
+            });
+            window::invalidate(hwnd);
+            return;
+        }
+        // 图片缩放动画：点一下开/关，立即生效（下一次滚轮就按新值）。
+        Row::ZoomAnimation => {
+            UI.with(|cell| {
+                if let Some(ui) = cell.borrow_mut().as_mut() {
+                    ui.zoom_animation = !ui.zoom_animation;
+                    ui.editing = None;
+                    ui.message = Some(format!(
+                        "图片缩放动画：{}",
+                        if ui.zoom_animation { "开" } else { "关" }
+                    ));
+                }
+            });
+            window::invalidate(hwnd);
+            return;
+        }
         // 开机自启：点一下开/关，保存时立即增删 HKCU Run 项。
         Row::AutoStart => {
             UI.with(|cell| {
@@ -1344,6 +1404,8 @@ fn save_and_close(hwnd: HWND) {
             ui.content_scale,
             ui.auto_reload,
             ui.auto_hide_chrome,
+            ui.hide_tray,
+            ui.zoom_animation,
             ui.auto_start,
         ))
     });
@@ -1364,6 +1426,8 @@ fn save_and_close(hwnd: HWND) {
         content_scale,
         auto_reload,
         auto_hide_chrome,
+        hide_tray,
+        zoom_animation,
         auto_start,
     )) = saved
     else {
@@ -1384,6 +1448,8 @@ fn save_and_close(hwnd: HWND) {
     config.content_scale_percent = content_scale;
     config.auto_reload = auto_reload;
     config.auto_hide_chrome = auto_hide_chrome;
+    config.hide_tray = hide_tray;
+    config.zoom_animation = zoom_animation;
     config.auto_start = auto_start;
     match config.save(&path) {
         Ok(()) => {

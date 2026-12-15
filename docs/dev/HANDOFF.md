@@ -1235,3 +1235,35 @@ media 15 / mediashape 13。
 - 打包：`scripts/pack.ps1 -Version 1.15.12 -SkipBuild -WithOptionalPlugins`（对齐 1.15.10 的版本声明：7 个 DLL 插件全带）；SHA256SUMS 逐文件校验 0 异常。
 - 说明：中英双语（`dist/RELEASE_NOTES.md`，dist 不入库），问题修复 + 其他变更（对齐 v1.15.10 版式）。
 - 提交：`8a0b7d6` fix(1.15.12): 今日反馈五连修 — 顶栏白边 / Excel 最后一列 / 大 Excel / 图片 / PDF 图标（21 files changed, 703 insertions(+), 47 deletions(-)）。
+
+## 2026-12-15 · 七条反馈（1.15.13，未提交）
+
+- 状态：已改完并回归（fmt/clippy 0；`cargo test --workspace` → **503 passed / 0 failed / 17 ignored**，TEMP/TMP 指 `<仓库>\target\test-temp`；`cargo build --release` 已过）。未提交（本机 PATH 无 git.exe）。
+- 7 条：① 更新走系统代理（`qlr-platform/src/net.rs` 两处 `WinHttpOpen` 用新常量 `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4`）；② 删托盘「关于」（`tray.rs` menu::ABOUT + `boot.rs::on_tray` 分支），检查更新保留；③ `Config.hide_tray` + `settings.rs::Row::HideTray`（「更新与启动」，说明恢复：手改 `hide_tray` 或 `qlrust.exe --settings`；安装版 `%LOCALAPPDATA%\QLRust\config.json`，便携版 `<exe 目录>\UserData\config.json`）+ `boot.rs` hide 时跳过 `tray::add`；更新 `robocopy /E` 非 `/MIR`（`update.rs` 测试补断言 UserData）；④ UI 只落 ⑤ 的缩放补间，其余不做；⑤ 图片滚轮缩放 140ms ease-out cubic 补间（`session.rs::TIMER_ZOOM_ANIM=0x7d` / `ZOOM_ANIM_MS=140` / `ZoomAnim{from,to,started}` / `State.zoom_anim`，`input.rs::start_zoom_anim` / `zoom_anim_tick`，`boot.rs` WM_TIMER 分支，`show.rs` 重置）；⑥ `CursorKind::Hand` + WM_SETCURSOR `drag_from` 分支 + `on_drag_start` set_cursor；缩放箭头映射已有单测已过；⑦ `on_settings_saved` 立即 `set_topmost(config.topmost || video)`；`chrome.rs::open_external` 的 `wanted` 改读 `config.topmost || video`（不再用 `is_topmost` 当判据）。
+- 版本已同步：`Cargo.toml` 1.15.13、`Cargo.lock`、`crates/qlr-app/resources/qlrust.rc` 1.15.13.0、`README.md`（版本号/设置列表/包名）；`docs/dev/LOG.md` / `STATUS.md` 已写新条目。
+- 下一步：用户真机验收 7 条（尤其 4 性能：缩放补间只在图片滚轮 16ms timer 140ms 内；实测 0 数据只静态评估）。
+
+## 接力说明（2026-12-15 · 图片缩放丝滑优化 1.15.14，本地未提交）
+
+- 用户反馈图片缩放不够丝滑（参照 Photos）；经多轮比较，最终采用 1.15.14「同版补丁（糊+抖）」的图片缩放状态：winmm 高精度 pacer（TIME_ONESHOT 16ms）+ 320ms 补间 + 终点预渲染。二轮快滚轮累积、三轮上限三档、四轮 640ms 步长均撤回，版本 1.15.14（不升号）。按用户 m05511 只补回「图片缩放动画」开关（Config.zoom_animation 默认 true、settings Row::ZoomAnimation；开=320ms 补间，关=一步 1.1×），不恢复快滚轮累积/上限。
+- 回归：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` 503 passed / 0 failed / 17 ignored（TEMP/TMP 指向 `<仓库>\target\test-temp`）；`cargo build --release` 过。
+- 关键文件：`qlr-platform/src/video.rs`（TIME_ONESHOT pacer）、`qlr-app/src/app/{session,input,render}.rs`；图片缩放动画开关在 `qlr-core/src/config.rs`、`qlr-app/src/settings.rs`、`qlr-app/src/app/input.rs`。无快滚轮上限配置项。
+- 下一步：真机复验 21:59 同版补丁状态。
+
+## 接力说明（2026-12-15 · 图片缩放高频采样测试版 1.15.14，同版未升号）
+
+- 用户 m05706：「滚轮还是快的有点影响体验，现在做一个测试版，尝试更高频率采样插值，降滚轮速度增加体验」。只调 `qlr-app/src/app/session.rs`：`ZOOM_ANIM_MS` 320→480、`ZOOM_ANIM_TICK_MS` 16→8→4（最终 4）；`input.rs` / `boot.rs` 注释同步。仍为 `TIME_ONESHOT` 一帧一约、1.1×/档、`zoom_animation` 开关；无快滚轮累积/上限，版本 1.15.14。
+- 实测（4K png 单次 `--wheel 120`）：基线 17 条 /319ms /19.9ms → 8ms 28 /475 /17.6 → **4ms 31 /474 /15.8（复测 30 /478 /16.5）**，min4 max22–23，无≥30ms空档，1.00→1.10。每帧重绘实际约 15ms，4ms 只比 8ms 多 3 条。测试版（非终选），改回 320/16 即回 21:59 状态。
+- 回归：fmt / clippy 0；`cargo test --workspace` 503 passed / 0 failed / 17 ignored；`cargo build --release` 过。同版重打 zip 见 LOG。
+
+## 接力说明（2026-12-15 · 采样频率再倍频到 2ms 测试版 1.15.14，同版未升号）
+
+- 用户 m05899「采样频率再提高一倍试试」：`ZOOM_ANIM_TICK_MS` 4→2（`ZOOM_ANIM_MS` 480 不变），`session.rs`/`input.rs`/`boot.rs` 注释同步；仍 `TIME_ONESHOT` 一帧一约、1.1×/档、`zoom_animation` 开关，版本 1.15.14。
+- 2ms 两跑（4K png 单次 `--wheel 120`）：30 条 /481ms /均16.6ms /min2 max25；34 条 /482ms /均14.6ms /min2 max26。对比 4ms 31/474/15.8、30/478/16.5 基本同档（平均 15.6 vs 16.2ms，只 −0.5ms），帧数未翻倍；<10ms gap 只6/11个，其余仍16–24ms。每帧重绘约15ms是瓶颈。
+- 回归 fmt/clippy 0、test 503 passed / 0 failed / 17 ignored、build 49.60s；新 zip SHA `A5129110…`（21,689,396 B），exe `38BD806F…`；4ms 版备份 `target\tick4-backup-qlrust-1.15.14.zip`。要回 4ms 就把 `ZOOM_ANIM_TICK_MS` 改回4。
+
+## 接力说明（2026-12-16 · 1.15.13 今晚汇总发布，已发布）
+
+- 用户 m05996 定稿：今晚全部修改含 2ms 最终态统一 **1.15.13** 对外；此前 2026-12-15 文档中「1.15.14」都是内部试验临时号，不对外。最终态 = 七条反馈 + 480ms/TICK2ms/timeSetEvent 一帧一约 + 终点预渲染 + zoom_animation 开关；无快滚轮累积/上限。
+- 版本号已同步 Cargo.toml/Cargo.lock/qlrust.rc/README；`cargo test --workspace` 503 passed / 0 failed / 17 ignored，fmt/clippy 0；zip 22,027,413 B SHA256 `BA09ABCC…`，exe 4,418,048 B `E6187A17…`（7 DLL 插件）。
+- 已 commit + tag v1.15.13 + GitHub Release（双语说明），dist 旧版本清理完毕。下一步：无。

@@ -474,6 +474,10 @@ mod tests {
         std::fs::write(&p, UPDATE_SCRIPT.as_bytes()).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("robocopy"));
+        // 1.15.13 复核：覆盖安装必须用 /E 而不是 /MIR，否则会删掉 UserData 里的配置/日志。
+        assert!(text.contains("/E "));
+        assert!(!text.contains("/MIR"));
+        assert!(text.contains("UserData"));
         assert!(text.contains("WaitPid"));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -2390,3 +2390,54 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 **根因**：这些彩色图标不是页面 XObject（底图只有水印），是 `/Annots` 4 个 `/Widget /FT /Sig` 签名域的 `/AP /N` Form XObject；`FPDF_RenderPageBitmap` 的 `FPDF_ANNOT(0x01)` 只画普通注释，签名表单外观必须 `FPDFDOC_InitFormFillEnvironment(doc, &FPDF_FORMFILLINFO{version:2})` 后 `FPDF_FFLDraw(form, bitmap, page, 0,0,w,h,0, FPDF_ANNOT)`。
 **修法**：`qlr-render/src/pdf.rs` 动态加载 optional 的 `FPDFDOC_InitFormFillEnvironment`、`FPDF_FFLDraw`、`FPDFDOC_ExitFormFillEnvironment` + `#[repr(C)] FormFillInfo{version:c_int,_reserved:c_int,callbacks:[usize;128]}`（置 version=2）；`render_page` 在 `FPDF_RenderPageBitmap` 后接 FFLDraw；缺符号退回原行为。
 **数字**：630×890 直调：修前 sat 659（顶 150 行 0）→ 修后 12568（顶 7121）；参考图 18872（7165）；ctypes FFLDraw 12595（7112）。`cargo test -p qlr-render` 189 passed/10 ignored，clippy 0。
+
+## #258 WinHTTP 的 DEFAULT_PROXY 不读系统代理设置
+
+**症状**：用户开代理，ql 自动更新仍慢/走直连。
+**根因**：`WinHttpOpen` 传 `WINHTTP_ACCESS_TYPE_DEFAULT_PROXY(0)` 只读 WinHTTP 自己的静态配置（`netsh winhttp`），不继承 Windows 设置里的代理/PAC。
+**修法**：改传 `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY = 4`（Win10/11），`qlr-platform/src/net.rs` 的 `get_string` 与下载两处都改；不要只改其中一处。
+
+## #259 改 config 后不调用 setter，当前窗口不会变；别用 is_topmost(hwnd) 当用户意图
+
+**症状**：设置里关「窗口置顶」后当前窗还置顶；「用其他应用打开」后取消的置顶又回来了。
+**根因**：`on_settings_saved` 只 `s.config = config.clone()`，没对当前 host 调 `window::set_topmost`；`chrome.rs::open_external` 用 `window::is_topmost(hwnd)`（当前样式）而不是 `config.topmost` 做判据并 `set_topmost(true)`。
+**修法**：`on_settings_saved` 里 `window::set_topmost(h.raw(), config.topmost || video)`（video 强制置顶）；`open_external` 的 wanted 读 `config.topmost || video`。窗口样式类设置保存后要立即 apply。
+
+## #260 拖窗手形光标用 WM_SETCURSOR 的 drag_from 分支
+
+**症状**：按住拖动窗口位置时还是箭头（用户要小手）；改大小箭头也要保。
+**修法**：`qlr-platform/src/window/mod.rs` `CursorKind` 加 `Hand`（`IDC_HAND`）→ `boot.rs::WM_SETCURSOR` 先判 `dragging.any() → dragging.cursor()`，再 `drag_from.is_some() → Hand`，否则 `over.cursor()`；`input.rs::on_drag_start` 在 `set_capture(hwnd)` 后 `window::set_cursor(Hand)`。
+
+## #261 winmm timeSetEvent 的周期回调会积压，补间要 TIME_ONESHOT 逐帧续
+
+**症状**：320ms 补间的 ZOOM 记录出现 0–2ms 三连发 + 19–25ms 空档的 burst（同一宽度重复 16 次）。
+**根因**：`timeSetEvent(..., TIME_PERIODIC)` 的回调在 UI 线程忙时积压，醒来补发多个 WM_TIMER。
+**修法**：`qlr-platform/src/video.rs` 用 `TIME_ONESHOT` 的 `start_zoom_pacer(hwnd, delay_ms, timer_id)`，每帧 `zoom_anim_tick` 再约下一帧；tick 16ms。修后 19 条 ZOOM / 304ms，Δ15–20ms 均匀。
+
+## #262 补间中不要拿旧位图 HALFTONE 拉伸；预渲染终点帧别被 on_render_done 清掉
+
+**症状**：320ms 补间全程发糊（旧位图被 `paint_bitmap_scaled` 拉伸），放大后直到高清帧到前都模糊。
+**根因**：新尺寸的 `request_render` 要 30–47ms 才回；正常回调 `on_render_done` 会把 `zoom_preview` 清掉，提前预渲染的终点帧会被当 1:1 裁剪。
+**修法**：`start_zoom_anim` 先按终点尺寸 `request_render`；`render.rs::on_render_done` 仅 `zoom_anim.is_none()` 才清 `zoom_preview`。修后 32ms 时收到的 `1089x612` 帧覆盖剩余 17 帧。
+
+## #263 回退按用户点名的特性粒度，不要按迭代时间整段倒带
+
+**症状**：用户说只撤回 1.61 和步长时按时间线整段回退，把已经认可并想保留的「图片缩放动画」开关也删掉了（用户：「设置项都不见了，开关需要保留」）。
+**修法**：回退前逐项列清保留/撤回表（开关是保留项），回退后查 `settings.rs` 的 Row 与 `config.rs` 字段是否还在。本次最终状态：21:59 同版补丁 + 只补回 `Config.zoom_animation` 开关（默认 true），`zoom_wheel_limit_*` 与累乘不恢复。
+
+## #264 高频采样的 tick 可以在 TIME_ONESHOT 下缩到 4ms；不能用回 TIME_PERIODIC
+
+**症状**：320ms/16ms 的补间被评价「滚轮还是快」；想靠更高频采样、降滚轮速度改善。
+**根因/边界**：每帧重绘本身约 15ms（4K 图），4ms tick 只比 8ms 多 3 条，不能把渲染提速；#261 的 burst 来自 `TIME_PERIODIC` 回调积压，不是 8ms 这个间隔本身。
+**修法**：仍用 `TIME_ONESHOT` 一帧一约，`ZOOM_ANIM_MS` 320→480、`ZOOM_ANIM_TICK_MS` 16→8→4。4K png 单次 `--wheel 120`：基线 17 条/319ms/均19.9ms；8ms 28/475/17.6；4ms 31/474/15.8（复测30/478/16.5），min4 max22–23、无≥30ms空档，终点1.10。测量含最终静止帧。
+
+## #265 2ms 的 TIME_ONESHOT 不会让帧数再翻倍：瓶颈是每帧 ~15ms 重绘，不是 tick
+
+**症状**：4ms 基础上按用户要求把 `ZOOM_ANIM_TICK_MS` 再减半到 2，预期帧数/帧间隔再线性改善。
+**实测**：2ms 两跑 30 条/481ms/均16.6ms（min2 max25）、34 条/482ms/均14.6ms（min2 max26），与 4ms 的 31/474/15.8、30/478/16.5 基本同档（平均15.6 vs16.2ms，差0.5ms）；<10ms gap 只6/11个，其余仍16–24ms，无≥30ms，终点1.10。
+**结论**：`timeSetEvent` 的 2ms 间隔本身能触发，但每帧 `set_zoom_to` 重绘约15ms占主导；2ms 只能作为试验值（用户要求试），不要把“高频采样”宣传成翻倍提速。
+
+## #266 同日多轮试验的“1.15.14”临时号对外统一改为 1.15.13
+
+**症状**：2026-12-15 晚多轮内部迭代都沿用 1.15.14，用户最后要按 1.15.13 发版并清理多余版本。
+**修法**：对外版本号只认 `Cargo.toml`/`Cargo.lock`/`qlrust.rc`/`README.md` 的 1.15.13；文档保留旧条目并在顶部/末节说明“1.15.14 是内部试验临时号，并入 1.15.13 发布”，不追改历史数字以免误读测量记录。`dist` 只留 `qlrust-1.15.13-win64{,.zip}`。

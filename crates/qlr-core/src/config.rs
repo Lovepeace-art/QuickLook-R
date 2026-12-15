@@ -320,6 +320,18 @@ pub struct Config {
     /// 默认关；开启后窗口按"无顶栏"高度开窗，顶栏浮现时内容临时让出 30 DIP。
     pub auto_hide_chrome: bool,
 
+    /// 隐藏系统托盘图标（1.15.13 新增）。默认关。
+    ///
+    /// 开启后不再往托盘加图标；想改回来：手改配置文件里的 `hide_tray` 为 `false` 重启，
+    /// 或运行 `qlrust.exe --settings`（安装版配置在 `%LOCALAPPDATA%\QLRust\config.json`，
+    /// 便携版在 `<exe 目录>\UserData\config.json`）。
+    pub hide_tray: bool,
+
+    /// 图片滚轮缩放动画（1.15.14 二轮新增）。默认开。
+    ///
+    /// 关掉后图片滚轮仍然一格 1.1×，但直接一步到位（没有平滑补间）。
+    pub zoom_animation: bool,
+
     /// 日志级别：`error|warn|info|debug|trace`；`QLRUST_LOG` 环境变量优先。
     pub log_level: String,
 }
@@ -351,6 +363,8 @@ impl Default for Config {
             video_seek_step_sec: 3,
             volume_step_percent: 5,
             auto_hide_chrome: false,
+            hide_tray: false,
+            zoom_animation: true,
             log_level: "info".to_string(),
         }
     }
@@ -505,6 +519,9 @@ mod tests {
         let c = Config::default();
         assert!((0.1..=1.0).contains(&c.width_ratio));
         assert_eq!(c.schema_version, CURRENT_SCHEMA);
+        assert!(c.zoom_animation);
+        let old: Config = serde_json::from_str(r#"{"topmost":false}"#).unwrap();
+        assert!(old.zoom_animation);
     }
 
     /// 1.15.9：快进步长默认 3 秒、音量步长默认 5%；老配置缺字段也补默认，越界值夹回。

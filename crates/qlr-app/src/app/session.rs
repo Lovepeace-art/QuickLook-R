@@ -63,6 +63,14 @@ pub(crate) const CHROME_HOVER_MS: u32 = 100;
 /// "别让用户在 Settings 里刚关掉置顶又被拉回来"的折中。
 pub(crate) const TIMER_RETOPMOST: usize = 0x7C;
 pub(crate) const RETOPMOST_DELAY_MS: u32 = 300;
+/// 图片滚轮缩放补间定时器（1.15.13）：只做图片；1.15.14 起走 winmm 高精度定时器。
+pub(crate) const TIMER_ZOOM_ANIM: usize = 0x7d;
+/// 补间时长（毫秒）。1.15.14 从 140 提到 320；同版测试版再放宽到 480：用户反馈
+/// 320ms 仍然偏快，先把一格的过渡时长放到 1.5 倍，看看更慢的手感。
+pub(crate) const ZOOM_ANIM_MS: u32 = 480;
+/// 图片缩放补间的每帧间隔（毫秒）。1.15.14 原为 16；同版测试版 8→4，现再倍频到 2：
+/// 仍用「这一帧做完再约下一帧」的 `TIME_ONESHOT`（`start_zoom_pacer`），不回到会积压的周期定时器。
+pub(crate) const ZOOM_ANIM_TICK_MS: u32 = 2;
 /// 表格 Ctrl+C 轮询定时器（1.9.4）。
 ///
 /// 为什么不靠全局键盘钩子：预览窗是 `WS_EX_NOACTIVATE`，前台永远不是我们，
@@ -257,6 +265,8 @@ pub(crate) struct State {
     /// "右键缩放的时候卡顿比较强，按逻辑应该先缩放窗口"。现在拖动期间只改窗口 +
     /// 拉伸预览，松手才渲染一张高清的。
     pub(crate) zoom_preview: bool,
+    /// 图片滚轮缩放补间（1.15.13）：`None` = 没在动画。
+    pub(crate) zoom_anim: Option<ZoomAnim>,
     /// 平移偏移（位图像素，左上为原点的裁剪起点）。
     pub(crate) pan: (i32, i32),
     /// 当前内容的**自然尺寸**（图片像素 / PDF 首页像素），只用于日志与"原始尺寸"提示。
@@ -453,6 +463,7 @@ impl State {
             zoom_anchor: None,
             scroll_anchor: None,
             zoom_preview: false,
+            zoom_anim: None,
             pan: (0, 0),
             styled_logged: false,
             hover_button: None,
@@ -527,6 +538,7 @@ impl State {
         self.text_geom = None;
         self.text_sel = None;
         self.text_dragging = false;
+        self.zoom_anim = None;
     }
 }
 
@@ -557,6 +569,15 @@ pub(crate) struct ResizeEdges {
     pub(crate) top: bool,
     pub(crate) right: bool,
     pub(crate) bottom: bool,
+}
+
+/// 图片滚轮缩放的补间动画（1.15.13）：从一个缩放值 ease-out 到一个目标值。
+/// 只做图片；其余格式仍走原来的一步到位。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ZoomAnim {
+    pub(crate) from: f32,
+    pub(crate) to: f32,
+    pub(crate) started: Instant,
 }
 
 impl ResizeEdges {

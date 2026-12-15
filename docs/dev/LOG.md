@@ -4565,3 +4565,122 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace -- --skip minidump_of_ourselves_is_written` → **502 passed / 0 failed / 17 ignored**（基线 500 + 新增 3 个单测 − 被 skip 的 1 个）。不 skip 时 `crash::tests::minidump_of_ourselves_is_written` 在并发下偶发 panic（`MiniDumpWriteDump 应当成功`），单跑必过 —— 已知 flaky。
 - **已提交 `8a0b7d6`、版本三处同步 1.15.12、已 push 并发布 GitHub Release v1.15.12**。改动 21 files / +703 −47：app 7 文件 + qlr-platform/window/{pdf,sheet,text}.rs + qlr-render/{image_view,sheet,pdf}.rs + 4 docs + 版本号 4 处。
 - 未做：真机 150% auto-hide 截图复核（本机当前无该配置的真实窗口跑）。
+
+## 2026-12-15 · 七条反馈（1.15.13）
+
+**用户微信 7 条**：① ql 更新要依靠本来的网络，现在太慢、开代理也不行；② 失效的「关于」按钮删掉（检查更新保留）；③ 新增「隐藏系统托盘」设置，写清恢复路径，且每次更新保留 `UserData`；④ UI 优化可以试试但要顾性能；⑤ 图片缩放做小动画（对齐 Photos 观感）；⑥ 按住拖动窗口位置时改小手型，并检查窗口改大小的箭头；⑦ 「用其他应用打开」后取消「预览窗口置顶」仍然存在。
+
+### 1) 自动更新走系统代理
+- 根因：`qlr-platform/src/net.rs` 两处 `WinHttpOpen` 都传 `WINHTTP_ACCESS_TYPE_DEFAULT_PROXY(0)` + `WINHTTP_NO_PROXY_NAME`，只读 WinHTTP 自己的静态注册表配置，不继承「设置 → 网络 → 代理」/WinINet 的代理与 PAC → 用户开代理也不走。
+- 修法：新增 `const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;`，`get_string`（157 行）与下载（274 行）两处 `WinHttpOpen` 改传它（Win10/11 支持）；仍不带 `WINHTTP_NO_PROXY_BYPASS`，按系统代理设置走。
+
+### 2) 删托盘「关于」
+- `qlr-platform/src/tray.rs`：删 `menu::ABOUT` 常量（102 原值留注释）与 `show_menu` 的「关于」菜单项；`qlr-app/src/app/boot.rs::on_tray` 删 `tray::menu::ABOUT => log_info!(...)` 分支（该按钮此前只写日志、无可见反馈 = 用户说“失效”）。「检查更新…」保留。
+
+### 3) 隐藏系统托盘 + 更新保留 UserData
+- 新增 `qlr-core/src/config.rs::Config::hide_tray: bool`（默认 `false`；注释写清恢复：手改 `hide_tray` 为 `false` 重启，或 `qlrust.exe --settings`；安装版 `%LOCALAPPDATA%\QLRust\config.json`，便携版 `<exe 目录>\UserData\config.json`）。
+- `qlr-app/src/settings.rs`：`Row::HideTray`（在「更新与启动」`AutoHideChrome` 后）+ 说明 `隐藏系统托盘图标（重启后生效）。想恢复：手改配置文件里的 hide_tray 为 false 后重启，或运行 qlrust.exe --settings。`；`Ui.hide_tray` 读写 + `save_and_close` 写回 `config.hide_tray`；点击可切换。
+- `qlr-app/src/app/boot.rs`：`tray_ready = if config.hide_tray { log_info!(“已按设置隐藏系统托盘图标（hide_tray=true）”) ; false } else { match tray::add(...) {...} }`——隐藏时不加托盘图标（没有菜单可点），也不误报托盘失败。`--settings` 仍是恢复入口（启动设置窗）。
+- 更新保留 UserData 复核：`qlr-app/src/app/update.rs::UPDATE_SCRIPT` 用 `robocopy /E`（非 /MIR）并显式 `/XF SHA256SUMS.txt`，不会删 `UserData\`；`updater_script_is_written` 单测补断言 `/E `、`!contains("/MIR")`、`UserData`。
+
+### 4) UI 优化尝试
+- 复核：顶栏 hover 底色/tooltip 已有（`chrome.rs::update_hover` / `window/chrome.rs::paint_chrome_strip` 的 `CHROME_HOVER_RGB`）、格式后端搜索框已有（`settings.rs::search_query`）→ 不重复做；深色模式要改全仓绘制色板、设置窗改造成本高；窗口淡入会加打开延迟（冷启动 8–15 ms 的体验敏感）→ 本轮不做。只落「图片滚轮缩放补间」（见 5，归 UI 动效），无启动路径/常驻内存改动。
+
+### 5) 图片滚轮缩放补间（仅图片）
+- `qlr-app/src/app/session.rs`：`TIMER_ZOOM_ANIM: usize = 0x7d`、`ZOOM_ANIM_MS: u32 = 140`、`#[derive(Clone, Copy, Debug)] struct ZoomAnim { from: f32, to: f32, started: Instant }` + `State.zoom_anim: Option<ZoomAnim>`（`new`/`reset_for_hide` 清 None）。
+- `input.rs::wheel_zoom`：`current_kind()==Some(format::Kind::Image)` 时算 target（`*1.1`/`/1.1`，clamp `ZOOM_MIN..ZOOM_MAX`）→ `start_zoom_anim(target)`（`started=Instant::now()`，`start_timer(hwnd,TIMER_ZOOM_ANIM,16)`）→ return；其它 Kind 仍一步到位。`zoom_anim_tick`：`t=elapsed_ms/140`，ease-out cubic `1-(1-t)^3`，逐帧 `set_zoom_to(next,current,false)`，`t>=1` 清动画/停 timer/`set_zoom_to(to,current,true)`。`set_zoom_to` 的 `render` 分支清 `zoom_anim`（快捷键/复位不打架）。`boot.rs` 的 `WM_TIMER` 加 `TIMER_ZOOM_ANIM => input::zoom_anim_tick(hwnd)`；`show.rs` 新文件重置补 `s.zoom_anim=None`。
+- 性能：只图片滚轮时起 16 ms timer，最长 140 ms（约 9 帧），不新增内存/线程、不碰打开路径。
+
+### 6) 拖动窗口位置的小手光标 + 缩放箭头复核
+- `qlr-platform/src/window/mod.rs`：`CursorKind` 加 `Hand`（`IDC_HAND`，import 补 `IDC_HAND`）。`boot.rs::WM_SETCURSOR`：`if dragging.any() { dragging.cursor() } else if with_state(|s| s.drag_from.is_some()) { window::CursorKind::Hand } else { over.cursor() }`；`input.rs::on_drag_start` 在 `window::set_capture(hwnd)` 后 `window::set_cursor(window::CursorKind::Hand)`。
+- 缩放箭头复核：`ResizeEdges::cursor()` 的四向/四角→`SizeWE/SizeNS/SizeNWSE/SizeNESW` 映射已有单测（app/tests.rs 730-755）并全过；WM_SETCURSOR 走 `edges_at` 的边缘 8px 判定，未动其优先级。
+
+### 7) 取消「窗口置顶」仍置顶（用其他应用打开后）
+- 根因：`on_settings_saved` 只 `with_state(|s| s.config = config.clone())`，从不对当前宿主窗调 `window::set_topmost` → 设置里关掉只改文件，当前窗仍 WS_EX_TOPMOST；`chrome.rs::open_external` 又以 `window::is_topmost(hwnd)`（窗口此刻的样式）而非 `config.topmost` 作判据 → “用其他应用打开”后还会立刻 `set_topmost(true)`、补 `TIMER_RETOPMOST`，把刚取消的置顶又拉回。
+- 修法：`on_settings_saved` 在赋 config 后 `window::set_topmost(h.raw(), config.topmost || video)`（`video = s.video.is_some() || s.mpv.is_some()`，视频始终置顶是既有约定）；`open_external` 的 `wanted` 改 `s.config.topmost || s.video.is_some() || s.mpv.is_some()`（不再看 is_topmost），`ok && wanted` 才补置顶。
+
+### 回归
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace`（TEMP/TMP=<仓库>\target\test-temp）→ **503 passed / 0 failed / 17 ignored**（1.15.12 基线 502 + 1）；`cargo build --release` 待最后一次构建记录。
+- 修改源码 10 个文件 + 1 个 update.rs 测试断言 + 4 个版本文档（Cargo.toml / Cargo.lock / qlrust.rc / README.md）。未提交（本机无 git.exe）。
+
+## 2026-12-15 · 图片缩放丝滑优化（1.15.14）
+
+**用户反馈**：图片缩放不够丝滑，本机照片应用（Photos）就不错，参考它。
+
+### 对照测量（Photos）
+- Photos 88%→80%（Ctrl+滚轮一档）：录屏逐帧差分（`_bench/zoom_video_analyze2.py`）看到 2.85s→3.28s 约 0.43 秒内约 18 个变化帧（约 40fps），ease-out 衰减（前段 diff 2.2 → 尾段 0.04）；不是一步到位。
+- 1.15.13 旧实现：140ms 补间只出 5 个变化帧，帧间隔 20–31ms（`SetTimer(16)` 的粒度），收尾高清重渲染约 40ms。
+
+### 改法
+- `qlr-platform/src/video.rs`：复用视频取帧的 winmm 高精度定时器再开一套图片专用：`ZOOM_PACER_TIMER_ID`、`zoom_pacer_callback`、`start_zoom_pacer(hwnd:isize, interval_ms:u32, timer_id:u32)->u32`、`stop_zoom_pacer(id:u32)`（`timeSetEvent(interval,1,...)`→`PostMessageW(WM_TIMER, timer_id)`）。
+- `qlr-app/src/app/session.rs`：`ZOOM_ANIM_MS` 140→320；新增 `ZOOM_ANIM_TICK_MS: u32 = 8`。
+- `qlr-app/src/app/input.rs`：`start_zoom_anim` 改用 `qlr_platform::video::start_zoom_pacer(preview.0 as isize, ZOOM_ANIM_TICK_MS, TIMER_ZOOM_ANIM as u32)`，句柄存 `static ZOOM_ANIM_TIMER: AtomicU32`；`zoom_anim_tick` 不再每帧 `window::start_timer(hwnd, ..., 16)`（周期 timeSetEvent 自动续），收尾用 `stop_zoom_anim_timer()`；`id==0` 时退回一步到位。
+- 仅图片滚轮路径不变：`wheel_zoom` 的 `Kind::Image` 分支不变，其它 Kind 依旧一步。无新增常驻内存/线程（timeSetEvent 用系统多媒体定时器）。
+
+### 验证
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` → 503 passed / 0 failed / 17 ignored；`cargo build --release` 过。
+- 新 exe（portable probe）`--wheel 120` 实测：`ZOOM` 行 40 条，13:36:07.011→.323 ≈312ms，相邻间隔 6–10ms（平均 8.0ms、最大 10ms）；旧版 5 条 / 146ms / 20–31ms。末帧后 `RENDER gen=2 ... elapsed=29ms`（前版 40ms）。粗测单次补间 `TotalProcessorTime +140.6 ms`、WorkingSet 17.2 MB / Private 5.5 MB。
+
+## 2026-12-15 · 1.15.14 同版补丁：图片缩放「糊 + 抖」（不升版本号）
+
+**用户反馈**（m03155）：「缩放的时候，画面会变糊，抖动，这个可以优化吗，当前版本是1.15.3,不要发新版本号」
+
+### 根因
+- 糊：`chrome.rs` 在 `zoom_preview==true` 时走 `window::paint_bitmap_scaled`，把旧位图 `HALFTONE` 拉伸；新尺寸的高清帧要等 `request_render` 完成（实测 30–47ms），整个 320ms 补间都在拉旧图。
+- 抖：`timeSetEvent(8,1,TIME_PERIODIC)` 的周期回调在 UI 忙时积压，落成 0–2ms 三连发 + 19–25ms 空档的 burst（修前 38 条数值 ZOOM / 325ms，22 个不同宽度、16 重复）。
+
+### 改法
+- `qlr-platform/src/video.rs`：加 `TIME_ONESHOT`；`start_zoom_pacer(hwnd, delay_ms, timer_id)` 改 `timeSetEvent(delay_ms.max(1), 1, zoom_pacer_callback, hwnd as usize, TIME_ONESHOT)`（一次只约下一帧）。
+- `qlr-app/src/app/session.rs`：`ZOOM_ANIM_TICK_MS` 8→16。
+- `qlr-app/src/app/input.rs`：`start_zoom_anim` 先按 `base×target` 的终点尺寸 `request_render` 一张清晰帧；`zoom_anim_tick` 每次 `set_zoom_to(next,current,false)` 后再 `start_zoom_pacer(hwnd.0 as isize, ZOOM_ANIM_TICK_MS, TIMER_ZOOM_ANIM as u32)` 约下一帧，终帧仍 `set_zoom_to(to,current,true)`。
+- `qlr-app/src/app/render.rs`：`on_render_done` 里仅当 `zoom_anim.is_none()` 才 `zoom_preview=false`（补间中的终点预渲染帧不能定成 1:1 裁剪）。
+
+### 验证（1.15.14 debug 日志，同版）
+- 修前 `--wheel 120`：38 条数值 ZOOM / 325ms，Δ 0–2ms 簇 ×3、簇间 19–25ms，16 个重复宽度。
+- 修后：19 条数值 ZOOM / 304ms，Δ 15–20ms（16/17 为主），无簇；首帧 `PAINT bitmap 990x557`，32ms 时 `RENDER gen=2 bitmap 1089x612` 到，此后 17 帧全是 `PAINT bitmap 1089x612`（不再拉伸大图），末 `ZOOM 1.10 -> 1.10 render=1090x613` INFO 后 `RENDER gen=3 ... 33ms`。只有 30ms 前那 1 帧是放大旧图。
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` 503 passed / 0 failed / 17 ignored；`cargo build --release` 过。版本号保持 1.15.14（用户要求不发新版本号）。
+
+## 2026-12-15 · 1.15.14 回退：图片缩放恢复 21:59 同版补丁版（同版，不升版本号）
+
+**用户反馈**（m05176）：「这版还是不太对，主要是图片缩放，就是之前刚修复好抖动的时候，滚轮缩放慢，但是相对流畅，21:59你弄好的那个，其他不用动」
+
+### 最终状态
+- 保留 1.15.14 首轮与同版补丁：winmm `timeSetEvent` 高精度 pacer（`TIME_ONESHOT`，`ZOOM_ANIM_TICK_MS=16`）、`ZOOM_ANIM_MS=320`、`start_zoom_anim` 终点预渲染、`render.rs::on_render_done` 的 `zoom_anim.is_none()` 守卫。
+- 撤回二/三/四轮的：`zoom_animation` 与 `zoom_wheel_limit_percent` 配置及设置项、`wheel_zoom` 的 `zoom_anim.to` 累乘与 `zoom_wheel_limit_target` 上限、`start_zoom_anim` 的 was_active 只改 to、`ZOOM_ANIM_MS=640` / 默认 1.61×。
+- 回归：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` 503 passed / 0 failed / 17 ignored；`cargo build --release` 过。
+- 回退后复测（debug 日志，新 exe，3 次）：单次 `--wheel 120` → 17–18 条数值 ZOOM / 300–318ms，Δ 16–23ms（均值 18.6–18.8），1.00→1.10；与 21:59 原记录 19 条 / 304ms / 15–20ms 同档（系统调度噪声）。
+
+## 2026-12-15 · 1.15.14 补回「图片缩放动画」开关（同版，不升版本号）
+
+**用户反馈**（m05511）：「设置项都不见了，开关需要保留」
+
+- 在 21:59 同版补丁状态上只补回 `Config.zoom_animation: bool`（默认 true，`#[serde(default)]` 使旧配置仍默认开）与 `settings.rs::Row::ZoomAnimation`（高级区「图片缩放动画」开/关，保存写回）；`input.rs::wheel_zoom` 读 `config.zoom_animation`：开走 320ms 补间，关走原来 `for` 的 `set_zoom(factor)` 一格 1.1× 到位。
+- 不恢复：快滚轮 `zoom_anim.to` 累乘、`zoom_wheel_limit_*` 上限、`was_active` 只改 to、640ms/1.61×。`ZOOM_ANIM_MS=320`、`ZOOM_ANIM_TICK_MS=16`。
+- 验证：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` 503 passed / 0 failed / 17 ignored（重跑全绿）；`cargo build --release` 过。真机 debug（4k png）：默认开 → 17 条数值 ZOOM / 319ms / 均值 19.9ms / 1.00→1.10（同 21:59）；`zoom_animation=false` → `WHEEL 进入` 后同一 ms 输出 `ZOOM 1.00 -> 1.10`（无补间），随后 RENDER gen=2 41ms。
+
+## 2026-12-15 · 1.15.14 同版测试版：高频采样插值 + 降滚轮速度（不升版本号）
+
+**用户反馈**（m05706）：「滚轮还是快的有点影响体验，现在做一个测试版，尝试更高频率采样插值，降滚轮速度增加体验」
+
+- 在「21:59 同版补丁 + 图片缩放动画开关」状态上只调参数：`crates/qlr-app/src/app/session.rs` 的 `ZOOM_ANIM_MS` 320→480（一格过渡放慢 1.5 倍）、`ZOOM_ANIM_TICK_MS` 16→8→4（先 8ms 试，再 4ms 定稿）；仍 `TIME_ONESHOT` 一帧一约，不回到 `TIME_PERIODIC`。`input.rs` / `boot.rs` 注释同步。1.1×/档、`zoom_animation` 开关、无快滚轮累积/上限，版本仍 1.15.14。
+- 实测（4K png，单次 `--wheel 120`，debug）：基线 16ms/320ms → 17 条数值 ZOOM / 319ms / 均 19.9ms；8ms/480ms → 28 条 / 475ms / 均 17.6ms；**4ms/480ms → 31 条 / 474ms / 均 15.8ms（复测 30 条 / 478ms / 均 16.5ms）**，min4 max22–23，无 ≥30ms 空档，终点 1.10。帧数 +82%（17→31），帧间隔均值 −20.6%，时长 +49%。
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` 503 passed / 0 failed / 17 ignored；`cargo build --release` 45.61s；`scripts/verify-docsync.ps1` 8 PASS、`verify-layers.ps1` 14 PASS。
+- 同版重打：`dist\qlrust-1.15.14-win64.zip` 21,689,391 B / SHA256 `1F99DF4EE481C72C2C4A57D9EAB387C2595CF0A3C00204B0F94A11640052581D`；zip 内 `qlrust.exe` 4,418,048 B / SHA256 `335283E3DDB3FC6547DE6F0B8795D9196397AB4CAAF23D51FBC56E1CFCADF786`（同 target\release），无 UserData；旧开关版 zip 另存 `target\switch-backup-qlrust-1.15.14.zip`（21,689,394 B / `AD908429…`）。
+
+## 2026-12-15 · 1.15.14 同版测试版：采样频率再倍频到 2ms（不升版本号）
+
+**用户反馈**（m05899）：「采样频率再提高一倍试试」
+
+- `crates/qlr-app/src/app/session.rs` 的 `ZOOM_ANIM_TICK_MS` 4→2（`ZOOM_ANIM_MS` 480 不变）；`input.rs` / `boot.rs` 注释同步。仍是 `TIME_ONESHOT` 一帧一约、1.1×/档、`zoom_animation` 开关，版本仍 1.15.14。
+- 2ms 实测（4K png，单次 `--wheel 120`，debug；两跑）：30 条数值 ZOOM / 481ms / 均 16.6ms / min2 max25；34 条 / 482ms / 均 14.6ms / min2 max26。对 4ms 的 31/474/15.8（复测 30/478/16.5）基本同档，平均只差约 −0.5ms（15.6 vs 16.2），帧数没有翻倍；10ms 以下间隔只 6/11 个，其余仍多为 16–24ms，每帧重绘成本占主导。终点 1.10。
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` 503 passed / 0 failed / 17 ignored；`cargo build --release` 49.60s；`scripts/verify-docsync.ps1` 8 PASS、`verify-layers.ps1` 14 PASS。
+- 同版重打：`dist\qlrust-1.15.14-win64.zip` 21,689,396 B / SHA256 `A5129110061876BEEE665DA02258E64B7812AE9683EDA894BC4193BECE583B0D`；zip 内 `qlrust.exe` 4,418,048 B / SHA256 `38BD806F91CCF8C069389D7CFFE4D9E006B625DEFA59CA4F482927236AA337C0`；4ms 版另存 `target\tick4-backup-qlrust-1.15.14.zip`（21,689,391 B / `1F99DF4E…`）。
+
+## 2026-12-16 · 1.15.13 今晚汇总发布
+
+**用户 m05996**：「可以了，当前结果我很满意。把今晚所有修改包括刚才测试的最终结果，打包起来，发github，版本号为1.15.13,版本说明参考deepseekharness，本地参考github，最后清除多余版本」
+
+- 今晚所有改动统一记为 **1.15.13** 对外发布：1.15.13 七条反馈 + 图片缩放最终态（`ZOOM_ANIM_MS=480` / `ZOOM_ANIM_TICK_MS=2` / `TIME_ONESHOT` 一帧一约 / 终点清晰帧预渲染 / `zoom_animation` 开关默认 true；无快滚轮累积/上限/640ms）。2026-12-15 日志中以「1.15.14」记的条目均为内部试验临时号，从未对外发布。
+- 版本号同步：`Cargo.toml`、`Cargo.lock`（12 条）、`crates/qlr-app/resources/qlrust.rc`、`README.md` 均为 1.15.13。回归：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **503 passed / 0 failed / 17 ignored**；`cargo build --release` 1m06s；`verify-docsync` 8 PASS；`verify-layers` 14 PASS。
+- 正式包（`-WithOptionalPlugins`，与 v1.15.12 一致 7 个 DLL 插件）：`dist\qlrust-1.15.13-win64.zip` **22,027,413 B / SHA256 `BA09ABCC33A542BD1A93AACF8035E086401574C69AAFCE56E392DABD02BDCAB5`**；zip 内 `qlrust.exe` 4,418,048 B / SHA256 `E6187A17A56BECF94C3C4933C6222B8CB9AF51AEB542CC6812098ADF25A4C36C`；无 UserData，`SHA256SUMS.txt` 1242 B。
+- GitHub 发布：提交上 `main`、tag `v1.15.13`、Release 标题 `QLRust 1.15.13`，资产为 zip 与 `SHA256SUMS.txt`；Release 说明按 deepseek-harness 双语格式（中文/English、四类小节、Full Changelog）。历史旧版本目录与 zip 已清除，dist 只保留最终 `qlrust-1.15.13-win64` 及 zip。

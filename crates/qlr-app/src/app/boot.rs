@@ -238,64 +238,72 @@ pub fn run() -> ExitCode {
         effects.backdrop
     );
 
-    let tray_ready = match tray::add(
-        host,
-        TRAY_ID,
-        &format!("{}（右键菜单）", version::banner()),
-        ipc::WM_TRAY_CALLBACK,
-    ) {
-        Ok(()) => {
-            // 图标加成功 ≠ 用户能看见：可能被塞进 `^` 溢出区，或被"隐藏的图标"设置关掉。
-            // 用 Shell_NotifyIconGetRect 问一次 Shell 它在哪儿，写进日志便于排查。
-            match tray::rect(host, TRAY_ID) {
-                Some(r) => log_info!(
-                    SCOPE,
-                    "托盘图标已添加 rect=({},{})-({},{}) 尺寸={}x{}",
-                    r.left,
-                    r.top,
-                    r.right,
-                    r.bottom,
-                    r.right - r.left,
-                    r.bottom - r.top
-                ),
-                None => log_warn!(
-                    SCOPE,
-                    "托盘图标已添加但 Shell 报不出位置（可能被折叠进溢出区，或图标未真正注册）"
-                ),
+    let tray_ready = if config.hide_tray {
+        // 1.15.13：设置里隐藏系统托盘。不往托盘加图标（也没有菜单可点）；
+        // 恢复入口：改 config.json 的 hide_tray=false 重启，或 `qlrust.exe --settings`。
+        log_info!(SCOPE, "已按设置隐藏系统托盘图标（hide_tray=true）");
+        false
+    } else {
+        match tray::add(
+            host,
+            TRAY_ID,
+            &format!("{}（右键菜单）", version::banner()),
+            ipc::WM_TRAY_CALLBACK,
+        ) {
+            Ok(()) => {
+                // 图标加成功 ≠ 用户能看见：可能被塞进 `^` 溢出区，或被"隐藏的图标"设置关掉。
+                // 用 Shell_NotifyIconGetRect 问一次 Shell 它在哪儿，写进日志便于排查。
+                match tray::rect(host, TRAY_ID) {
+                    Some(r) => log_info!(
+                        SCOPE,
+                        "托盘图标已添加 rect=({},{})-({},{}) 尺寸={}x{}",
+                        r.left,
+                        r.top,
+                        r.right,
+                        r.bottom,
+                        r.right - r.left,
+                        r.bottom - r.top
+                    ),
+                    None => log_warn!(
+                        SCOPE,
+                        "托盘图标已添加但 Shell 报不出位置（可能被折叠进溢出区，或图标未真正注册）"
+                    ),
+                }
+                true
             }
-            true
-        }
-        Err(e) => {
-            let code = qlr_platform::to_core(e);
-            log_error!(SCOPE, "托盘图标创建失败（不影响预览）：{}", code);
-            if let Some(level) = integrity::current().filter(|l| l.below_medium()) {
-                log_error!(
-                    SCOPE,
-                    "根因疑似令牌完整性={}：低完整性进程不能向 explorer 加托盘图标（UIPI）。\
+            Err(e) => {
+                let code = qlr_platform::to_core(e);
+                log_error!(SCOPE, "托盘图标创建失败（不影响预览）：{}", code);
+                if let Some(level) = integrity::current().filter(|l| l.below_medium()) {
+                    log_error!(
+                        SCOPE,
+                        "根因疑似令牌完整性={}：低完整性进程不能向 explorer 加托盘图标（UIPI）。\
                      通常是因为 exe 放在受限目录里（例如 DSH 工作目录：文件被打了 \
                      Low Mandatory Level 标签）。把 qlrust.exe 复制到普通目录再运行。",
-                    level.as_str()
-                );
+                        level.as_str()
+                    );
+                }
+                // 托盘失败时程序会静默常驻后台、用户完全找不到入口（也没法退出），
+                // 所以必须显式告知 —— 否则用户只会看到"程序好像没起来"。
+                //
+                // 1.8.3 改：不再单独起线程弹模态 MessageBox。
+                // 老弹框的三个副作用（实测都成立）：
+                // 1. 那条 `std::thread::spawn` 让进程形态变样（线程 7 → 9），
+                //    任何"常驻资源"对比都会被它带偏（上一版 +9 线程 / +46% WS 就是这么来的）；
+                // 2. 模态框会盖住屏幕、只能点"确定"，自动化脚本会被它卡住；
+                // 3. 框关掉之后用户仍然不知道程序还在跑——信息只活在那一次弹窗里。
+                //
+                // 现在改成"日志 + 第一次显示窗口时的顶栏 toast"（见 `notify_tray_failure_once`）：
+                // 无窗口时也能在日志里查到根因和手工退出方式，第一次预览时再用非模态提示说一次。
+                // 仍然只在"用户双击启动"（没有路径、动作是裸 Toggle）时标记，
+                // 命令行/自动化调用不打扰（这条约束从 1.0.x 就有，别去掉）。
+                let bare_launch =
+                    request.path.is_none() && matches!(request.action, Action::Toggle);
+                if bare_launch {
+                    TRAY_FAILURE_NOTICE.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                false
             }
-            // 托盘失败时程序会静默常驻后台、用户完全找不到入口（也没法退出），
-            // 所以必须显式告知 —— 否则用户只会看到"程序好像没起来"。
-            //
-            // 1.8.3 改：不再单独起线程弹模态 MessageBox。
-            // 老弹框的三个副作用（实测都成立）：
-            // 1. 那条 `std::thread::spawn` 让进程形态变样（线程 7 → 9），
-            //    任何"常驻资源"对比都会被它带偏（上一版 +9 线程 / +46% WS 就是这么来的）；
-            // 2. 模态框会盖住屏幕、只能点"确定"，自动化脚本会被它卡住；
-            // 3. 框关掉之后用户仍然不知道程序还在跑——信息只活在那一次弹窗里。
-            //
-            // 现在改成"日志 + 第一次显示窗口时的顶栏 toast"（见 `notify_tray_failure_once`）：
-            // 无窗口时也能在日志里查到根因和手工退出方式，第一次预览时再用非模态提示说一次。
-            // 仍然只在"用户双击启动"（没有路径、动作是裸 Toggle）时标记，
-            // 命令行/自动化调用不打扰（这条约束从 1.0.x 就有，别去掉）。
-            let bare_launch = request.path.is_none() && matches!(request.action, Action::Toggle);
-            if bare_launch {
-                TRAY_FAILURE_NOTICE.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            false
         }
     };
 
@@ -698,12 +706,6 @@ pub(crate) fn on_tray(lparam: LPARAM) {
     };
     match tray::show_menu(host.raw()) {
         tray::menu::SETTINGS => open_settings(),
-        tray::menu::ABOUT => log_info!(
-            SCOPE,
-            "{} — GPL-3.0-or-later，配置目录 {:?}",
-            version::banner(),
-            paths::data_dir()
-        ),
         tray::menu::EXIT => quit(),
         tray::menu::CHECK_UPDATE => {
             if let Some((h, c)) = with_state(|s| (s.host, s.config.clone())) {
@@ -735,6 +737,12 @@ pub(crate) fn on_settings_saved() {
     }
     hotkey::set_bindings(config.hotkeys.packed());
     with_state(|s| s.config = config.clone());
+    // 顶栏「窗口置顶」开关立即生效（1.15.13）：此后只认 config.topmost 这个唯一真源。
+    // 视频始终置顶（libmpv 自绘子窗口的既有行为），不受这个开关影响。
+    if let Some(h) = with_state(|s| s.host) {
+        let video = with_state(|s| s.video.is_some() || s.mpv.is_some()).unwrap_or(false);
+        window::set_topmost(h.raw(), config.topmost || video);
+    }
     // 后端偏好热更新：设置里刚改的「内置/保真」下一次预览就生效。
     backend::apply_config(&config);
     log_info!(SCOPE, "配置已热更新：{}", config.summary());
@@ -1011,6 +1019,11 @@ unsafe extern "system" fn wndproc_body(
                 super::chrome::on_chrome_hover_tick(hwnd);
                 LRESULT(0)
             }
+            // 图片滚轮缩放补间（1.15.13）：每 ZOOM_ANIM_TICK_MS（测试版 2ms）走一帧。
+            WM_TIMER if wparam.0 == TIMER_ZOOM_ANIM => {
+                super::input::zoom_anim_tick(hwnd);
+                LRESULT(0)
+            }
             // 「在其他应用打开」后补置顶（1.15.10）：外部窗可能是置顶窗，
             // 会压到本窗前面；这里再补一次覆盖慢启动的程序。
             WM_TIMER if wparam.0 == TIMER_RETOPMOST => {
@@ -1185,6 +1198,9 @@ unsafe extern "system" fn wndproc_body(
                 let dragging = with_state(|s| s.resize_edges).flatten().unwrap_or_default();
                 let kind = if dragging.any() {
                     dragging.cursor()
+                } else if with_state(|s| s.drag_from.is_some()).unwrap_or(false) {
+                    // 1.15.13：按住拖动窗口位置时用「小手」。
+                    window::CursorKind::Hand
                 } else {
                     over.cursor()
                 };

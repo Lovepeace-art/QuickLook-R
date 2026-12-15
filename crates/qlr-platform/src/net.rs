@@ -87,7 +87,11 @@ unsafe extern "system" {
     ) -> *mut c_void;
 }
 
-const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
+// 系统代理（1.15.13）：WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY(4) 会读系统/IE 的
+// 代理设置（含 WinINet 的 PAC/自动配置），与「设置 → 网络 → 代理」保持一致。
+// 旧值 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY(0) 只看 WinHTTP 自己的静态注册表配置，
+// 不继承浏览器/系统代理——用户开了代理也没用。
+const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
 const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
@@ -152,7 +156,7 @@ pub fn get_string(url: &str, timeout_ms: u32) -> Result<String, String> {
     unsafe {
         let session = WinHttpOpen(
             agent.as_ptr(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             std::ptr::null(),
             std::ptr::null(),
             0,
@@ -269,7 +273,7 @@ pub fn download_to_file_with_progress(
     unsafe {
         let session = WinHttpOpen(
             agent.as_ptr(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             std::ptr::null(),
             std::ptr::null(),
             0,

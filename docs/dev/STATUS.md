@@ -1,6 +1,6 @@
 # 进度（STATUS）
 
-> 更新时间：2026-12-14 · **当前版本 1.15.12（今日反馈五连修：顶栏白边 / Excel 最后一列 / 大 Excel / 图片清晰度 / PDF 首页彩色图标）**：视频预览走内嵌 libmpv（`vo=gpu-next` / d3d11va），随包 `libmpv-2.dll` 33.7MB；历史版本号 1.16–1.20 已全部撤回并清理。回归：`cargo test --workspace` 502 passed / 0 failed / 17 ignored；`scripts/verify-media.ps1` 16 PASS。视频 UI 已修（2026-12-12）：进度条收成 12px 贴底深灰轨道、无文字；滚轮缩放改整窗重绘（`WM_SIZE` + `video_zoom` 同步 mpv surface 后 `repaint`）消除顶栏重影；mpv 视频禁止 52px 音频条叠画；画面黑底铺满无白边。视频交互四项（2026-12-12 下午）：播完自动收起、点画面可获得焦点、空格在选中项变化时切换视频、mpv 定时只刷进度条（CPU 1.3% / 内存 112MB）。**× 后空格（2026-12-12 深夜）**：`current_selection()` 严格化（只认真实选区 + 焦点项），新增 `current_selection_for_hotkey()` 仅空格专用、`LAST_SELECTION` 5 分钟且同 `root_key` 窗口才兜底——真机清空选区后仍 `source=remembered` 重开同一视频，跟随线程不再赖旧文件。**视频只走 libmpv（2026-12-12 深夜）**：删除 MF 回退，缺 `libmpv-2.dll` 时明确报错而不是降级到 MF（MF 会产生音画不同步/快进异常/首帧慢/渲染失真）。**空格不再跨窗口抢选区（2026-12-13）**：`current_selection()` 只认前台窗口自己的选区，枚举其它 browser 的兜底只留给 `current_selection_for_hotkey()`（空格热键）——预览图片时按空格不再跳到另一个资源管理器窗口里选中的视频。**1.15.10（2026-12-13）**：浮层顶栏补画修复图片/PDF 在自动隐藏下顶栏消失；「在其他应用打开」后即时 + 延时补置顶。**本地未提交修复（2026-12-13）**：开启自动隐藏顶栏后，图片→锁→关闭被锁窗→再打开顶栏永久不显示——`pin_current()` 新建的空驱动窗漏挂 `TIMER_CHROME`；补挂后真进程 E2E 5 PASS / 0 FAIL（移除该行对照组 4 PASS / 1 FAIL）。同批完成 README 全面改写与 5 项质量优化（详见 LOG/HANDOFF），均为本地未提交改动。
+> 更新时间：2026-12-15 · **当前版本 1.15.13（2026-12-15 晚全部改动汇总发布：七条反馈 + 图片缩放 480ms 平滑动画 / 2ms 高采样 / 动画开关）**：视频预览走内嵌 libmpv（`vo=gpu-next` / d3d11va），随包 `libmpv-2.dll` 33.7MB；历史版本号 1.16–1.20 已全部撤回并清理。回归：`cargo test --workspace` 503 passed / 0 failed / 17 ignored；`scripts/verify-media.ps1` 16 PASS。视频 UI 已修（2026-12-12）：进度条收成 12px 贴底深灰轨道、无文字；滚轮缩放改整窗重绘（`WM_SIZE` + `video_zoom` 同步 mpv surface 后 `repaint`）消除顶栏重影；mpv 视频禁止 52px 音频条叠画；画面黑底铺满无白边。视频交互四项（2026-12-12 下午）：播完自动收起、点画面可获得焦点、空格在选中项变化时切换视频、mpv 定时只刷进度条（CPU 1.3% / 内存 112MB）。**× 后空格（2026-12-12 深夜）**：`current_selection()` 严格化（只认真实选区 + 焦点项），新增 `current_selection_for_hotkey()` 仅空格专用、`LAST_SELECTION` 5 分钟且同 `root_key` 窗口才兜底——真机清空选区后仍 `source=remembered` 重开同一视频，跟随线程不再赖旧文件。**视频只走 libmpv（2026-12-12 深夜）**：删除 MF 回退，缺 `libmpv-2.dll` 时明确报错而不是降级到 MF（MF 会产生音画不同步/快进异常/首帧慢/渲染失真）。**空格不再跨窗口抢选区（2026-12-13）**：`current_selection()` 只认前台窗口自己的选区，枚举其它 browser 的兜底只留给 `current_selection_for_hotkey()`（空格热键）——预览图片时按空格不再跳到另一个资源管理器窗口里选中的视频。**1.15.10（2026-12-13）**：浮层顶栏补画修复图片/PDF 在自动隐藏下顶栏消失；「在其他应用打开」后即时 + 延时补置顶。**本地未提交修复（2026-12-13）**：开启自动隐藏顶栏后，图片→锁→关闭被锁窗→再打开顶栏永久不显示——`pin_current()` 新建的空驱动窗漏挂 `TIMER_CHROME`；补挂后真进程 E2E 5 PASS / 0 FAIL（移除该行对照组 4 PASS / 1 FAIL）。同批完成 README 全面改写与 5 项质量优化（详见 LOG/HANDOFF），均为本地未提交改动。
 
 ## 1. 一句话
 
@@ -1523,3 +1523,30 @@ PDF 每次预览把全文件读 3 遍、md/html 全文排版、锁中毒三套�
 - 用户微信 5 条已处理 5 条：**顶栏白边**（auto-hide 时 layout 仍扣 30px → 新增 `app::content_rect`/`chrome_inset` 替换 app 内 16 处 + text/pdf/sheet 补 `repaint_chrome_overlay`）；**Excel 最后一列**（`sheet_autofit` 的 MAX_COL_W/MAX_ROW_H 改 `dpi::cpx(...)`）；**大 Excel 64MB 上限**（`parse_worksheet_stream` 流式 + 512MB；on_render_done Err 清 pages）；**图片糊/超长图**（`box_is_distorted` 整盒出帧 + JPEG 档位放大循环）；**PDF 首页彩色图标缺失**（签名 Widget 的 AP 外观要 `FPDF_FFLDraw`，`pdf.rs` 动态加载 `FPDFDOC_InitFormFillEnvironment`/`FPDF_FFLDraw`）。
 - **PDF 信息渲染不完全** 已定位并修复（用户 21:40 给的 `光明致优DHA鲜牛奶195ml (1).pdf`）：顶部 CMA/ilac-MRA/CNAS 等彩色 logo 在 /Annots 的签名 Widget AP 外观里，`FPDF_RenderPageBitmap(FPDF_ANNOT)` 不画；修后饱和像素 659→12568（参考 18872），顶 0→7121（参考 7165）；`cargo test -p qlr-render` 189 passed / 10 ignored。
 - 回归：fmt/clippy 0；`cargo test --workspace -- --skip minidump_of_ourselves_is_written` → 502 passed / 0 failed / 17 ignored（不 skip 该 flaky 会偶发 panic）。改动 21 files / +703 −47，commit `8a0b7d6`，已 push 并发布 GitHub Release v1.15.12。
+
+## 2026-12-15 · 七条反馈（1.15.13）
+
+- 用户微信 7 条：① 更新走系统代理（`net.rs` 两处 `WinHttpOpen` 改 `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY=4`）；② 删托盘「关于」`menu::ABOUT`+`on_tray` 分支，检查更新保留；③ `Config.hide_tray` + 设置项 `Row::HideTray`（「更新与启动」里，说明恢复路径）+ `boot.rs` hide 时跳过 `tray::add`；更新脚本 `robocopy /E` 非 `/MIR`，补测试断言保留 UserData；④ UI 只落缩放补间（其余评估后不做）；⑤ 图片滚轮缩放 140ms ease-out cubic 补间（`TIMER_ZOOM_ANIM=0x7d`、`ZoomAnim`、`zoom_anim_tick`，其它 Kind 不变）；⑥ `CursorKind::Hand` + WM_SETCURSOR 的 `drag_from` 分支 + on_drag_start set_cursor，缩放箭头长测已过；⑦ `on_settings_saved` 立即 `set_topmost(config.topmost||video)`、`open_external` 的 `wanted` 改 config.topmost 而非 is_topmost。
+- 回归：fmt/clippy 0；`cargo test --workspace` → **503 passed / 0 failed / 17 ignored**；`cargo build --release` 待跑。未提交（本机无 git.exe）。
+
+## 2026-12-15 · 图片缩放丝滑优化（1.15.14）
+
+- 对照系统 Photos：88%→80% 约 0.43s、约 18 个变化帧（~40fps）、ease-out；1.15.13 的 140ms 补间只有 5 帧、20–31ms。`video.rs` 用 winmm `timeSetEvent` 做高精度 pacer，`session.rs` 的 `ZOOM_ANIM_MS` 140→320、`ZOOM_ANIM_TICK_MS=8`，`start_zoom_anim` 预渲染终点帧。实测 40 条 ZOOM / 312ms / 6–10ms。
+- 同版补丁（糊+抖，不升版本号）：`render.rs::on_render_done` 仅 `zoom_anim.is_none()` 才清 `zoom_preview`；`video.rs` 的 pacer 改 `TIME_ONESHOT`、tick 8→16ms。修后 19 条 / 304ms / Δ15–20ms。
+- 用户最终选定回到 21:59 同版补丁状态：二轮「快滚轮累积」、三轮「快滚轮上限三档」、四轮「640ms / 1.61×」均已撤回；回归 `cargo test --workspace` → 503 passed / 0 failed / 17 ignored。
+- 其后按用户 m05511 只补回「图片缩放动画」开关：`Config.zoom_animation` 默认 true + `settings.rs::Row::ZoomAnimation`（高级区「图片缩放动画」开/关，关时 `wheel_zoom` 一步 1.1×）；320ms 补间不变。实测默认 17 条 / 319ms，关闭一帧 1.00→1.10。
+
+## 2026-12-15 · 图片缩放高频采样降速测试版（1.15.14 同版，不升版本号）
+
+- 用户 m05706：「滚轮还是快的有点影响体验，现在做一个测试版，尝试更高频率采样插值，降滚轮速度增加体验」。在 21:59 同版补丁 + 动画开关上只调 `session.rs`：`ZOOM_ANIM_MS` 320→480、`ZOOM_ANIM_TICK_MS` 16→8→4（最终 4ms）；TIME_ONESHOT 与其它都不动。
+- 4K png 单次 `--wheel 120`：基线 17 条 / 319ms / 均 19.9ms → 8ms 28 条 / 475ms / 17.6ms → 4ms 31 条 / 474ms / 15.8ms（复测 30 / 478 / 16.5），终点 1.10。测试版，非终选；改回 `320/16` 即回 21:59 状态。
+
+## 2026-12-15 · 图片缩放采样频率再倍频到 2ms 测试版（1.15.14 同版）
+
+- 用户 m05899「采样频率再提高一倍试试」：`ZOOM_ANIM_TICK_MS` 4→2（`ZOOM_ANIM_MS` 480 不动）。4K png 单次 `--wheel 120`：30 条 / 481ms / 均 16.6ms；34 条 / 482ms / 均 14.6ms（min2 max25–26）。相比 4ms 的 31/474/15.8、30/478/16.5 基本同档，没翻倍；每帧重绘成本占主导。
+
+## 2026-12-16 · 1.15.13 今晚汇总发布（最终）
+
+- 今晚七条反馈 + 图片缩放最终态统一为 **1.15.13** 对外发布（同日内部试验的 1.15.14 临时号并入本版）。最终参数：`ZOOM_ANIM_MS=480`、`ZOOM_ANIM_TICK_MS=2`、TIME_ONESHOT、终点预渲染、`zoom_animation` 开关默认开；无快滚轮累积/上限/640ms。
+- 回归：fmt/clippy 0；cargo test --workspace 503 passed / 0 failed / 17 ignored；cargo build --release 1m06s；verify-docsync 8 PASS / verify-layers 14 PASS。
+- 发布：GitHub Release v1.15.13（zip 22,027,413 B / SHA256 `BA09ABCC…`），zip 内 exe 4,418,048 B / `E6187A17…`；`dist` 旧版本已清理，只保留这一版。
