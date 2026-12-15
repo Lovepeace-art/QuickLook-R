@@ -4,19 +4,18 @@
 
 ## 1.15.13（2026-12-16）— 今晚汇总：七条反馈 + 图片缩放平滑动画
 
-完整双语版见 GitHub Release 与 `dist/RELEASE_NOTES.md`。今晚的改动：
+本次更新汇总今晚的反馈修复与图片缩放体验优化。
 
-- **自动更新走系统代理**：`net.rs` 的 `get_string` / `download_to_file_with_progress` 两处 `WinHttpOpen` 由 `WINHTTP_ACCESS_TYPE_DEFAULT_PROXY` 改传 `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`（4），跟随系统代理/PAC。
-- **删托盘「关于」**：删 `tray::menu::ABOUT` 及其菜单项、`boot.rs::on_tray` 分支；「检查更新…」保留。
-- **隐藏系统托盘**：新增 `Config.hide_tray`（默认 false）+「更新与启动」区设置项，写明恢复路径（`hide_tray=false` 重启或 `qlrust.exe --settings`）；`hide_tray=true` 时启动跳过 `tray::add` 且不误报托盘失败。
-- **更新保留 UserData**：`UPDATE_SCRIPT` 的 robocopy 用 `/E` 非 `/MIR`（显式 `/XF SHA256SUMS.txt`），单测断言 `/E`、无 `/MIR`、`UserData`。
-- **取消置顶仍置顶（用其他应用打开后）**：`on_settings_saved` 立即把 `config.topmost||video` 应用到宿主窗；`chrome::open_external` 改按 `config.topmost||video` 判断 wanted，不再看当前 `is_topmost`。视频仍始终置顶。
-- **拖动窗口手形光标**：`CursorKind::Hand`（`IDC_HAND`）+ `WM_SETCURSOR` 的 `drag_from.is_some()` 分支 + `on_drag_start` 设手形；四向/四角改大小箭头复核正常。
-- **图片滚轮缩放动画**：`ZOOM_ANIM_MS=480`、`ZOOM_ANIM_TICK_MS=2`，winmm `timeSetEvent(TIME_ONESHOT)` 一帧一约，480ms ease-out cubic 补间；补间开始预渲染终点清晰帧，`on_render_done` 仅在 `zoom_anim.is_none()` 时清 `zoom_preview`，`set_zoom_to(render=true)`/重新显示清旧动画；`timeSetEvent` 失败则退回一步到位。只影响图片滚轮，其它 Kind 不变。4K PNG 单次 `--wheel 120` 实测 30–34 条 ZOOM / 481–482ms / 均 14.6–16.6ms（4ms 版 30–31 条 / 474–478ms / 15.8–16.5ms）。
-- **「图片缩放动画」设置**（高级区）：默认开 = 480ms 平滑过渡，关 = 1.1× 一格一步到位、无补间；旧配置缺字段 `#[serde(default)]` 按开；改后即时生效。
-- **UI 优化取舍**：仅落地上述滚轮动效；顶栏 hover、设置搜索已有不重复；深色模式/窗口淡入因成本与冷启动延迟不做（无相关代码改动）。
-- **其他**：新增 `Config.hide_tray` / `Config.zoom_animation` 默认值；版本统一 1.15.13（Cargo.toml / Cargo.lock / qlrust.rc / README）；今晚文档里的「1.15.14」是内部临时号，对外统一 1.15.13。未采用并已回退：快滚轮累乘、1.61×/1.41× 上限、`zoom_wheel_limit_percent`、640ms 步长。包 7 个 DLL 插件；zip 22,027,413 B，SHA256 `BA09ABCC…DCAB5`，exe SHA256 `E6187A17…C36C`。
-- 验证：`cargo fmt --all -- --check` 0、`cargo clippy --all-targets -- -D warnings` 0、`cargo test --workspace` 503 passed / 0 failed / 17 ignored、`verify-docsync` 8 PASS、`verify-layers` 14 PASS。
+- 新增「图片缩放动画」设置：默认开启，图片滚轮缩放以 480ms 平滑过渡；关闭后每档 1.1× 一步到位。
+- 新增「隐藏系统托盘」设置：隐藏托盘图标，并说明恢复方式（设置 `hide_tray=false` 重启，或运行 `qlrust.exe --settings`）。
+- 拖动预览窗口位置时，鼠标指针改为手形。
+- 重做图片滚轮缩放动画：480ms 平滑补间、2ms 高精度采样，并预渲染终点清晰帧，消除画面模糊与抖动；每档仍为 1.1×，只影响图片。
+- 自动更新改用系统代理，不再绕过系统代理设置。
+- 删除托盘中失效的「关于」项，保留「检查更新…」。
+- 修复取消「窗口置顶」后，用其他应用打开仍保持置顶的问题。
+- 更新时保留 `UserData` 用户配置；隐藏系统托盘后不再误报托盘失败。
+- 版本号统一为 1.15.13；今晚文档中的 1.15.14 是内部试验临时号，从未对外发布。发布包附带全部 7 个 DLL 插件；旧版本产物已清理。
+- 同步更新 LOG / STATUS / HANDOFF / CONVENTIONS 与 CHANGELOG。
 ## 1.15.11（2026-12-13）— 质量优化 + 移除放大镜 + 自动更新体验修复
 
 用户反馈「检查更新还是下载到文件夹里，没有自动覆盖」。按本机 `UserData\logs\app.log` 实跑日志排查，
