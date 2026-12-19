@@ -141,7 +141,9 @@ impl PreviewBackend for ArchiveBackend {
         1
     }
     fn can_handle(&self, path: &Path, _kind: format::Kind) -> bool {
-        is_archive(path)
+        // 文件夹和压缩包共用一层列表视图（1.15.15：我们的 `Kind::Folder`）。
+        // `is_folder` 已经挡掉盘符根（`C:\`）：那种"目录"给不出有用信息，还容易卡。
+        is_archive(path) || is_folder(path)
     }
     fn surface(&self, _kind: format::Kind) -> Surface {
         Surface::List
@@ -351,6 +353,10 @@ pub(crate) fn resolve(path: &Path, kind: format::Kind) -> Option<&'static dyn Pr
     // 里只有纯文本），也仍应走目录列表/解析失败提示，而不是退化成文本预览。
     // 这条必须排在按 `Kind` 判定的后端前面，等价于旧逻辑里 `archive` 先于渲染分支。
     if is_archive(path) {
+        return Some(&ARCHIVE);
+    }
+    // 文件夹（1.15.15）：和压缩包同一层列表视图，只读一层、点开才往下读。
+    if is_folder(path) {
         return Some(&ARCHIVE);
     }
     // 「保真」偏好：用户按格式显式要求走系统处理器时，让 Shell 抢在 Native 前。

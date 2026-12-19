@@ -1,6 +1,22 @@
-//! 压缩包列表视图：目录树构建 / 展平 / 排序、行度量、命中、滚动、绘制入口。
+//! 列表视图（压缩包 + 文件夹，1.7.3 / 1.15.15）：目录树构建 / 展平 / 排序、
+//! 行度量、命中、滚动、绘制入口。
+//!
+//! 两者共用同一套行/滚动/命中/绘制代码，只有"树怎么长出来"不同：
+//! - 压缩包（[`ListKind::Zip`]）：打开时一次性把中央目录展成整棵树，目录默认全展开；
+//! - 文件夹（[`ListKind::Folder`]）：**懒加载** —— 打开只读一层，用户点开某个目录时
+//!   才去读它的下一层（`qlr_platform::folder::list`）。原版 FolderViewer 是后台整树递归 +
+//!   进度条，我们刻意不走那条路：预览窗该是"按下空格就有东西看"，不是等一个进度条。
 
 use super::*;
+
+/// 这套列表装的是什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListKind {
+    /// zip/cbz/jar/war：整棵目录树一次建好，默认全展开。
+    Zip,
+    /// 真实文件夹：读一层，点开才往下读。
+    Folder,
+}
 
 /// 目录树里的一个节点（目录或文件）。兄弟顺序在打开时就排好，绘制时只做一次整型 DFS。
 pub(crate) struct ArchiveNode {
@@ -14,6 +30,10 @@ pub(crate) struct ArchiveNode {
     pub(crate) time: String,
     /// 是否展开（只有目录有意义）。
     pub(crate) expanded: bool,
+    /// 子节点是否已经读过（文件夹视图的懒加载标记；压缩包恒为 true）。
+    pub(crate) loaded: bool,
+    /// 父节点下标（文件夹视图靠它拼出绝对路径；压缩包也顺手记上，便于日志/调试）。
+    pub(crate) parent: Option<usize>,
     /// 子节点下标（打开时就排好序：目录在前，同类按名字小写排序）。
     pub(crate) children: Vec<usize>,
 }
@@ -24,6 +44,8 @@ pub(crate) struct ArchiveNode {
 /// 每帧毫秒级；预建树之后展平只是一次整型 DFS（几千条目也只是一趟数组遍历）。
 pub(crate) struct ArchiveView {
     pub(crate) path: std::path::PathBuf,
+    /// 装的是压缩包还是文件夹。
+    pub(crate) kind: ListKind,
     pub(crate) nodes: Vec<ArchiveNode>,
     /// 根的直接子节点。
     pub(crate) roots: Vec<usize>,
@@ -31,6 +53,8 @@ pub(crate) struct ArchiveView {
     pub(crate) scroll: usize,
     /// 选中的**节点下标**（不是行号：折叠/展开后行号会变，节点不会）。
     pub(crate) selected: Option<usize>,
+    /// 本层被截断过（单层条目超过 `folder::MAX_ENTRIES`），底栏要能说清"这里没显示全"。
+    pub(crate) truncated: bool,
 }
 
 pub(crate) static ARCHIVE: OnceLock<Mutex<Option<ArchiveView>>> = OnceLock::new();
@@ -50,8 +74,19 @@ pub(crate) fn is_archive(path: &Path) -> bool {
     )
 }
 
-/// 打开压缩包并建目录树（默认全展开）。失败返回 false，调用方退回文本/插件通道。
+/// 是不是"文件夹预览"该接的路径。
+///
+/// 盘符根（`C:\`）**不接**：和原版 FolderViewer 一致（`Path.GetPathRoot(path) == path` 时返回 false）。
+/// 读盘符根是"十万项 + 全是系统目录"的最坏情况，预览窗给不出有用信息，还容易卡住。
+pub(crate) fn is_folder(path: &Path) -> bool {
+    path.is_dir() && path.parent().is_some()
+}
+
+/// 打开压缩包 / 文件夹并建目录树。失败返回 false，调用方退回"不支持"（响一声收起）。
 pub(crate) fn open_archive_view(path: &Path) -> bool {
+    if path.is_dir() {
+        return open_folder_view(path);
+    }
     let Ok(parsed) = qlr_render::archive::open(path) else {
         log_warn!(SCOPE, "压缩包解析失败：{}", path.display());
         return false;
@@ -68,12 +103,143 @@ pub(crate) fn open_archive_view(path: &Path) -> bool {
     if let Ok(mut slot) = archive_slot().lock() {
         *slot = Some(ArchiveView {
             path: path.to_path_buf(),
+            kind: ListKind::Zip,
             nodes,
             roots,
             scroll: 0,
             selected: None,
+            truncated: false,
         });
     }
+    true
+}
+
+/// 打开文件夹：只读**一层**，目录节点标 `loaded = false`，等用户点开再读。
+fn open_folder_view(path: &Path) -> bool {
+    let Ok(listing) = qlr_platform::folder::list(path) else {
+        log_warn!(SCOPE, "文件夹读不到：{}", path.display());
+        return false;
+    };
+    let (nodes, roots) = folder_nodes(&listing.entries, None);
+    log_info!(
+        SCOPE,
+        "FOLDER {} 个文件夹 · {} 个文件 · 本层 {}（顶层 {} 行{}）",
+        listing.dirs,
+        listing.files,
+        human_size(listing.bytes),
+        roots.len(),
+        if listing.truncated {
+            "，已截断"
+        } else {
+            ""
+        }
+    );
+    if let Ok(mut slot) = archive_slot().lock() {
+        *slot = Some(ArchiveView {
+            path: path.to_path_buf(),
+            kind: ListKind::Folder,
+            nodes,
+            roots,
+            scroll: 0,
+            selected: None,
+            truncated: listing.truncated,
+        });
+    }
+    true
+}
+
+/// 把一层目录条目变成节点（`parent` 给"展开子目录"用；顶层是 `None`）。
+///
+/// 排序在 `qlr_platform::folder::list` 里已经做过（文件夹在前、名字大小写不敏感），
+/// 这里不再排一遍。
+pub(crate) fn folder_nodes(
+    entries: &[qlr_platform::folder::Entry],
+    parent: Option<usize>,
+) -> (Vec<ArchiveNode>, Vec<usize>) {
+    let mut nodes = Vec::with_capacity(entries.len());
+    let mut ids = Vec::with_capacity(entries.len());
+    for entry in entries {
+        ids.push(nodes.len());
+        nodes.push(ArchiveNode {
+            name: entry.name.clone(),
+            is_dir: entry.is_dir,
+            size: entry.size,
+            time: entry.time.clone(),
+            // 文件夹默认收起：预览窗先把"这一层有什么"摊开，用户再按需往下钻。
+            expanded: false,
+            loaded: false,
+            parent,
+            children: Vec::new(),
+        });
+    }
+    (nodes, ids)
+}
+
+/// 节点在磁盘上的绝对路径（文件夹视图用；压缩包节点别调它，那路径不存在）。
+///
+/// 靠 `parent` 链往上走到顶，再把名字按顺序拼到 `view.path` 后面 —— 不用给每个节点
+/// 存一份 `PathBuf`：一万个条目就是一万条重复前缀。
+pub(crate) fn node_path(view: &ArchiveView, node: usize) -> Option<std::path::PathBuf> {
+    let mut chain: Vec<&str> = Vec::new();
+    let mut cur = Some(node);
+    // 越深链越长，但目录深度不可能有一万个；上限只为防"parent 环"（不该存在）把界面卡死。
+    while let Some(id) = cur {
+        if chain.len() > 256 {
+            return None;
+        }
+        let n = view.nodes.get(id)?;
+        chain.push(n.name.as_str());
+        cur = n.parent;
+    }
+    chain.reverse();
+    let mut path = view.path.clone();
+    for name in chain {
+        path.push(name);
+    }
+    Some(path)
+}
+
+/// 读目录节点的下一层（文件夹视图的懒加载）。
+///
+/// 返回 `true` = 确实读过了（`loaded` 已置位）。读失败只记日志、保持"未加载"，
+/// 用户再点一次还会重试 —— 网络盘掉线时不至于把节点永久钉死成"空"。
+///
+/// 注意：**在持锁状态下调用**（`archive_click` 里），所以这里只做文件 IO，
+/// 绝不碰窗口/COM（见 AGENTS 5.1）。
+pub(crate) fn load_folder_children(view: &mut ArchiveView, node: usize) -> bool {
+    if view.nodes.get(node).is_none_or(|n| n.loaded) {
+        return false;
+    }
+    let Some(dir) = node_path(view, node) else {
+        return false;
+    };
+    let listed = qlr_platform::folder::list(&dir);
+    let listing = match listed {
+        Ok(listing) => listing,
+        Err(e) => {
+            log_warn!(SCOPE, "子目录读不到（{}）：{e}", dir.display());
+            return false;
+        }
+    };
+    let base = view.nodes.len();
+    let (kids, ids) = folder_nodes(&listing.entries, Some(node));
+    view.nodes.extend(kids);
+    // 下标是"相对本层"的，平移到全局下标（`nodes` 是追加的，`base` 就是偏移）。
+    let shifted: Vec<usize> = ids.into_iter().map(|i| i + base).collect();
+    let n = &mut view.nodes[node];
+    n.children = shifted;
+    n.loaded = true;
+    if listing.truncated {
+        view.truncated = true;
+    }
+    log_debug!(
+        SCOPE,
+        "FOLDER 展开 {}：{} 个文件夹 · {} 个文件（本层 {}）",
+        dir.display(),
+        listing.dirs,
+        listing.files,
+        human_size(listing.bytes)
+    );
     true
 }
 
@@ -108,12 +274,17 @@ pub(crate) fn build_archive_tree(
             size: entry.size,
             time: entry.time.clone(),
             expanded: false,
+            loaded: true,
+            parent: None,
             children: Vec::new(),
         });
         match path.rsplit_once('/') {
             Some((parent, _)) if !parent.is_empty() => {
                 match ensure_archive_dir(parent, "", &mut nodes, &mut roots, &mut dirs) {
-                    Some(pid) => nodes[pid].children.push(id),
+                    Some(pid) => {
+                        nodes[id].parent = Some(pid);
+                        nodes[pid].children.push(id);
+                    }
                     None => roots.push(id),
                 }
             }
@@ -158,12 +329,15 @@ pub(crate) fn ensure_archive_dir(
         size: 0,
         time: time.to_string(),
         expanded: true,
+        loaded: true,
+        parent: None,
         children: Vec::new(),
     });
     dirs.insert(full.to_string(), id);
     match parent {
         Some(parent) => {
             if let Some(pid) = ensure_archive_dir(parent, "", nodes, roots, dirs) {
+                nodes[id].parent = Some(pid);
                 nodes[pid].children.push(id);
             } else {
                 roots.push(id);
@@ -250,7 +424,9 @@ pub(crate) fn archive_rows() -> Vec<ArchiveRow> {
                 depth,
                 is_dir: entry.is_dir,
                 expanded: entry.expanded,
-                name: if entry.is_dir {
+                // 压缩包沿用 "dir/" 的老观感；文件夹不补斜杠 —— 资源管理器就不补，
+                // 而且文件夹行将来要带图标，`名字/` 看着像路径不像条目。
+                name: if entry.is_dir && view.kind == ListKind::Zip {
                     format!("{}/", entry.name)
                 } else {
                     entry.name.clone()
@@ -308,6 +484,17 @@ pub(crate) fn archive_click(hwnd: HWND, lparam: LPARAM) -> bool {
     view.selected = Some(node);
     let (name, is_dir) = (view.nodes[node].name.clone(), view.nodes[node].is_dir);
     if is_dir {
+        // 文件夹视图：展开前先把这一层读出来（懒加载）。读失败就保持收起，
+        // 只把这次点击吃掉 —— 不然后面会当成拖窗口，用户点一下目录窗口就跑了。
+        if view.kind == ListKind::Folder
+            && !view.nodes[node].expanded
+            && !view.nodes[node].loaded
+            && !load_folder_children(view, node)
+        {
+            drop(slot);
+            window::invalidate(hwnd);
+            return true;
+        }
         view.nodes[node].expanded = !view.nodes[node].expanded;
     }
     // 折叠之后行数变少，滚动位置可能越界：按"一屏几行"重新夹一次。

@@ -1093,3 +1093,99 @@ fn gpu_bitmap_layer_only_for_raster_image() {
     assert!(!uses_gpu_bitmap_layer(format::Kind::Video));
     assert!(!uses_gpu_bitmap_layer(format::Kind::Text));
 }
+
+// ---------- 文件夹列表视图（1.15.15） ----------
+
+/// 夹具目录放 `target/`（本机 DSH 给工作区内 exe 打了 Low 完整性标签，`%TEMP%` 写不进）。
+fn scratch_dir(tag: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/qlrust-folder-app-test")
+        .join(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("建夹具目录");
+    dir
+}
+
+/// 打开只摊开一层（懒加载）；点开子目录才读下一层，且重复展开不重复追加。
+#[test]
+fn folder_view_lists_one_layer_and_loads_on_demand() {
+    let dir = scratch_dir("lazy");
+    std::fs::create_dir_all(dir.join("sub").join("deep")).unwrap();
+    std::fs::write(dir.join("a.txt"), b"12345").unwrap();
+    std::fs::write(dir.join("sub").join("deep").join("x.txt"), b"xx").unwrap();
+    std::fs::write(dir.join("sub").join("b.txt"), b"hello").unwrap();
+
+    let listing = qlr_platform::folder::list(&dir).expect("列目录");
+    let (nodes, roots) = folder_nodes(&listing.entries, None);
+    // 顶层只有 "sub" 和 "a.txt"：子目录里的东西一个都不能出现。
+    assert_eq!(
+        flat_names(&nodes, &roots),
+        vec![("sub".to_string(), 0), ("a.txt".to_string(), 0)]
+    );
+    let mut view = ArchiveView {
+        path: dir.clone(),
+        kind: ListKind::Folder,
+        nodes,
+        roots,
+        scroll: 0,
+        selected: None,
+        truncated: false,
+    };
+    let sub = view.roots[0];
+    assert!(!view.nodes[sub].loaded, "顶层目录打开时都还没加载");
+    assert_eq!(node_path(&view, sub), Some(dir.join("sub")));
+
+    assert!(load_folder_children(&mut view, sub), "第一次展开要读盘");
+    view.nodes[sub].expanded = true;
+    let names = flat_names(&view.nodes, &view.roots);
+    assert!(names.contains(&("deep".to_string(), 1)));
+    assert!(names.contains(&("b.txt".to_string(), 1)));
+    assert_eq!(names.len(), 4, "{names:?}");
+
+    // 二层目录的绝对路径靠 parent 链拼出来。
+    let deep = *view.nodes[sub].children.first().expect("有子目录");
+    assert_eq!(node_path(&view, deep), Some(dir.join("sub").join("deep")));
+
+    // 已加载过的节点、以及文件节点都不该再读盘。
+    assert!(!load_folder_children(&mut view, sub));
+    assert_eq!(view.nodes.len(), 4, "重复展开不能追加重复行");
+    let file = *view.nodes[sub]
+        .children
+        .iter()
+        .find(|id| !view.nodes[**id].is_dir)
+        .expect("有子文件");
+    assert!(!load_folder_children(&mut view, file));
+}
+
+/// 盘符根不接管（和原版 FolderViewer 的 `GetPathRoot(path) == path` 一致）。
+#[test]
+fn folder_view_skips_drive_roots() {
+    assert!(!is_folder(Path::new(r"C:\")), "盘符根不该开列表预览");
+    let dir = scratch_dir("roots");
+    assert!(is_folder(&dir), "普通目录要接管");
+    assert!(!is_folder(&dir.join("nope.txt")), "文件不是文件夹");
+}
+
+/// 文件夹行不补 `/`（资源管理器就不补），压缩包保持老观感。
+#[test]
+fn folder_rows_do_not_append_slash() {
+    let dir = scratch_dir("rows");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("f.txt"), b"x").unwrap();
+    let listing = qlr_platform::folder::list(&dir).expect("列目录");
+    let (nodes, roots) = folder_nodes(&listing.entries, None);
+    let view = ArchiveView {
+        path: dir.clone(),
+        kind: ListKind::Folder,
+        nodes,
+        roots,
+        scroll: 0,
+        selected: None,
+        truncated: false,
+    };
+    // 直接用 `archive_rows` 的口径不安全（它读全局槽），这里按同一规则断言节点名。
+    let sub = view.roots[0];
+    assert!(view.nodes[sub].is_dir);
+    assert_eq!(view.nodes[sub].name, "sub");
+    assert_eq!(view.nodes[sub].size, 0, "文件夹不显示体积");
+}

@@ -558,8 +558,14 @@ mod tests {
         assert!(viewer_for(Kind::Presentation).is_some());
         // 八类之外必须返回 None（壳层据此出"暂未支持"提示）
         assert!(viewer_for(Kind::Unsupported).is_none());
-        // `format::KINDS` 里的每一类都必须有渲染器（否则壳层会开窗然后报"暂不支持"）
+        // `format::KINDS` 里的每一类都必须有渲染器（否则壳层会开窗然后报"暂不支持"）。
+        // 唯一例外是 `Folder`：它由 `qlr-app` 的列表视图直接接管，压根不经过这里
+        // （1.15.15 起 `qlr-app::backend::resolve` 在按 Kind 判定之前就把它分给 Archive）。
         for k in format::KINDS {
+            if *k == Kind::Folder {
+                assert!(viewer_for(*k).is_none(), "文件夹不该有渲染器");
+                continue;
+            }
             assert!(is_supported(*k), "{k} 没有渲染器但被登记为内置格式");
         }
     }
