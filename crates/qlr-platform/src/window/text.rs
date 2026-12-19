@@ -645,22 +645,38 @@ pub fn paint_list_with_footer(
                 let indent = content.left + 16 + (row.depth as i32) * 16;
                 // 折叠标记只用几何符号（▾ / ▸）：GDI 的 `DrawTextW` 不做字体回退，
                 // 📁/📄 这类彩色 emoji 会被画成豆腐块（1.7.3 实测截图）。
-                // 目录和文件靠"名字末尾的 /"与折叠箭头区分。
-                let marker = if row.is_dir {
-                    if row.expanded {
-                        "\u{25BE} "
-                    } else {
-                        "\u{25B8} "
-                    }
-                } else {
-                    "  "
-                };
-                let label = format!("{marker}{}", row.name);
+                // 图标走 shell 的真实小图标（`shellicon`，按扩展名缓存，不碰磁盘）。
+                let marker_w = dpi::cpx(12);
+                let icon_size = dpi::cpx(16);
+                let icon_gap = dpi::cpx(6);
                 let font = set.get(TextStyle::Normal);
                 let old = SelectObject(hdc, font.into());
                 SetTextColor(hdc, COLORREF(TextStyle::Normal.color()));
+                if row.is_dir {
+                    let marker = if row.expanded { "\u{25BE}" } else { "\u{25B8}" };
+                    let mut mr = RECT {
+                        left: indent,
+                        right: indent + marker_w,
+                        top: y,
+                        bottom: y + list_row_height(),
+                    };
+                    let mut mb: Vec<u16> = marker.encode_utf16().collect();
+                    DrawTextW(
+                        hdc,
+                        &mut mb,
+                        &raw mut mr,
+                        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                    );
+                }
+                let mut text_left = indent + marker_w;
+                if let Some(icon) = crate::shellicon::row_icon(row.name, row.is_dir) {
+                    let iy = y + (list_row_height() - icon_size) / 2;
+                    crate::shellicon::draw(hdc, icon, text_left, iy, icon_size);
+                    text_left += icon_size + icon_gap;
+                }
+                let label = row.name;
                 let mut rect = RECT {
-                    left: indent,
+                    left: text_left,
                     right: size_left - 8,
                     top: y,
                     bottom: y + list_row_height(),

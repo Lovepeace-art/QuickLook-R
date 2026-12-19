@@ -19,6 +19,7 @@ pub mod integrity;
 pub mod mpv;
 pub mod net;
 pub mod selection;
+pub mod shellicon;
 pub mod shellpreview;
 pub mod strip_layer;
 pub mod thumbnail;
