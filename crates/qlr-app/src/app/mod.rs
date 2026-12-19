@@ -49,6 +49,7 @@ mod shell;
 mod show;
 mod textsel;
 pub(crate) mod update;
+mod video_strip;
 
 #[cfg(test)]
 mod tests;

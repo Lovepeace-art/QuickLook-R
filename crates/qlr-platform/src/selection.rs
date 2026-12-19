@@ -29,7 +29,6 @@
 //! （`0x80070005`），见 `docs/dev/CONVENTIONS.md` 坑 #9。
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use qlr_core::{log_debug, log_warn};
 use windows::Win32::Foundation::{HWND, MAX_PATH};
@@ -73,8 +72,6 @@ pub enum Source {
     Foreground,
     /// 桌面（`Progman` / `WorkerW`），走 `FindWindowSW(SWC_DESKTOP)` 单独取
     Desktop,
-    /// 前台是资源管理器但没有可用选区，退回最近一次成功拿到、且未过期的选区
-    Remembered,
     /// 四条路都失败
     #[default]
     None,
@@ -87,7 +84,6 @@ impl Source {
             Source::Frame => "frame",
             Source::Foreground => "swfo",
             Source::Desktop => "desktop",
-            Source::Remembered => "remembered",
             Source::None => "none",
         }
     }
@@ -184,7 +180,6 @@ pub fn current_selection() -> Selection {
     // 前台窗口通常就是 `CabinetWClass` frame；`query_by_hwnd` 会自己处理
     // "frame ↔ 标签子窗口"的配对，所以这里只需要一条路径。
     if let Some((paths, source)) = query_shell(&shell_windows, fg) {
-        remember_selection(&paths, root_key(fg).0);
         return Selection { paths, source };
     }
     // **绝不跨窗口兜底**（1.15.11 / m09012）：跟随轮询与投机预热只能认**前台窗口自己**的选区。
@@ -195,8 +190,7 @@ pub fn current_selection() -> Selection {
     Selection::default()
 }
 
-/// 热键专用：取当前选区；实在取不到时，依次用
-/// ① **别的资源管理器窗口**里真实存在的选区、② **同一资源管理器窗口**最近一次成功选区兜底。
+/// 热键专用：取当前选区；实在取不到时，用 **别的资源管理器窗口**里真实存在的选区兜底。
 ///
 /// 只给"按空格"这条用户主动发起的路径用。跟随轮询/投机预热必须走
 /// [`current_selection`]（严格、只认前台窗口自己的选区），否则预览会自己跳到别的窗口选中的文件。
@@ -209,10 +203,28 @@ pub fn current_selection_for_hotkey() -> Selection {
     if fg.is_invalid() || !crate::hotkey::is_shell_class(&class_of(fg)) {
         return selection;
     }
+    // 常驻进程的 `IShellWindows` 是线程局部缓存；Explorer 窗口换标签/重启后，
+    // 缓存对象可能已经取不到 `GetSelection`（实测长跑后空格一直 source=none，
+    // 但单独进程用 `--probe-selection-hwnd` 同一个 HWND 正常）。用户按空格是低频
+    // 操作，这里用**新建的** COM 实例重试一次前台窗口，优先保证能打开。
+    let fresh = selection_of_hwnd(fg);
+    if !fresh.paths.is_empty() {
+        log_debug!(
+            SCOPE,
+            "热键兜底：缓存 ShellWindows 拿不到选区，用新实例命中 {} 项",
+            fresh.paths.len()
+        );
+        return Selection {
+            paths: fresh.paths,
+            source: Source::Tab,
+        };
+    }
     // 兜底 1（m06972）：前台是资源管理器但取不到选区时，枚举所有 shell browser，
     // 取第一个有选区的——用户主动按空格就是想"打开我选的那个文件"。
     // 只在这条用户主动发起的路径上做；跟随/预热绝不跨窗口抢选区（m09012）。
-    if let Some(shell_windows) = shell_windows_cached() {
+    // 这里也用新建实例：长跑进程里缓存的 `IShellWindows` 可能已经取不到新窗口的
+    // 选区（见上面的 fresh 重试），而按空格是低频路径，值得多付一次 CoCreateInstance。
+    if let Some(shell_windows) = shell_windows_new() {
         for entry in collect_browsers(&shell_windows) {
             if let Some(paths) = paths_from_browser(&entry.browser)
                 && !paths.is_empty()
@@ -225,7 +237,6 @@ pub fn current_selection_for_hotkey() -> Selection {
                     entry.hwnd.0 as isize,
                     paths.len()
                 );
-                remember_selection(&paths, root_key(fg).0);
                 return Selection {
                     paths,
                     source: Source::Tab,
@@ -233,21 +244,43 @@ pub fn current_selection_for_hotkey() -> Selection {
             }
         }
     }
-    // 兜底 2：同一资源管理器窗口最近一次成功选区。
-    let root = root_key(fg).0;
-    let Some(paths) = last_selection_fresh(root) else {
-        return selection;
-    };
-    log_debug!(
-        SCOPE,
-        "前台 {:?} 全部无选区，回退到最近一次选区（{} 项）",
-        class_of(fg),
-        paths.len()
-    );
-    Selection {
-        paths,
-        source: Source::Remembered,
+    // 末级兜底：主线程的 ShellWindows 状态在视频预览之后会一直查不到选区
+    // （缓存实例、新建实例、全量枚举全部为空；同一进程的跟随线程却正常）。
+    // 新开一个 STA 线程、拿全新的 IShellWindows 再查一次前台窗口——和跟随时钟同一条路。
+    if let Some(found) = selection_on_fresh_thread(fg) {
+        log_debug!(
+            SCOPE,
+            "热键兜底：新线程查到前台窗口的选区（{} 项）",
+            found.paths.len()
+        );
+        return Selection {
+            paths: found.paths,
+            source: Source::Tab,
+        };
     }
+    selection
+}
+
+/// 在**新线程**里再查一次指定窗口的选区（`current_selection_for_hotkey` 的末级兜底）。
+///
+/// 症状（1.15.13 回归）：视频预览后再按空格，日志 `HOTKEY … source=none count=0`，
+/// 之后什么文件都打不开；同一进程的跟随线程仍能正常查到选区。
+/// 主线程的 ShellWindows 在视频后不可信，新建 STA 线程用全新的 IShellWindows 就能读到。
+fn selection_on_fresh_thread(frame: HWND) -> Option<Selection> {
+    let raw = frame.0 as isize;
+    std::thread::Builder::new()
+        .name("qlr-selection-hotkey".into())
+        .spawn(move || {
+            if !init_com() {
+                return None;
+            }
+            let found = selection_of_hwnd(HWND(raw as *mut core::ffi::c_void));
+            uninit_com();
+            (!found.paths.is_empty()).then_some(found)
+        })
+        .ok()?
+        .join()
+        .ok()?
 }
 
 fn variant_i4(value: i32) -> VARIANT {
@@ -346,11 +379,6 @@ thread_local! {
     /// 跟随轮询是每 90 ms 一次，缓存下来最省。COM 接口是线程局部的，所以按线程存。
     static SHELL_WINDOWS: core::cell::RefCell<Option<IShellWindows>> =
         const { core::cell::RefCell::new(None) };
-    /// 最近一次成功拿到的选区（1.15.9）：用户从预览窗点回来、或锁窗后
-    /// 资源管理器右键/空白点击把选区清掉时，`GetSelection` 会返回空。
-    /// 记下来当"新鲜度 5 分钟"的兜底，否则空格会像坏了一样什么都不开。
-    static LAST_SELECTION: core::cell::RefCell<Option<(Vec<PathBuf>, Instant, isize)>> =
-        const { core::cell::RefCell::new(None) };
     /// 上次成功命中的 browser（目标 HWND 的顶层祖先 → IShellBrowser）。
     /// 键用 `GA_ROOT`：前台窗口常常是标签子窗口，命中过 frame 之后同一个窗口里换文件
     /// 也能直接复用这个 browser。
@@ -371,6 +399,21 @@ fn shell_windows_cached() -> Option<IShellWindows> {
     })
 }
 
+/// 新建一个不复用的 `IShellWindows`（低频热键兜底专用）。
+fn shell_windows_new() -> Option<IShellWindows> {
+    match unsafe { CoCreateInstance(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL) } {
+        Ok(ws) => Some(ws),
+        Err(e) => {
+            log_warn!(
+                SCOPE,
+                "热键兜底创建 ShellWindows 失败：{e} (HRESULT=0x{:08X})",
+                e.code().0
+            );
+            None
+        }
+    }
+}
+
 /// 缓存里的 browser 还能不能取出选区（取到空集也算失效）。
 fn try_cached_browser(target: HWND) -> Option<Vec<PathBuf>> {
     let key = root_key(target);
@@ -385,26 +428,6 @@ fn try_cached_browser(target: HWND) -> Option<Vec<PathBuf>> {
             return None;
         }
         Some(paths)
-    })
-}
-
-/// 记下最近一次成功拿到的选区（只留 5 分钟，避免很久以后按空格弹出陈旧文件）。
-fn remember_selection(paths: &[PathBuf], root: isize) {
-    if paths.is_empty() {
-        return;
-    }
-    LAST_SELECTION.with(|cell| {
-        *cell.borrow_mut() = Some((paths.to_vec(), Instant::now(), root));
-    });
-}
-
-/// 最近一次成功选区（5 分钟内、且属于同一个资源管理器窗口才算数）。
-fn last_selection_fresh(root: isize) -> Option<Vec<PathBuf>> {
-    LAST_SELECTION.with(|cell| {
-        let borrow = cell.borrow();
-        let (paths, at, key) = borrow.as_ref()?;
-        (*key == root && at.elapsed() < Duration::from_secs(300) && !paths.is_empty())
-            .then(|| paths.clone())
     })
 }
 

@@ -10,13 +10,12 @@ use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
-    BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLORONCOLOR, ClientToScreen,
-    CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateRectRgn,
-    CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_GUI_FONT, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, FW_BOLD, FW_NORMAL, FillRect,
-    FrameRect, GetDC, GetMonitorInfoW, GetStockObject, GetTextExtentExPointW,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, COLORONCOLOR, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
+    CreateFontW, CreateRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_GUI_FONT, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, FW_BOLD, FW_NORMAL,
+    FillRect, FrameRect, GetClipBox, GetDC, GetMonitorInfoW, GetStockObject, GetTextExtentExPointW,
     GetTextExtentPoint32W, HALFTONE, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, OUT_TT_PRECIS, PAINTSTRUCT,
     RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY, SelectObject,
@@ -41,11 +40,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNOACTIVATE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN,
-    WM_KEYUP, WM_MOUSEWHEEL, WM_SETREDRAW, WNDCLASS_STYLES, WNDCLASSW, WNDPROC, WS_CHILD,
-    WS_VISIBLE, WindowFromPoint,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL,
+    WM_SETREDRAW, WNDCLASS_STYLES, WNDCLASSW, WNDPROC, WS_CHILD, WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::{BOOL, PCWSTR};
+
+#[cfg(test)]
+use windows::Win32::Graphics::Gdi::CreateDIBSection;
 
 // `windows` 0.62 没给 `EnableWindow` 生成绑定（只需要这一个，自己声明）。
 #[link(name = "user32")]
@@ -503,8 +504,7 @@ pub fn now_ms() -> u32 {
 
 /// 窗口最外圈的**发丝边**（1.0.10 定稿）。
 ///
-/// 柔和投影由独立的阴影窗口（[`sync_shadow`]）负责；这里只画 1 px 浅灰，
-/// 负责"边界清楚"——纯白窗口贴在纯白背景上时，光靠投影还是会糊成一片。
+/// 这里只画 1 px 浅灰，负责"边界清楚"。
 /// 早先试过三圈由深到浅的灰边，看起来像"贴了三条胶带"，用户明确否掉了。
 pub fn paint_window_frame(hwnd: HWND) {
     unsafe {
@@ -1065,6 +1065,21 @@ pub fn invalidate(hwnd: HWND) {
     }
 }
 
+/// 收掉一次 WM_PAINT：开始并立即结束绘制。
+///
+/// 图片走 DirectComposition 时，`chrome::repaint` 不再走 GDI 绘制通道；但 WM_PAINT
+/// 仍会因窗口首次显示 / 被遮挡恢复而到达。不配对 BeginPaint/EndPaint（或 ValidateRect）
+/// 的话，更新区域永远清不掉，消息泵会原地无限 WM_PAINT。
+pub fn clear_paint(hwnd: HWND) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if !hdc.is_invalid() {
+            let _ = EndPaint(hwnd, &ps);
+        }
+    }
+}
+
 /// 消息泵取一条消息的结果。
 pub enum Pump {
     Message(MSG),
@@ -1144,9 +1159,66 @@ pub fn create_child_host(parent: HWND, rect: RECT) -> Option<HWND> {
     }
 }
 
+/// 把一块绘制离屏渲染成 32bpp BGRA（宽, 高, 像素数组），给 DComp 浮层当纹理。
+///
+/// 视频的顶栏和进度条本来是 GDI 直接画在窗口上的；走 GPU 浮层时要在**同一帧**里和
+/// 视频子窗口一起提交，就得先有这两条的像素。所以这里统一"换一个 HDC 再画一遍"：
+/// 绘制函数还是 `paint_chrome` / `paint_progress_bar_dc`，像素与 GDI 通道逐像素一致。
+pub fn render_to_bgra(w: i32, h: i32, draw: impl FnOnce(HDC, RECT)) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h) = (w.max(1), h.max(1));
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader.biSize = core::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB.0;
+        let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+        let bmp = match windows::Win32::Graphics::Gdi::CreateDIBSection(
+            Some(mem),
+            &info,
+            windows::Win32::Graphics::Gdi::DIB_RGB_COLORS,
+            &mut bits,
+            None,
+            0,
+        ) {
+            Ok(b) => b,
+            Err(_) => {
+                let _ = DeleteDC(mem);
+                ReleaseDC(None, screen);
+                return None;
+            }
+        };
+        let old = SelectObject(mem, bmp.into());
+        draw(
+            mem,
+            RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            },
+        );
+        let _ = windows::Win32::Graphics::Gdi::GdiFlush();
+        let len = (w as usize) * (h as usize) * 4;
+        // SAFETY: DIB 段至少有 w*h*4 字节，且 GdiFlush 之后位已被 CPU 写过。
+        let out = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        Some((w as u32, h as u32, out))
+    }
+}
+
 /// 移动/改大小那个宿主子窗口。
 pub fn move_child_host(hwnd: HWND, rect: RECT) {
     unsafe {
+        let mut old = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut old);
         let _ = SetWindowPos(
             hwnd,
             None,
@@ -1155,6 +1227,19 @@ pub fn move_child_host(hwnd: HWND, rect: RECT) {
             (rect.right - rect.left).max(1),
             (rect.bottom - rect.top).max(1),
             SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        qlr_core::log_debug!(
+            "video",
+            "CHILD_MOVE t={} old=({},{},{},{}) new=({},{},{},{})",
+            now_ms(),
+            old.left,
+            old.top,
+            old.right,
+            old.bottom,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom
         );
     }
 }
@@ -1498,7 +1583,6 @@ mod pdf;
 mod pptx;
 mod scroll;
 mod settings;
-mod shadow;
 mod sheet;
 mod sheet_tabs;
 mod text;
@@ -1514,7 +1598,6 @@ pub use pdf::*;
 pub use pptx::*;
 pub use scroll::*;
 pub use settings::*;
-pub use shadow::*;
 pub use sheet::*;
 pub use sheet_tabs::*;
 pub use text::*;

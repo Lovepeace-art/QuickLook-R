@@ -8,4 +8,18 @@ description = "QLRust 平台层：Win32 窗口/材质/托盘/单实例（只做 
 
 [dependencies]
 qlr-core.workspace = true
-windows = { workspace = true, features = ["Win32_System_Registry", "Win32_UI_Shell_Common"] }
+windows = { workspace = true, features = [
+    "Win32_System_Registry",
+    "Win32_UI_Shell_Common",
+    # 1.15.13 test：图片无窗口 GPU 缩放层（DirectComposition + DXGI swap chain + D2D）。
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_DirectComposition",
+] }
+# 视频浮层（strip_layer）用 DComp visual 的变换矩阵把纹理贴到视口宽：矩阵类型只在
+# `windows-numerics` 里（`windows` 0.62 不再转出 `Foundation::Numerics::Matrix3x2`）。
+windows-numerics = "0.3"

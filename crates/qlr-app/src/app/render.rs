@@ -742,11 +742,10 @@ pub(crate) fn on_render_done() {
     let is_bitmap = matches!(&result, Ok(Canvas::Bitmap(_)));
     let rendered_text = matches!(&result, Ok(Canvas::Text(_)));
     // 新的一帧到位了，缩放预览态结束（之后的绘制按 1:1 裁剪/居中）。
-    // 1.15.14 修（糊）：补间开头预渲染的「终点尺寸」帧也会走到这里 —— 动画还没完时
-    // 不能清 zoom_preview，否则大位图按 1:1 裁会被切掉；等补间结束由 set_zoom_to 收尾。
-    if !with_state(|s| s.zoom_anim.is_some()).unwrap_or(false) {
-        with_state(|s| s.zoom_preview = false);
-    }
+    with_state(|s| s.zoom_preview = false);
+    // GPU 图片层：这一帧如果已经直接提交上屏（图 + 顶栏一次 D2D 提交），就不用再走
+    // `WM_PAINT → chrome::repaint` 提交一遍——那是同一帧画两遍。
+    let mut gpu_shown = false;
     match result {
         Ok(canvas) => {
             let canvas = Arc::new(canvas);
@@ -767,6 +766,27 @@ pub(crate) fn on_render_done() {
             // （换文件归零语义），先算会被它清掉。
             set_content(Some(canvas.clone()));
             apply_sheet_autofit(canvas.as_ref());
+            // 1.15.13 test：GPU 图片层吃的是渲染完成的 BGRA；上传一次，之后缩放只改显示矩形。
+            // 1.15.19：上传完直接提交一帧（顶栏纹理已经在的话），省掉紧跟其后那次
+            // `WM_PAINT → chrome::repaint → present`（同一帧画两遍，还多一次 GDI 画顶栏）。
+            if qlr_platform::image_layer::is_active()
+                && let Canvas::Bitmap(bitmap) = canvas.as_ref()
+                && qlr_platform::image_layer::set_image(bitmap.width, bitmap.height, &bitmap.bgra)
+                && qlr_platform::image_layer::has_chrome()
+            {
+                let (zoom, base, pan) =
+                    with_state(|s| (s.zoom, s.base, s.pan)).unwrap_or((1.0, None, (0, 0)));
+                if let Some((bw, bh)) = base {
+                    gpu_shown = qlr_platform::image_layer::present_offset(
+                        zoom,
+                        bw,
+                        bh,
+                        chrome_inset(),
+                        pan.0,
+                        pan.1,
+                    );
+                }
+            }
             // 两段式首帧收尾（1.8.3）：全清帧把占位帧原地替换掉，两个时间打一条日志。
             if let Some((first_ms, shown_at)) = take_quick_shown() {
                 log_debug!(
@@ -779,7 +799,9 @@ pub(crate) fn on_render_done() {
             if is_bitmap || rendered_text {
                 win11::clear_backdrop(preview.raw());
             }
-            if visible {
+            // GPU 层已经直接提交过这一帧了：再 invalidate 只会让 WM_PAINT 把同一帧提交
+            // 第二遍。`gpu_shown == false`（首帧顶栏纹理还没建）时才走 GDI 那条路补。
+            if visible && !gpu_shown {
                 window::invalidate(preview.raw());
             }
         }

@@ -1081,3 +1081,15 @@ fn bench_video_lock_hold() {
         "Arc 克隆应该比整帧克隆便宜两个数量级：{arc_ns:.0} ns vs {copy_ns:.0} ns"
     );
 }
+
+#[test]
+fn gpu_bitmap_layer_only_for_raster_image() {
+    // GPU 分支是整帧早退，不经过 PDF 的 flow view / 目录 / 滚动条，也不能吞掉 SVG 的
+    // 旧 Canvas::Bitmap 缩放分支。1.15.13 GPU 收尾曾扩到 PDF/SVG，结果 PDF 的滚动栏、
+    // 翻页、目录全没了——这里把它锁回 Image 专用。
+    assert!(uses_gpu_bitmap_layer(format::Kind::Image));
+    assert!(!uses_gpu_bitmap_layer(format::Kind::Pdf));
+    assert!(!uses_gpu_bitmap_layer(format::Kind::Svg));
+    assert!(!uses_gpu_bitmap_layer(format::Kind::Video));
+    assert!(!uses_gpu_bitmap_layer(format::Kind::Text));
+}

@@ -6,10 +6,6 @@ use super::*;
 
 pub(crate) const SCOPE: &str = "app";
 pub(crate) const PREVIEW_CLASS: &str = "QLRust.PreviewWindow";
-/// 投影浮层的窗口类（1.0.10；分层窗口，永远贴在预览窗下面）。
-/// 对比模式改造后阴影停用（P5 彻底删除），暂留常量以免大面积改动。
-#[allow(dead_code)]
-pub(crate) const SHADOW_CLASS: &str = "QLRust.ShadowWindow";
 pub(crate) const TRAY_ID: u32 = 1;
 
 /// 托盘注册失败、还没告诉过用户（1.8.3）。
@@ -63,14 +59,6 @@ pub(crate) const CHROME_HOVER_MS: u32 = 100;
 /// "别让用户在 Settings 里刚关掉置顶又被拉回来"的折中。
 pub(crate) const TIMER_RETOPMOST: usize = 0x7C;
 pub(crate) const RETOPMOST_DELAY_MS: u32 = 300;
-/// 图片滚轮缩放补间定时器（1.15.13）：只做图片；1.15.14 起走 winmm 高精度定时器。
-pub(crate) const TIMER_ZOOM_ANIM: usize = 0x7d;
-/// 补间时长（毫秒）。1.15.14 从 140 提到 320；同版测试版再放宽到 480：用户反馈
-/// 320ms 仍然偏快，先把一格的过渡时长放到 1.5 倍，看看更慢的手感。
-pub(crate) const ZOOM_ANIM_MS: u32 = 480;
-/// 图片缩放补间的每帧间隔（毫秒）。1.15.14 原为 16；同版测试版 8→4，现再倍频到 2：
-/// 仍用「这一帧做完再约下一帧」的 `TIME_ONESHOT`（`start_zoom_pacer`），不回到会积压的周期定时器。
-pub(crate) const ZOOM_ANIM_TICK_MS: u32 = 2;
 /// 表格 Ctrl+C 轮询定时器（1.9.4）。
 ///
 /// 为什么不靠全局键盘钩子：预览窗是 `WS_EX_NOACTIVATE`，前台永远不是我们，
@@ -92,6 +80,16 @@ pub(crate) const VIDEO_TICK_MS: u32 = 4;
 
 /// libmpv 后端的进度条刷新定时器（1.15.9）：画面由 mpv 自绘，父窗口只按 50ms 刷顶栏+进度条。
 pub(crate) const TIMER_MPV: usize = 0x7a;
+
+/// 图片滚轮缩放补间的定时器 id（2026-12-19 按用户要求恢复）。
+///
+/// 走 winmm `timeSetEvent` 的**一次性**事件（`video::start_zoom_pacer`），回调只
+/// `PostMessage(WM_TIMER)`；2ms 的粒度 `SetTimer` 给不了（实测被系统卡成 20–31ms）。
+pub(crate) const TIMER_ZOOM_ANIM: usize = 0x7d;
+/// 补间总时长（毫秒）。480ms 是 1.15.13 试出来的手感：再短像跳、再长像拖。
+pub(crate) const ZOOM_ANIM_MS: u32 = 480;
+/// 补间每帧间隔（毫秒）。一次一约，上一帧落完再约下一帧，不积压。
+pub(crate) const ZOOM_ANIM_TICK_MS: u32 = 2;
 /// 旧内容遮盖时长（毫秒）。实测 Word/PowerPoint 预览首帧在 120–260 ms 之间落地，
 /// 取 260 让绝大多数情况"换的那一刻已经是新画面"。
 pub(crate) const SHELL_SWAP_DELAY_MS: u32 = 260;
@@ -134,6 +132,16 @@ pub(crate) const RENDER_HANG_BACKOFF_MAX: u32 = 2;
 
 /// 拖边改大小的热区宽度（DIP）。太小不好抓，太大会吃掉顶栏按钮。
 pub(crate) const RESIZE_MARGIN_DIP: i32 = 6;
+/// 图片滚轮缩放的补间动画（1.15.13 引入，2026-12-19 恢复）：ease-out cubic 从一个缩放值到另一个。
+///
+/// 只做图片；PDF/文本等仍一步到位（它们的位图和窗口尺寸强绑定，逐帧重排没有意义）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ZoomAnim {
+    pub(crate) from: f32,
+    pub(crate) to: f32,
+    pub(crate) started: std::time::Instant,
+}
+
 /// 拖边之后的窗口最小尺寸（DIP；再小就只剩顶栏，用户没法再拖回来）。
 ///
 /// 1.8.3：这两个值改成"设计值 + DPI 换算"。200% 缩放下如果还按 240 物理像素算，
@@ -189,8 +197,6 @@ pub(crate) struct State {
     pub(crate) config: Config,
     pub(crate) host: Hwnd,
     pub(crate) preview: Hwnd,
-    /// 投影浮层（1.0.10）：跟随预览窗的位置与尺寸，收起时一起隐藏。
-    pub(crate) shadow: Option<Hwnd>,
     pub(crate) visible: bool,
     /// 顶栏自动隐藏（2026-12-13）：`true` = 顶栏显示（光标在顶部），`false` = 收起铺满。
     /// 未开 `config.auto_hide_chrome` 时恒为 `true`，行为与以前完全一致。
@@ -265,7 +271,8 @@ pub(crate) struct State {
     /// "右键缩放的时候卡顿比较强，按逻辑应该先缩放窗口"。现在拖动期间只改窗口 +
     /// 拉伸预览，松手才渲染一张高清的。
     pub(crate) zoom_preview: bool,
-    /// 图片滚轮缩放补间（1.15.13）：`None` = 没在动画。
+    /// 图片滚轮缩放的补间（2026-12-19 恢复）：`Some` = 正在补间，每个 `TIMER_ZOOM_ANIM`
+    /// 走一步 `input::zoom_anim_tick`。`None` = 没在补间。
     pub(crate) zoom_anim: Option<ZoomAnim>,
     /// 平移偏移（位图像素，左上为原点的裁剪起点）。
     pub(crate) pan: (i32, i32),
@@ -424,14 +431,12 @@ impl State {
         config: Config,
         host: Hwnd,
         preview: Hwnd,
-        shadow: Option<Hwnd>,
         request_started: Instant,
     ) -> State {
         State {
             config,
             host,
             preview,
-            shadow,
             visible: false,
             chrome_hover: true,
             last_path: None,
@@ -538,7 +543,6 @@ impl State {
         self.text_geom = None;
         self.text_sel = None;
         self.text_dragging = false;
-        self.zoom_anim = None;
     }
 }
 
@@ -569,15 +573,6 @@ pub(crate) struct ResizeEdges {
     pub(crate) top: bool,
     pub(crate) right: bool,
     pub(crate) bottom: bool,
-}
-
-/// 图片滚轮缩放的补间动画（1.15.13）：从一个缩放值 ease-out 到一个目标值。
-/// 只做图片；其余格式仍走原来的一步到位。
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ZoomAnim {
-    pub(crate) from: f32,
-    pub(crate) to: f32,
-    pub(crate) started: Instant,
 }
 
 impl ResizeEdges {
@@ -698,7 +693,6 @@ pub(crate) fn new_session(
     preview: HWND,
     host: HWND,
     config: Config,
-    shadow: Option<Hwnd>,
     started: Instant,
 ) -> Arc<Session> {
     let session = Arc::new(Session {
@@ -706,7 +700,6 @@ pub(crate) fn new_session(
             config,
             Hwnd::from_raw(host),
             Hwnd::from_raw(preview),
-            shadow,
             started,
         )),
         lines: Mutex::new(vec!["QLRust".to_string()]),
@@ -1032,7 +1025,6 @@ mod reset_tests {
             crate::app::Config::default(),
             Hwnd(0),
             Hwnd(0),
-            None,
             std::time::Instant::now(),
         )
     }

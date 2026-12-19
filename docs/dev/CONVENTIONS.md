@@ -2441,3 +2441,191 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 
 **症状**：2026-12-15 晚多轮内部迭代都沿用 1.15.14，用户最后要按 1.15.13 发版并清理多余版本。
 **修法**：对外版本号只认 `Cargo.toml`/`Cargo.lock`/`qlrust.rc`/`README.md` 的 1.15.13；文档保留旧条目并在顶部/末节说明“1.15.14 是内部试验临时号，并入 1.15.13 发布”，不追改历史数字以免误读测量记录。`dist` 只留 `qlrust-1.15.13-win64{,.zip}`。
+
+## #267 GPU 图片层启用后 repaint 必须用 BeginPaint/EndPaint 早退，不能直接 return
+
+**症状**：接上 `image_layer` 后窗口不住收 `WM_PAINT`（日志 `wm=0x000F` 几秒 20 万行），画面空白。
+**根因**：`chrome.rs::repaint` 的 GPU 早退只 `return`，没有 `BeginPaint/EndPaint`；原 GDI 绘制又走 `InvalidateRect`，形成 WM_PAINT 风暴。
+**修法**：`window::clear_paint(hwnd)` 做 BeginPaint/EndPaint；`repaint()` 在 `image_layer::is_active()` 时 `clear_paint(hwnd); return;`。`wm=0x000F` 从 2361→3 条，截图层正常。
+
+## #268 无窗口图片层用 DComp over HWND，没有新窗口；shadow 全删后不再有任何窗口阴影
+
+**设计**：D3D11（HARDWARE→WARP fallback）→`CreateSwapChainForComposition`→`DCompositionCreateDevice`→`CreateTargetForHwnd(preview_hwnd,true)`；`CreateSwapChainForComposition` 不绑定 HWND，目标是现有 preview HWND 的 DComp tree。D2D `DrawBitmap` 用 HIGH_QUALITY_CUBIC，位图 `set_image` 只在 render 完成时上传，缩放只换目标矩形；`show/hide` 每次重建/丢弃整层。删除 window/shadow.rs 后窗口没有阴影，属预期。
+
+## #269 无窗口 GPU 图片层必须恢复旧窗口几何：初始用 window_size_for rect，缩放每帧仍 resize_around_center
+
+**症状**：GPU test 版图片开窗铺满工作区（大黑框），用户说「我要的是原来有窗口的时候，那种大小，区别只是没有窗口了」。
+**根因**：`show.rs` GPU 分支初值直接用了 `work`；`input.rs::set_zoom_to` 的 GPU 早退只改 `s.zoom`，不调 `resize_around_center`。
+**修法**：初始 `window::show_at(preview_hwnd.raw(), rect, config.topmost)`（`window_size_for`）+ `image_layer::set_view(width,height)`；删早退，每帧先 `window::resize_around_center(cw,ch+reserve)` 再 `set_view(cw,ch+reserve)` + `present(new,bw,bh,reserve)`（`present` 在 view 内居中，`top_inset` 留 30）。4K 实测 1589x924→1748x1013，截图 bbox 1589x894/1748x983（窗高−30，无黑框），旧日志同 `开窗尺寸1589x924`。
+
+## #270 with_state 的闭包里不能再调会 with_state 的 helper（非重入 Mutex 自锁）
+
+**症状**：修 GPU 顶栏后 WM_PAINT 进去就挂死，Event 1002 Application Hang 30s 被杀、app.log 停在 RENDER 后无后续。
+**根因**：`with_state(|s| (s.zoom, chrome_inset()))` 里 `chrome_inset→chrome_auto_hide→with_state` 再锁同一 std::sync::Mutex。
+**修法**：先 `let zoom=with_state(|s| s.zoom)...; let inset=chrome_inset();` 分两步。
+
+## #271 DComp visual 在 HWND 的 GDI 内容之上：GPU 图片模式的 chrome 也要当 D2D 纹理画
+**症状**：GPU test 版顶栏按钮看不见但仍能点（截图顶部黑条）。**根因**：repaint 的 image_layer 早退只 clear_paint，GDI chrome 被 DComp swapchain 盖住。**修法**：`window::chrome_to_bgra` 离屏 DIB 走原 `paint_chrome`，`image_layer::set_chrome` 在 `draw` 和图片同 frame DrawBitmap（top 0），每次 repaint 调一次。
+
+## #272 WH_MOUSE_LL 的滚轮命中只看 GetWindowRect 会穿透设置窗
+**症状**：设置窗在图片预览上面仍被滚轮滚动图片缩放。**根因**：`mouse_proc` 只凭 preview 窗的矩形包含 cursor 就 PostMessage(WM_QLR_WHEEL)。**修法**：再 `WindowFromPoint(pt)` + `GetAncestor(GA_ROOT)==hwnd` 才转发。验证：设置窗前景滚 3 格→设置列表从快捷键到高级，WHEEL/ZOOM 计数不动。
+
+## #273 无窗口 GPU 层的缩放上限必须按工作区 `min(宽,高−顶栏)` 算，不能只看 ZOOM_MAX
+**症状**：图片放大到 8× 超出工作区，屏幕被裁、感觉异常。**根因**：`set_zoom`/`wheel_zoom` 只夹 ZOOM_MAX=8，窗口尺寸直接跟 zoom。**修法**：`zoom_work_cap(work_w,work_h,base_w,base_h,reserve)` 用 min 比并向下取 0.01，`max_zoom_fit()` 仅图片 GPU 层启用；`set_zoom`/`wheel_zoom` 同夹。验证：1920x1040 1200x600 60→1.60，2000x700→1.13；单测 `work_area_zoom_cap_stops_at_both_edges`。
+
+## #274 GPU 静态位图分支要提前写页状态（page/pages/pdf_outline），GPU 顶栏要带 PageBox
+**症状**：把 GPU 分支从 Image 扩到 PDF/SVG 时，若照原早退，翻页/目录/页码框都读不到当前文件状态；`Chrome.page=None` 会无页码。**修法**：`uses_gpu_bitmap_layer(kind)=Image|Pdf|Svg`；在 GPU 分支前先写 page/pdf_page/pages/pdf_outline/toc，GPU repaint 的 `Chrome.page` 照普通分支构造 PageBox。`if !uses_gpu_bitmap_layer` 才 `image_layer::hide()`。验证：pdf_8page/svg/png 三份 smoke RENDER 成功、`PAINT bitmap=0`（全走 GPU）。
+
+## #275 GPU 分支整帧早退不能接 PDF/SVG：会吞掉 flow view、目录与滚动条
+**症状**：PDF 的滚动栏、翻页、目录全部消失（只剩单页位图）。**根因**：`uses_gpu_bitmap_layer` 扩成 Image|Pdf|Svg，`show_preview` GPU 分支先早退，没走 `paint_pdf_flow_view`/`paint_overlays`。**修法**：回退为仅 `Kind::Image`，并加 `gpu_bitmap_layer_only_for_raster_image` 单测。**验证**：pdf_8page.pdf `SHOW ... kind=pdf` → `RENDER gen=1 bitmap 619x876`。
+
+## #276 已可见视频切窗口尺寸前要 WM_SETREDRAW 冻结，否则旧帧先按新客户区重画
+**症状**：MP4 默认尺寸和记忆尺寸不同时闪一帧。**根因**：`set_client_size` 时窗口已可见，旧帧被按新客户区重画。**修法**：`show_preview` 在 `kind==Video && visible` 时先 `set_redraw(false)`，`shown_at` 后 `set_redraw(true)`（RDW_UPDATENOW）；`video_zoom` 原有同款冻结保留。
+
+## #277 对可见窗口 `set_redraw(false)` 再改尺寸，会变成「透明窗口从小到大」
+**症状**：切换视频时窗口像透明层由小变大，底部旧进度条与顶部新进度条同时可见，用户明确说“看到动画了”。**根因**：`freeze_video_switch` 在 `set_client_size` 前 `set_redraw(false)`，窗口无内容可合成，DWM 在尺寸变化期间显示透明/残留层。**修法**：撤销该冻结（2026-12-18），视频先保持原行为；后续若要防闪，必须避免在可见窗口上做“改客户区再重绘”，改为先隐藏/一次性 `SetWindowPos` 或 DComp 整体提交。
+
+## #278 视频预览后 UI 线程的 IShellWindows 全空：要在新 STA 线程重查
+**症状**：视频预览后按空格 `HOTKEY vk=0x20 fg=CabinetWClass source=none count=0` 连刷 80+ 次，什么文件都打不开；同一时刻 `跟随选中项 →` 的跟随线程还能正常拿到选区。**根因**：长驻 UI 线程的 COM/ShellWindows 状态在视频预览后失效（缓存实例、`shell_windows_new()`、枚举 browser 全空），与选区是否真存在无关。**修法**：`selection.rs::current_selection_for_hotkey` 末级 `selection_on_fresh_thread(fg)`：新建线程 `init_com()`（STA）+ `selection_of_hwnd(fg)` + `uninit_com()`。教训：STA 的线程局部 `IShellWindows` 不能跨线程共享，新线程要自己 CoInitializeEx。
+
+## #279 视频预览里空格变「关闭预览」：`video_selected_differs` 空选区不能算「变了」
+**症状**：视频预览后按空格会 `HIDE` 而不是暂停；`on_hotkey_toggle` 的 visible 分支走了 `hide_preview()`。**根因**：12-18 把 `video_selected_differs()` 的空选区改成 `.unwrap_or(true)`，空选区被当成“选的是别的文件”，0x20 放回 `on_hotkey_toggle`（该路径 visible 即 hide）。**修法**：回 `.unwrap_or(false)`：视频预览里空格只播放/暂停，关只能点顶栏 ×。**另**：托盘双击不能 `show_preview(None)`——`path.or(last)` 会把已关闭的 `last_path` 视频重新弹出；改 `toggle(None)`（未显示 no-op）。
+
+## #280 GPU 图片缩放要“滚轮只改 GPU transform，手势结束才落窗口/补高清”，不能每档 SetWindowPos + request_render
+
+**症状**：缩放像旧 GDI 体验，放大时右边/下边先黑、画面跟不上；撤补间、先 present 再 resize 都“没改进”。**根因**：每档滚轮都 `resize_around_center`+`request_render`（DWM 会在新帧前暴露新露出的黑区；每帧解码重出图也慢）。**修法**：`set_zoom_to` 的 `gpu_direct` 分支只 `image_layer::present(new,bw,bh,reserve)`（D2D DrawBitmap 目标矩形、GPU 的高质量采样、swapchain `Present(1)` vsync），`start_timer(TIMER_ZOOM_SETTLE=0x7e,140ms)` 重置 debounce；`input::zoom_settle_tick` 停手后一次 `set_view→present→resize_around_center→present→request_render(cw,ch)` 并 `log_info "ZOOM 落定 …"`；hide_preview 的 stop_timers 含它。**验证**：4K png 8 wheel@35ms → `ZOOM 9 / RENDER 2`（gen2 1644x924 40ms），此前每档 `RENDER gen=138..139`。**坑**：新定时器 id 0x7e 必须收进 hide_preview 的 stop_timers，否则隐藏后残留。
+
+## #281 GPU 图片缩放要「每帧旧窗口尺寸 set_rect + DComp 只替代 GDI」，不是只改 transform 也不 resize（1.15.15 的结论被用户否定）
+**症状**：1.15.15 的“滚轮只改 GPU transform、停手 140ms 一次性放大窗口”被用户说成「像多了一个窗口」；用户给出的 12-17 路线是「初始按旧逻辑尺寸 show_at；缩放动画每帧仍调用旧的那套窗口尺寸计算并 set_rect，让可见画面的外边界和以前窗口一模一样；DComp 只负责替代原来的 GDI 绘制；画面大小、缩放节奏、手感和旧版一致」。**根因**：我们把 `WHEEL_ZOOM_ANIMATION` 写死 false + gpu_direct 不 resize + 自创 settle 定时器，三处都偏离既定路线。**修法**：恢复 `zoom_animation && Image` 补间；gpu_direct 分支 `resize_around_center(cw,ch+reserve)`→`image_layer::set_view(cw,ch+reserve)`→`present(new,bw,bh,reserve)`→（render=true 才）`request_render`；删 TIMER_ZOOM_SETTLE/zoom_settle_tick。**验证**：4K probe RENDER gen2..10 逐帧到 716x403、无 UISTALL。教训：#280 的结论只适用于「窗口不变、纯 GPU transform」的异想方案，用户要的是旧几何的动画。
+
+## #282 DComp swapchain 尺寸是**硬边界**：视口/目标矩形超出就画不出来，必须按视口重建
+
+**症状**：GPU 图片层里滚轮放大，右边和下边一块纯黑；窗口明明变大了，画面却只在新区域里露出一部分，用户说“像退回 GDI”。**根因**：`image_layer::show()` 只用工作区尺寸创建了一次 swapchain（1796x1040），`set_view()` 只改我们的画布坐标系，而 D2D 的 `DrawBitmap` 目标矩形一旦超出交换链表面，超出部分**被裁剪丢弃**（DComp visual 的面积 = swapchain 面积，不是窗口面积）。**修法**：`draw()` 入口 `ensure_size(视口)`——`SetTarget(None)` 先摘目标 → `ResizeBuffers` → 按新 surface 重建 back bitmap → `SetContent`+`Commit`（尺寸向上取 128 倍数避免每 1px 重建，上限 16384 是 D3D11 纹理硬限）。**数字**：修前 4 档滚轮黑像素 11.44%/26.60%/39.19%/49.67%，修后全 0.00%。
+
+## #283 `Present(1)` + 缩放前 `set_view` 的组合会让“放大”看起来迟一拍
+
+**症状**：放大后总要再滚一下才跟上，画面比窗口慢。**根因**：两件事叠加——(a) 每帧 `Present(1)` 等 vsync，占用消息泵；(b) 缩放动画把真正的高清帧推迟到 480ms 后的 `request_render`，中间几帧靠放大旧位图。**修法**：`Present(0)`（合成器自己排队）+ 滚轮每档直接 `set_zoom` 并**同拍** `resize_around_center` + `present_offset`，不再补间；`on_render_done` 在 GPU 帧成功后不再 `invalidate`（同一帧别画两遍）。代价是每档一次解码重出图（1080p 16–24ms，4K 40–77ms），但手感是“立刻跟上”。
+
+## #284 `ID2D1DeviceContext::SetTarget(None)` 必须在 `ResizeBuffers` 之前，否则拿到 `DXGI_ERROR_INVALID_CALL`
+
+**症状**：视口变大后 `ResizeBuffers` 返回失败，日志一行 `交换链重建失败`，画面停在旧尺寸继续黑。**根因**：D2D 设备上下文仍持有 swapchain 后缓冲的 `ID2D1Bitmap1` 引用，交换链有未释放的 buffer 引用时 `ResizeBuffers` 直接 `INVALID_CALL`。**修法**：`self.dc.SetTarget(None::<&ID2D1Image>);` + `self.back = None;` 再 `ResizeBuffers`，成功后用新 surface 重新 `CreateBitmapFromDxgiSurface` 并 `SetTarget`。**另**：`windows` crate 里 `SetTarget` 返回 `()`（clippy `let_unit_value`），`CreateBitmapFromDxgiSurface` 在 rust 2024 的 unsafe fn 内仍要显式 `unsafe {}`；`DXGI_FORMAT_UNKNOWN` 在 `Dxgi::Common`、`GetClientRect` 在 `WindowsAndMessaging`，别在 `Gdi` 里找。
+
+## #285 缩放"上限"必须作用在**窗口**上，位图尺寸只跟 `base×zoom` 走
+
+症状：想给放大加个上限，第一反应是把 switch 里的 `zoom` 夹到一个"窗口能装下"的值。结果上限悄悄变成了"位图分辨率上限"——用户放到 8× 看到的是模糊的放大，而不是"窗口满屏 + 更清晰的局部"。
+
+根因：`set_zoom_to` 一份 `zoom` 同时驱动两件事——窗口尺寸与位图尺寸。夹 `zoom` 会同时夹住两者。
+
+修法：`zoom` 只按 `ZOOM_MIN..=ZOOM_MAX` 夹；**窗口**尺寸走 `show::media_window_size(work_area, …)`（上限工作区、下限 `min_window_w/h`）；位图仍按 `base×zoom` 渲染。窗口铺满后位图比窗口大 → 平移看局部（1.0.2 的既定行为）。
+
+数字：1920x1080 工作区、16:9 4K 图，窗口 1.0× 时 1589x924 → 封顶 `1795x1040`（高度先到顶，宽度受 16:9 约束），继续放大窗口不动、`RENDER` 的位图尺寸继续按 1.1 倍增长。
+
+## #286 缩放的"跳动"要用**一次性**高精度定时器，别用周期回调
+
+症状：2ms 的 `timeSetEvent(TIME_PERIODIC)` 做补间时，UI 忙起来回调就积压，恢复时一次簇发 3 条、簇间 19–25ms，画面一顿一顿。
+
+根因：周期回调不关心上一帧有没有落完；`SetTimer` 的 2ms 又会被系统卡到 20–31ms。
+
+修法：`TIME_ONESHOT` + `zoom_anim_tick` 落完这一帧再约下一帧（`video::start_zoom_pacer`），回调只 `PostMessage(WM_TIMER)`。窗口宽实测 `1589→1630→1680→1709→1728→1740→1746→1748`（~480ms，单调、无簇发）。
+
+## #287 窗口尺寸封顶在工作区 ⇒ swapchain 永不重建 ⇒ 快滚不闪
+
+症状：滚轮连滚时偶发一闪（露出窗口底色）。
+
+根因：`image_layer` 的交换链在 `show()` 时按工作区建；旧逻辑窗口随 zoom 长到 5637x3200，视口超过交换链 ⇒ `ResizeBuffers` 重建，重建期交换链没有已提交内容，DWM 露底。
+
+修法：见 #285，窗口 ≤ 工作区。日志断言：缩放全程 `image_layer` 重建条目 0 条；15 档 @30ms 连发抓 28 帧，黑像素全 0.00%。
+
+## #288 补间期间的 `set_zoom_to` 日志要按步长阈值过滤
+
+症状：加了 2ms 补间后，`ZOOM x -> y` 一条补间就 200+ 行，日志 4MB 很快滚掉真错误。
+
+根因：`set_zoom_to` 的 `render=false` 分支原本只在右键拖动时走（一次拖动几十帧），现在补间每帧也走。
+
+修法：`render=false` 时只在单步相对变化 ≥2% 打 debug；滚轮每档打一条 info `ZOOM 档数=N（补间 → x.xx×）`（冒烟脚本靠它断言滚轮生效）。
+
+## #289 缩放"上限"要夹 **zoom**，只夹窗口会得到"图放大了但窗口没动"
+
+症状：按"窗口封顶工作区"实现后，用户继续滚，窗口不动而画面继续被裁着放大——看着像图片还在一块块变大，而不是"到顶了、放不大了"。用户原话：「窗口和图片是一个东西，要放大就一起放大，要缩小就一起缩小」。
+
+根因：`zoom` 同时驱动窗口和位图。夹窗口 = 位图继续长，`DrawBitmap` 目标超出视口 → 只能看到中间一块被裁的放大图。
+
+修法：按窗口的夹取规则反解允许的 zoom 区间（`input.rs::image_zoom_limits`），在**写 `s.zoom` 之前**夹住：
+
+```
+hi = min(工作区宽 / base_w, (工作区高 − 顶栏) / base_h)
+lo = min_window_w / base_w
+```
+
+数字：4K 图 1920x1040 工作区，`hi` 落在 `1797x1040`（16:9 高度先到顶、宽 1797 给足比例），第 21 档起 `STOPPED`；`lo` 落在 `240x165`，第 27 档起 `STOPPED`。
+
+## #290 GPU 顶栏纹理必须按**视口宽**贴，并在补间落定后重建
+
+症状：窗口缩小时右上角的锁/↗/× 一个个消失（顶栏 110px 区的图标像素比例 5.36% → 2.18%）。
+
+根因：顶栏是离屏纹理，按 `chrome_size` 1:1 贴；缩放途中纹理还是上一帧宽度，`DrawBitmap` 目标右边界超出视口，最右边的按钮被裁掉。另外 `request_render` 命中缓存时不会回调 `on_render_done`，所以"等渲染完再重建纹理"也不可靠。
+
+修法：`image_layer::draw` 的顶栏矩形 `right` 取当前视口宽（横向拉伸，按钮钉右）；`zoom_anim_tick` 结束时**无条件** `chrome::repaint` 重建一次。修后全程 5.00%。
+
+## #291 缩放时的"白边"有两个来源：圆整缝 + 窗口先改、visual 后到
+
+症状：缩放过程中顶栏正下方（以及右侧/底部）有一条白边闪过。
+
+根因：①窗口内容区高度是 `round(cw/aspect)`、位图高度是 `round(base×zoom)`，能差 1–2 px；图比内容区矮一点又居中 → 顶栏下方、最底部各露一条白。②`set_zoom_to` 先 `SetWindowPos` 再 `present`，窗口已经变大、DComp visual 还是旧尺寸，多出来那条露的是窗口底色；`Present(0)` 只是不等垂直同步，挡不住这一拍。
+
+修法：①`present_at` 里"可用区 − 目标 ≤2px"直接当铺满；②先 `present_at(target_view)` 把交换链扩到目标尺寸并铺好整帧，再 `SetWindowPos`，最后按真客户区补一帧。
+
+数字：4K 图 70 档（240x165 ↔ 1796x1040）逐档检查，顶栏下方 12px 与底部 8px 白像素 0.00%。
+
+## #292 离屏顶栏纹理必须跟客户区同宽，否则按钮被拉扁
+
+症状：缩放后顶栏的锁/↗/× 与标题横向变形（窗口越窄越明显）。
+
+根因：顶栏画成离屏 BGRA 位图交给 `image_layer` 贴到视口宽；纹理只在 `repaint()` 时重建，缩放过程没有 repaint，旧宽度纹理被拉成新宽度。
+
+修法：抽出 `gpu_chrome_present(hwnd, force)`（`force` 或客户区宽度变化才重建），`repaint()` 用 `force=true`，缩放每档用 `force=false`；`LAST_CHROME_W` 缓存宽度，`image_layer::hide()` 时 `forget_gpu_chrome()` 作废。
+
+数字：关闭按钮字形包围盒在 319/467/827/1466/1800 五档恒为 5×5、右间距 17px。
+
+## #293 `SetRedraw(FALSE)` 期间 `BeginPaint` 会拿到 0×0 裁剪区，把更新区"画"没
+
+症状：视频缩放过程中顶栏/进度条重绘闪烁——顶栏上下各一条、进度条重影，条间透出底下的窗口；日志里 `PAINT kind=Video` 却量不到 `HEADER`/`BAR` 矩形。
+
+根因：`WM_SETREDRAW(FALSE)` 期间窗口不累积失效区，`BeginPaint` 返回的 `ps.rcPaint` 是 **0×0**；`paint_video_shell` 在该裁剪区里画等于什么都没画，但 `BeginPaint` 已经把整窗更新区验证掉了 → 解冻后也不会再补一次画。每档缩放开两次这样的空画，`SetWindowPos` 到第一条**有效**顶栏绘制之间隔 0–32 ms，这段时间屏幕上就是"新窗口几何 + 旧顶栏 + 旧进度条"，DWM 用窗口底色/下面窗口补缝。
+
+修法：这类"父窗 GDI 给 GPU 子窗画外框"的场合一律 `GetDC` + 直接画 + `ValidateRect(hwnd, None)`，不经过 `BeginPaint` 的裁剪区；也只是这样 `SetRedraw(FALSE)` 才真的只用来压闪烁而不是把绘制吞掉。
+
+数字：baseline 空画 2 次/档、有效顶栏绘制延迟 0–32 ms；改后日志里 `PAINT` 不再出现 0×0 裁剪。
+
+## #294 视频的顶栏/进度条要走 DComp 浮层，且**先提交再 `SetWindowPos`**
+
+症状：即使父窗绘制已修好，缩放时顶栏与进度条仍会比视频画面"晚一帧到位"，快速连滚时肉眼可见错位/重影。
+
+根因：mpv 画面是 GPU 子窗交换链，顶栏/进度条是父窗 GDI，两条通道各自等自己的下一拍（`WM_PAINT` / 子窗重定位），窗口几何一改就必然有先后。
+
+修法：`crates/qlr-platform/src/strip_layer.rs` 给顶栏、进度条各建一条 `CreateSwapChainForComposition` 交换链，挂同一个 `IDCompositionTarget` 的两个 visual，两条都 `SetContent` 完才 `Commit()` 一次（原子），宽度靠 `IDCompositionVisual::SetTransform2(&Matrix3x2)` 横向缩放（缩放连发不必重建缓冲，`ResizeBuffers` 只在跨 128 倍档时发生）；`video_zoom` 的顺序必须是**先** `video_strip::pre_present(新视口)` **再** `SetWindowPos`。GDI 那一路保留作兜底（`strip_layer::show` 返回 false 就回退），否则 DComp 建不起来时就是"顶栏没人画"。
+
+坑：`windows` 0.62 里没有 `D2D_MATRIX_3X2_F`，也没有 `windows::Foundation::Numerics`；矩阵来自独立 crate **`windows-numerics = "0.3"`**（`use windows_numerics::Matrix3x2`，字段 `M11/M12/M21/M22/M31/M32`），visual 的 setter 叫 `SetTransform2(*const Matrix3x2)`（`SetTransform` 是收 `IDCompositionTransform` 的另一重载）。
+
+数字：`verify-media.ps1` 16 PASS；日志 `strip_layer 视频浮层就绪 顶栏=30 进度条=12 纹理宽=1280`。
+
+
+## #295 缩放下限要按"比例比例"夹，不能两条边各自 `.max()`
+
+症状：16:9 视频一路缩小，最后窗口变成 320×282 / 320×240 这种方形，用户看到"窗口变成方形，不是视频原比例"。
+
+根因：`video_zoom` 里 `npw = (pic_w * f).max(320.0); nph = (pic_h * f).max(240.0)`——两条边各自撞下限，先撞的那条被顶住、另一条继续缩，比例就坏了（16:9 缩到 320 宽时高早已被 240 顶住 → 320×240 = 4:3）。
+
+修法：先算"刚好触到任一下限"的统一缩放比例 `floor = (MIN_PIC_W / pic_w).max(MIN_PIC_H / pic_h)`，缩小时 `f = f.max(floor)` 再 `npw = pic_w * f; nph = pic_h * f;`；放大到工作区封顶同理只夹一个统一比例 `s`。任何"锁比例的窗口"都按这个套路夹，别分别 max 两条边。
+
+数字：`_bench\probe_switch.ps1` 24 档连缩 `1164x697 → 428x282`，`pic_ratio` 1.777–1.783 全程不变（修前第 1 档 1.333）。
+
+## #296 复用 DComp 浮层时，换文件前必须先"挂起"
+
+症状：预览视频 A 切到视频 B，B 的顶栏/进度条位置同时出现"旧的一条"和"新的一条"，旧标题还残留；单看一次是偶发，连切必现。
+
+根因：视频→视频为了不重开 D3D11 设备而复用同一个 `Layer`；`show_preview` 改了窗口几何、但**第一条新纹理提交之前**，composition 树里还挂着上一段视频的旧纹理，它们按旧布局（`top` 贴顶、`bottom` 贴底）重新贴到新窗口上，同时 GDI 已按新几何画了新条 → 屏幕两条。
+
+修法：`strip_layer` 加 `suspended` 状态——`suspend()` 把两条 visual 移到窗口外（`(w+1000, y)`）并 `Commit()`，`Layer::present_at` 在挂起期间直接返回（播放 tick 也贴不回去），交换链与设备保留；`show_preview` 遇到 `Kind::Video` 先 `suspend()`，新文件第一次 `sync()` 里 `resume()` 把新纹理连位置一起上屏。等价地，任何"复用视口/设备但换内容"的路径都要先摘再挂。
+
+数字：日志 `浮层挂起（换文件），两条已撤下` → 109 ms → `浮层解除挂起`；挂起窗口内 `PRESENT` 零条，旧几何（1248x1040 前）无上屏。

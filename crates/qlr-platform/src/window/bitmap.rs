@@ -249,6 +249,27 @@ pub fn paint_video_full(
             return;
         }
         let rc = client_rect(hwnd);
+        // 诊断（1.15.13）：`BeginPaint` 返回的 DC **被裁到更新区**，即便在 `WM_SIZE` /
+        // 滚轮缩放里主动调用也一样。整窗 Blit 只有落在更新区里的部分会上屏，其余保持旧像素
+        // ——「顶栏/进度条残影 + 半新半旧」的观感就是从这里来的。日志把裁剪矩形记下来，
+        // 别靠猜（`clip` = GetClipBox，`paint` = 更新区的外接矩形）。
+        let mut clip = RECT::default();
+        let _ = GetClipBox(hdc, &mut clip);
+        qlr_core::log_debug!(
+            "video",
+            "PAINT_VIDEO t={} paint=({},{},{},{}) clip=({},{},{},{}) client={}x{}",
+            now_ms(),
+            ps.rcPaint.left,
+            ps.rcPaint.top,
+            ps.rcPaint.right,
+            ps.rcPaint.bottom,
+            clip.left,
+            clip.top,
+            clip.right,
+            clip.bottom,
+            rc.right - rc.left,
+            rc.bottom - rc.top
+        );
         let buf = super::dbuf::acquire(hdc, rc);
         let target = buf.as_ref().map(|b| b.dc()).unwrap_or(hdc);
         let brush = CreateSolidBrush(COLORREF(VIDEO_BACKGROUND_RGB));
@@ -267,24 +288,43 @@ pub fn paint_video_full(
 
 /// 视频「外壳」重画（1.15.9，libmpv 后端）：顶栏 + 底色 + 底部进度条，**不画视频像素**
 /// ——画面由 libmpv 的子窗口自己渲染，父窗口只需把顶栏与进度条画出来。
+///
+/// **不用 `BeginPaint`（1.15.13）**：它的 DC 被裁到窗口更新区，而我们改窗口尺寸时更新区常常
+/// 是空的（滚轮缩放还主动 `WM_SETREDRAW(FALSE)` 丢弃失效区域）→ 整窗 Blit 一个像素都落不下，
+/// 屏幕上就留着旧顶栏 / 旧进度条，新露出来的窗口区域则透出底下的窗口。实测日志里滚动一档
+/// 连发 3 次重画、前两次 `clip=(0,0,0,0)`。改成 `GetDC` 直接画整窗（不受更新区裁剪），
+/// 画完 `ValidateRect` 把更新区收掉，语义就是"整窗立刻重画一次"。
 pub fn paint_video_shell(hwnd: HWND, chrome: &Chrome<'_>, pos_ms: u64, dur_ms: u64) {
     unsafe {
-        let mut ps = PAINTSTRUCT::default();
-        let hdc: HDC = BeginPaint(hwnd, &mut ps);
+        let hdc: HDC = GetDC(Some(hwnd));
         if hdc.0.is_null() {
-            let _ = EndPaint(hwnd, &ps);
             return;
         }
         let rc = client_rect(hwnd);
         let buf = super::dbuf::acquire(hdc, rc);
         let target = buf.as_ref().map(|b| b.dc()).unwrap_or(hdc);
         let brush = CreateSolidBrush(COLORREF(VIDEO_BACKGROUND_RGB));
+        let mut clip = RECT::default();
+        let _ = GetClipBox(hdc, &mut clip);
+        qlr_core::log_debug!(
+            "video",
+            "PAINT_SHELL t={} clip=({},{},{},{}) client={}x{}",
+            now_ms(),
+            clip.left,
+            clip.top,
+            clip.right,
+            clip.bottom,
+            rc.right - rc.left,
+            rc.bottom - rc.top
+        );
         FillRect(target, &rc, brush);
         let _ = DeleteObject(brush.into());
         let content = paint_chrome(target, rc, chrome);
         paint_progress_bar_dc(target, content, pos_ms, dur_ms);
         super::dbuf::blit_and_release(hdc, rc, buf);
-        let _ = EndPaint(hwnd, &ps);
+        ReleaseDC(Some(hwnd), hdc);
+        // 更新区必须自己收掉：不用 BeginPaint/EndPaint 就没人替它收，否则消息泵会一直重发 WM_PAINT。
+        let _ = windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None);
     }
 }
 

@@ -175,8 +175,17 @@ impl MpvPlayer {
         let player = Self { handle };
         player.set_option("wid", &wid.to_string());
         // 渲染与硬解：gpu-next + d3d11 在 Win10/11 上最稳；失败交给 mpv 自己回退。
+        //
+        // `QLRUST_MPV_VO` / `QLRUST_MPV_FLIP` 是两个**诊断开关**（1.15.13 查闪烁用）：
+        // 窗口缩放时的"透视/残影"疑在 DXGI flip swap chain 上，把这两项换掉就能做 A/B。
+        // 不设就完全走原来的默认值，不影响正式行为。
+        let vo = std::env::var("QLRUST_MPV_VO").unwrap_or_else(|_| "gpu-next".to_string());
+        let flip = std::env::var("QLRUST_MPV_FLIP").ok();
+        player.set_option("vo", &vo);
+        if let Some(f) = &flip {
+            player.set_option("d3d11-flip", if f == "0" { "no" } else { "yes" });
+        }
         for (k, v) in [
-            ("vo", "gpu-next"),
             ("gpu-api", "d3d11"),
             ("hwdec", "auto-safe"),
             ("osc", "no"),

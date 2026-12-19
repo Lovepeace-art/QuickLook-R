@@ -292,6 +292,16 @@ pub(crate) fn uses_image_zoom(kind: format::Kind) -> bool {
     )
 }
 
+/// 哪些静态位图型走 1.15.13 的无窗口 GPU 层。
+///
+/// **只给位图图片**。PDF 的滚动/翻页/目录、SVG 的缩放都依赖 `repaint` 里的旧
+/// `Canvas::Bitmap` 分支（`paint_pdf_flow_view` / `paint_overlays`），GPU 分支
+/// 是整帧早退，会把它们全部跳过——所以这两类仍走旧 GDI 路径。视频是 mpv
+/// 子窗口自绘，文本/表格等有自己的 GDI 通道，也都不在此列。
+pub(crate) fn uses_gpu_bitmap_layer(kind: format::Kind) -> bool {
+    kind == format::Kind::Image
+}
+
 /// 这个文件打开时窗口该多大（宽, 高，**含顶栏**）。
 ///
 /// `show_preview` 与预渲染（1.1.0）共用这一份计算：两边一漂移，预热就永远打不中
@@ -504,6 +514,21 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
         .as_deref()
         .map(format::kind_for_path)
         .unwrap_or(format::Kind::Unsupported);
+    // 1.15.13 test：上一张静态位图的 GPU 层不能留在下一张非静态位图下面。
+    if !uses_gpu_bitmap_layer(kind) {
+        qlr_platform::image_layer::hide();
+        // 视频浮层只认"预览窗句柄"：同一个窗口连着换文件时复用（重建要重开 D3D11 设备），
+        // 换成非视频再放掉。
+        if kind != format::Kind::Video {
+            super::video_strip::hide();
+        } else {
+            // 还是视频（换到另一个视频）：窗口几何与标题都会变，旧浮层必须先撤下来，
+            // 否则加载新文件的这几百毫秒里，旧顶栏 + 旧进度条会停在新窗口上
+            // （用户报的"切到另一个视频还会多出一条进度条"）。
+            super::video_strip::suspend();
+        }
+        super::chrome::forget_gpu_chrome();
+    }
     // §7 后端契约：谁能接这个文件由 `backend::resolve` 一处给出（原生 > 压缩包 >
     // 系统处理器 > 插件）；自然尺寸、表面、渲染分发都问它。
     let backend = target.as_deref().and_then(|p| backend::resolve(p, kind));
@@ -630,6 +655,7 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
         s.zoom = 1.0;
         s.pan = (0, 0);
         s.zoom_preview = false;
+        // 换文件时把上一条还没跑完的缩放补间掐掉（否则新图会从旧图的比例滑到 100%）。
         s.zoom_anim = None;
         // 带上一个文件残留的顶栏状态会串味：悬停按钮、页码输入、滚动条拖拽都清掉。
         s.hover_button = None;
@@ -644,6 +670,65 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
         s.base = natural.map(|_| (width, (height as i32 - reserve).max(1) as u32));
     });
     hotkey::set_capture_digits(false);
+
+    // 静态位图（图片/PDF/SVG）的公共页状态先写好：GPU 分支在下面提前 return，
+    // 不写的话翻页、PDF 目录、页码框都拿不到本文件的数据。
+    with_state(|s| {
+        s.page = first_page;
+        s.pdf_page = first_page;
+        s.pages = pages;
+        s.sheet_sel = None;
+        s.sheet_sel_focus = None;
+        s.sheet_dragging = false;
+        s.pdf_outline = Vec::new();
+    });
+    if kind == format::Kind::Pdf
+        && let Some(p) = target.as_deref()
+    {
+        let outline: Vec<(u8, String, usize)> = qlr_render::pdf::outline(p)
+            .into_iter()
+            .map(|e| (e.level, e.title, e.page))
+            .collect();
+        with_state(|s| {
+            s.pdf_outline = outline.clone();
+            s.toc = outline;
+        });
+    }
+
+    // 1.15.13 test：静态位图走无窗口 GPU 层。窗口尺寸与滚轮时的 SetWindowPos 完全沿用旧几何
+    // （同一个 `rect` / `window_size_for`）；只是上屏从 GDI StretchDIBits 换成 DirectComposition。
+    if uses_gpu_bitmap_layer(kind)
+        && let Some(p) = target.as_deref()
+        && qlr_platform::image_layer::show(preview_hwnd.raw(), work)
+    {
+        clear_archive_view();
+        drop_stale_shell_preview();
+        stop_audio();
+        stop_video();
+        with_state(|s| {
+            s.last_path = Some(p.to_path_buf());
+            s.last_show_at = Some(Instant::now());
+            s.visible = true;
+            s.chrome_hover = !s.config.auto_hide_chrome;
+            s.hold_frame = false;
+        });
+        window::show_at(preview_hwnd.raw(), rect, config.topmost);
+        hotkey::set_active(true);
+        hotkey::register_copy(preview_hwnd.raw());
+        notify_tray_failure_once(preview_hwnd.raw());
+        let (rw, rh) = render_box(kind, pages, width as i32, height as i32, reserve, 1.0);
+        request_render(p, rw, rh, 0);
+        let elapsed = with_state(|s| s.request_started.elapsed().as_millis()).unwrap_or_default();
+        log_info!(
+            SCOPE,
+            "SHOW target={} kind={} renderable={} plugin={} size={width}x{height} elapsed={elapsed}ms",
+            p.display(),
+            kind,
+            renderable,
+            "-"
+        );
+        return;
+    }
     let zoom = 1.0_f32;
     with_state(|s| {
         s.page = first_page;
@@ -693,7 +778,6 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
         // 否则它的子窗口会一直盖在列表上面（1.7.5，见 `drop_stale_shell_preview`）。
         drop_stale_shell_preview();
         window::show_at(preview_hwnd.raw(), rect, config.topmost);
-        sync_shadow();
         hotkey::set_active(true);
         // 1.9.4：Ctrl+C 用系统热键（预览窗拿不到焦点，钩子不可靠）。
         hotkey::register_copy(preview_hwnd.raw());
@@ -854,6 +938,7 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
     }
     // 视频（1.15.9）：在显示窗口**之前**打开视频并解出首帧，窗口一出现就是画面，
     // 不再"先黑一帧再出图"（用户反馈"首帧延迟"）。打开+首帧约 124 ms，这段时间窗口还没显示。
+    //
     if kind == format::Kind::Video
         && let Some(p) = target.as_deref()
     {
@@ -902,8 +987,6 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
     if let Some(pos) = current_window_pos() {
         with_state(|s| s.last_pos = Some(pos));
     }
-    // 柔和投影（1.0.10）：显示后立刻同步一次色调层（位置 + alpha 图）。
-    sync_shadow();
     // 开着的时候才需要旁听翻页键。
     // 跟随计时器从启动就跑（1.1.0）：窗口收着的时候它负责预渲染，所以这里不再重开。
     hotkey::set_active(true);
@@ -1088,50 +1171,12 @@ pub(crate) fn place_at(rect: &mut RECT, wanted: Option<(i32, i32)>, work: RECT) 
     *rect = rc;
 }
 
-/// 把投影浮层对齐到预览窗（拖动/改大小/显示后都要调；内部会缓存 alpha 图）。
-/// 上一次真正同步投影的时刻（拖动热路径上做节流用）。
-pub(crate) static LAST_SHADOW_SYNC: OnceLock<Mutex<Instant>> = OnceLock::new();
-
-pub(crate) fn last_shadow_sync() -> &'static Mutex<Instant> {
-    LAST_SHADOW_SYNC.get_or_init(|| Mutex::new(Instant::now() - std::time::Duration::from_secs(1)))
-}
-
-/// 把投影窗口对齐到预览窗口。
-///
-/// `throttle` 为真时最多每 8 ms 做一次：投影是**另一个分层窗口**，`SetWindowPos` 一次要走 DWM，
-/// 拖动时每帧都同步会让主窗口"追不上鼠标"（用户 1.4.1 反馈）。拖动结束会强制同步一次。
-pub(crate) fn sync_shadow_with(throttle: bool) {
-    // 拖动期间投影必须一直藏着：`sync_shadow` 会把投影窗口 `ShowWindow` 出来，
-    // 只在 on_drag_start 里藏一次会被下一次移动又亮起来（1.4.8 踩过）。
-    if with_state(|s| s.drag_from.is_some()).unwrap_or(false) {
-        if let Some(shadow) = with_state(|s| s.shadow).flatten() {
-            window::suppress_shadow();
-            window::hide_shadow(shadow.raw());
-        }
-        return;
-    }
-    if throttle {
-        let Ok(mut last) = last_shadow_sync().lock() else {
-            return;
-        };
-        if last.elapsed() < std::time::Duration::from_millis(8) {
-            return;
-        }
-        *last = Instant::now();
-    } else if let Ok(mut last) = last_shadow_sync().lock() {
-        *last = Instant::now();
-    }
-    let Some((shadow, preview)) = with_state(|s| s.shadow.map(|h| (h, s.preview))).flatten() else {
-        return;
-    };
-    window::sync_shadow(shadow.raw(), preview.raw());
-}
-
-pub(crate) fn sync_shadow() {
-    sync_shadow_with(false);
-}
-
 pub(crate) fn hide_preview() {
+    // 1.15.13 test：无窗口图片层在同一个 HWND 上，窗口隐藏前把 visual 一起放下。
+    qlr_platform::image_layer::hide();
+    // 视频浮层同理：目标绑在预览窗句柄上，窗口要没了就先放掉。
+    super::video_strip::hide();
+    super::chrome::forget_gpu_chrome();
     // 压缩包视图只在"当前这次预览"里有效（1.7.3）：收起就放掉，几千条目的树不该常驻。
     clear_archive_view();
     // 音频（1.7.9）：收起必须停声。`AudioPlayer` 的 drop 会 `MCI_CLOSE`，
@@ -1154,20 +1199,17 @@ pub(crate) fn hide_preview() {
     // `ShowWindow(SW_HIDE)`，它会**同步**把 WM_WINDOWPOSCHANGED / WM_PAINT 派发回
     // 我们自己的 wndproc，而 `repaint` 那条路要再拿一次 STATE 锁。此时本线程正持着
     // 锁 → 重入等待，整窗假死（空格关不掉、托盘退出卡住）。
-    let Some((preview, shadow, elapsed)) = with_state(|s| {
+    let Some((preview, elapsed)) = with_state(|s| {
         // 收起时把所有"本次预览的瞬态状态"一次性清干净（§7 收尾，平台层完善第 7 项）。
         // 以前这些赋值散在这里，字段一多就容易漏清（`surface` 就是新加的）。集中到
         // `State::reset_for_hide()`，新增瞬态字段只改那里 + 单测。
         s.reset_for_hide();
-        (s.preview, s.shadow, s.request_started.elapsed().as_millis())
+        (s.preview, s.request_started.elapsed().as_millis())
     }) else {
         return;
     };
     // 锁已经放掉了，这时候才真正隐藏窗口（见上面那段注释）。
     window::hide(preview.raw());
-    if let Some(shadow) = shadow {
-        window::hide_shadow(shadow.raw());
-    }
     // 数字输入模式的开关是**全局**的，所以放在锁外关（与 capture 一起收拾临时状态）。
     // 记一行日志：smoke 脚本可以按稳定字符串断言"收起之后确实释放了"。
     if hotkey::capture_digits() {
@@ -1176,7 +1218,6 @@ pub(crate) fn hide_preview() {
     }
     // capture 也要放掉：它挂在窗口上，隐藏窗口持有 capture 会吞掉后续鼠标消息。
     window::release_capture();
-    window::allow_shadow();
     window::stop_timers(
         preview.raw(),
         &[TIMER_TOAST, TIMER_SHELL_INPUT, TIMER_SHELL_SWAP],
@@ -1262,7 +1303,7 @@ pub(crate) fn pin_current() {
             return;
         }
     };
-    new_session(new, host, config, None, Instant::now());
+    new_session(new, host, config, Instant::now());
     let new_key = new.0 as isize;
     // 沿用上次窗口位置（位置记忆）。
     with_session(new_key, || {

@@ -45,6 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HHOOK, IsWindowVisible, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_REMOVE, PeekMessageW,
     PostMessageW, QS_ALLINPUT, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
     WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WindowFromPoint,
 };
 
 const SCOPE: &str = "hotkey";
@@ -760,6 +761,14 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         }
         let pt: POINT = info.pt;
         if pt.x < rect.left || pt.x >= rect.right || pt.y < rect.top || pt.y >= rect.bottom {
+            return CallNextHookEx(None, code, wparam, lparam);
+        }
+        // 1.15.13 test：矩形命中还不是"光标真的在预览窗上"。设置窗口浮在预览窗上面时，
+        // 鼠标点落在设置窗里，但它的坐标仍落在下层预览窗的 GetWindowRect 里 → 以前会
+        // 被这里拦下投给图片缩放，设置列表根本不滚（用户反馈的滚轮穿透）。
+        // 用鼠标点实际命中的窗口（取根窗）确认它就是这个预览窗。
+        let hit = WindowFromPoint(pt);
+        if hit.0.is_null() || GetAncestor(hit, GA_ROOT) != hwnd {
             return CallNextHookEx(None, code, wparam, lparam);
         }
 

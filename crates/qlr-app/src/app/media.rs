@@ -468,7 +468,10 @@ pub(crate) fn video_tick(hwnd: HWND) {
         sync_mpv_surface(hwnd);
         // mpv 自己渲染画面，父窗口每 50ms 只需要更新底部进度条；整窗 repaint 反而会拖慢 UI。
         if let Some((pos, dur)) = mpv_progress() {
-            window::paint_video_progress(hwnd, pos, dur);
+            // 浮层通道可用时只更那一条纹理（不上传顶栏、不整窗重画）；不可用回退 GDI。
+            if !super::video_strip::tick(hwnd, pos, dur) {
+                window::paint_video_progress(hwnd, pos, dur);
+            }
         }
         if ended {
             with_state(|s| {

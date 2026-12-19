@@ -419,8 +419,6 @@ pub(crate) fn paint_archive(hwnd: HWND) {
         window::ChromeButton::ZoomIn => "放大文字",
         window::ChromeButton::ZoomOut => "缩小文字",
     });
-    // 拖边/缩放后投影要跟上（和文本通道同样的道理，见 repaint 里的注释）。
-    sync_shadow();
     let rows = archive_rows();
     let layout = frame(hwnd);
     let rows_per_screen = archive_rows_per_screen(layout.content);

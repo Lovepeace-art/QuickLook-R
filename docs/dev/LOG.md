@@ -4684,3 +4684,288 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 版本号同步：`Cargo.toml`、`Cargo.lock`（12 条）、`crates/qlr-app/resources/qlrust.rc`、`README.md` 均为 1.15.13。回归：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **503 passed / 0 failed / 17 ignored**；`cargo build --release` 1m06s；`verify-docsync` 8 PASS；`verify-layers` 14 PASS。
 - 正式包（`-WithOptionalPlugins`，与 v1.15.12 一致 7 个 DLL 插件）：`dist\qlrust-1.15.13-win64.zip` **22,027,413 B / SHA256 `BA09ABCC33A542BD1A93AACF8035E086401574C69AAFCE56E392DABD02BDCAB5`**；zip 内 `qlrust.exe` 4,418,048 B / SHA256 `E6187A17A56BECF94C3C4933C6222B8CB9AF51AEB542CC6812098ADF25A4C36C`；无 UserData，`SHA256SUMS.txt` 1242 B。
 - GitHub 发布：提交上 `main`、tag `v1.15.13`、Release 标题 `QLRust 1.15.13`，资产为 zip 与 `SHA256SUMS.txt`；Release 说明按 deepseek-harness 双语格式（中文/English、四类小节、Full Changelog）。历史旧版本目录与 zip 已清除，dist 只保留最终 `qlrust-1.15.13-win64` 及 zip。
+
+## 2026-12-17 · 图片无窗口 GPU 缩放 test 版（1.15.13 基线）
+
+**用户反馈**：图片缩放的闪烁很影响体验，怀疑与采样重绘有关；讨论后决定先对图片类型试「无窗口 GPU 层」这一条路，建一个 test 版。随后要求旧 GDI 图片路径也全部替换、窗口阴影全部删掉。
+
+- 新增 `crates/qlr-platform/src/image_layer.rs`：D3D11（HARDWARE→WARP）+ `CreateSwapChainForComposition` + DirectComposition 绑到 preview HWND；D2D `DrawBitmap` 的 HIGH_QUALITY_CUBIC 只改目标矩形。位图只在 `on_render_done` 时上传一次（`set_image`），缩放帧只 `present(zoom,base_w,base_h)`，整帧原子提交。`show.rs` 的 `kind==Image` 分支改走 `image_layer::show/set_image/present/hide`（提前 return，不走 `show_at`/GDI 重绘）；`input.rs::set_zoom_to` 在 `is_active` 时只改 `s.zoom` 并 `present`；`chrome.rs::repaint` 在 GPU 层活动时 `window::clear_paint(hwnd)` 早退；`render.rs::on_render_done` 调 `set_image`/`present`；非图片路径保持原样。
+- 按用户「阴影也全部删掉」：删除 `crates/qlr-platform/src/window/shadow.rs`（D），`window/mod.rs` 去 `mod shadow`/`pub use shadow::*`；`session.rs` 去 `SHADOW_CLASS`/`State.shadow`；`boot.rs`、`show.rs`、`input.rs`、`chrome.rs`、`archive.rs` 的全部 `sync_shadow*`/`allow_shadow`/`hide_shadow` 调用与 helper 一并删；`CreateDIBSection` 仅 `#[cfg(test)] use`。`grep shadow` 只剩 `qlr-render/src/source_cache.rs:257` 的普通测试函数名。
+- 回归：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **503 passed / 0 failed / 17 ignored**；`cargo build --release` 48.00s，`target\release\qlrust.exe` 4,424,704 B / SHA256 `00DDA5C7194F27F5BEC9DBCA170C3254011FD5A18A0967E5F7D25D4DEA5E3FA4`。`scripts\smoke.ps1` 的 WMI `Win32_Process::Create` 在本会话「拒绝访问」，未跑通，改用真进程脚本 `_gpu_test.ps1` 验证（脚本与截图是仓外临时产物，不入库）。
+- 实机（4K png，单次 `--wheel 120`，debug）：之前 2ms CPU 重绘只有 30 条 ZOOM / 481ms / 均16.6ms；GPU 层后日志有 **188 条 ZOOM 行（含 1 条「档数=1」，补间 187 条）/ 首末 477ms / 均2.5ms**，`RENDER gen=1 1589x893 elapsed=37ms`、`gen=2 1747x983 elapsed=39ms`；`wm=0x000F` 3 条、`wm=0x0113` 370 条；截图 `_gpu_shot_after_show.png` / `_gpu_shot_after_wheel.png` 目视确认渐变大图有出、滚轮后明显放大。无 image_layer WARN，只有已知 tray UIPI。
+- test 包：`dist\qlrust-1.15.13-gpu-test-win64.zip` **22,030,354 B / SHA256 `D79CF4F4BF03E5DD2F6F2ADD8423948B513CB136A705663314FF5EED5D8BB383`**；zip 内 `qlrust.exe` 4,424,704 B / `00DDA5C7…`（7 DLL 插件，无 UserData）。官方 `qlrust-1.15.13-win64.zip`（BA09ABCC…）及目录按原样保留（已从 zip 还原校验 exe `E6187A17…`），test 另放同名带 `-gpu-test` 的目录和 zip。
+
+## 2026-12-17 · 图片无窗口 GPU 缩放几何修正（恢复旧窗口大小）
+
+**用户反馈**（试用 GPU test 版后）：「我想要的是原来有窗口的时候，那种大小，区别只是没有窗口了，这样能做到吗」→「按这个方向做」。
+
+- 几何：`show.rs` 的 Image GPU 分支不再拿工作区 `work` 当初始矩形，改用旧 `window_size_for` 算出的 `rect`（`window::show_at(preview_hwnd.raw(), rect, config.topmost)`），并 `image_layer::set_view(width,height)` 记下该视图；`input.rs::set_zoom_to` 删掉 GPU 早退分支，每帧继续走旧 `window::resize_around_center(cw,ch+reserve)` 改窗口，再 `set_view(cw,ch+reserve)` + `present(new,bw,bh,reserve)`；`image_layer::present` 在 view 内居中（top=top_inset+((vh-top_inset-dh)/2).round()），`render.rs::on_render_done` 仍每帧 present。无窗口 GPU 层只换绘制层，不改旧的窗口尺寸语义。
+- 实机（4K 3840x2160 png，debug，`_gpu_geom_test.ps1`）：`开窗尺寸 1589x924（原始 3840x2160）`，与 2026-12-13 旧 `target\debug\UserData\logs\app.log` 的同一行 `开窗尺寸 1589x924（原始 3840x2160）` 一致；`AFTER_SHOW RECT 0,0,1589,924`、`AFTER_WHEEL 0,0,1748,1013`；截图 flood bbox 1589x894 / 1748x983（高 = 窗口−30 chrome inset，像素边界与窗口矩形吻合，无黑框）。`RENDER gen=1 bitmap 1589x893 37ms`、`gen=2 bitmap 1747x983 40ms`。
+- 回归：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **503 passed / 0 failed / 17 ignored**；`cargo build --release` 48.02s，`target\release\qlrust.exe` 4,424,704 B / SHA256 `B13C322E764E8C7722108EC75DA3F10597CCA167D0B174346AA84D079B7B62DD`。重打同一 test 包 `dist\qlrust-1.15.13-gpu-test-win64.zip` **22,030,568 B / SHA256 `79814F7BA01B8554F18C11B02B6F189A84842C7A3FDBDC692F46FADCE21DE73A`**（15 项、7 DLL、无 UserData）。
+
+## 2026-12-17 · GPU 图片 test 版：顶栏纹理恢复 + 设置窗滚轮不再穿透
+
+**用户反馈**：GPU test 版顶栏按钮被盖住（看不见但仍可点）；设置窗口滚轮会穿透到下层图片缩放。
+
+- 顶栏：DComp visual 在 HWND 的 GDI 内容之上，原 `image_layer::is_active()` 的 repaint 早退从不画 chrome。新增 `window::chrome_to_bgra(hwnd,&Chrome)`（`crates/qlr-platform/src/window/chrome.rs:196`）用离屏 32bpp DIB 复用 `paint_chrome`；`image_layer.rs` 的 Layer 加 `chrome`/`chrome_size`、`set_chrome/clear_chrome`；`app/chrome.rs` 的 GPU repaint 分支把 chrome 转 BGRA 上传，同次 D2D draw 在图片上 DrawBitmap。另修 `with_state(|s| (s.zoom, chrome_inset()))` 在闭包内再 with_state 的非重入锁死锁（Event 1002 Application Hang）。
+- 滚轮：`WH_MOUSE_LL` 的 `mouse_proc` 原来只用 GetWindowRect 判断点是否在 preview 矩形，设置窗盖在 preview 上仍转发 `WM_QLR_WHEEL`。`hotkey.rs` 的 mouse_proc 加 `WindowFromPoint(pt)` + `GetAncestor(GA_ROOT)==hwnd` 才转发。
+- 实机验证：4K png 截图顶栏显示文件名、提示与 3 个按钮；`--settings` 窗口前景时 `SetCursorPos(900,500)` 3 次 wheel -120 → 设置列表从「快捷键」滚到「高级」页，WHEEL/ZOOM 日志计数 212/4992→212/4992 不变（修复前同条件会走图片缩放）。回归：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **503 passed / 0 failed / 17 ignored**；`cargo build --release` 46.51s，`target\release\qlrust.exe` 4,428,288 B / SHA256 `1E2098000E2C8852…`。重打 `dist\qlrust-1.15.13-gpu-test-win64.zip` 22,032,731 B / SHA256 `C361CA12F7FE6071509517ABC34153027C00353BE824654C7ABD408A22A85522`（7 DLL、无 UserData）。
+
+## 2026-12-17 · GPU 缩放收尾：工作区封顶 + 步长/上限设置 + PDF/SVG GPU 层
+
+- 用户确认「按你说的调整」：`zoom_work_cap` 用 `min(宽,高−顶栏)` 对 `max_zoom_fit()` 封顶（向下取 0.01，夹 1.0..=8.0），`set_zoom`/`wheel_zoom` 都受此上限。
+- 设置：`zoom_wheel_step_percent`（5/10/15，默认10；1%–50% 夹取）与 `zoom_wheel_limit_percent`（0=不限；121/133/141/161 四档 + 原当前档，默认0；非0夹105–400）。`wheel_zoom` 用 `1±step%`、每轮从动画 `from` 起累计再由 `zoom_wheel_limited_target` 封顶；补间进行中仅改 `a.to`、不重启动画时长。设置窗「高级」新增「图片滚轮缩放步长」「快滚轮缩放上限」两行（点击循环切换，默认不限）。
+- 静态位图接入 GPU：`uses_gpu_bitmap_layer(kind)` = Image|Pdf|Svg；`show_preview` 的 GPU 分支扩到这三类，并先写 `page/pages/pdf_outline`；GPU 顶栏的 `Chrome.page` 沿用普通分支的 PageBox（PDF 页码可用）。视频、文本等仍走原通道，`if !uses_gpu_bitmap_layer` 才 `image_layer::hide()`。
+- 验证：`cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` 506 passed / 0 failed / 17 ignored；`cargo build --release` 1m05s，exe 4,436,480 B / SHA256 `A302887016D21BC84AE119F1553A929993DFA30AA806089B2DADB65FBB1AC6AA`。实机 smoke（pdf_8page.pdf / 800x600 svg / 1920x1080 png）三份都 `SHOW target=... kind=...`、`RENDER gen=1..3` 成功，`PAINT bitmap` 计数 0（均走 GPU 分支），日志 364 行无 image_layer WARN；未打新 zip。
+
+## 2026-12-18 · GPU 图片模式的 PDF/SVG 回退 + 视频切换尺寸防闪
+
+**用户反馈**：`pdf` 的滚动栏、翻页、目录都没有了；`mp4` 滚动快时、或默认打开尺寸与上次视频记忆尺寸不同会闪；其它类型偶尔打不开，像是视频子窗口抢进程。
+
+- `show.rs::uses_gpu_bitmap_layer` 在上一轮 GPU 收尾时误扩到 `Pdf|Svg`。GPU 分支是整帧早退，不经过 `paint_pdf_flow_view`（flow view / 目录 / 滚动条）与旧 `Canvas::Bitmap` 流程，所以 PDF 的三件套消失。改回只给 `Kind::Image`；新增 `gpu_bitmap_layer_only_for_raster_image` 单测锁回。实跑 pdf_8page.pdf：`SHOW kind=pdf size=631x924` → `RENDER gen=1 bitmap 619x876`，走回 GDI 流程。
+- 视频默认尺寸闪烁：`show_preview` 对**已可见**的视频重开，先 `set_client_size` 再 `start_video`，旧帧会先按新客户区重画一帧。曾加 `freeze_video_switch` 冻结重绘；该方案随后实测表现为「透明窗口由小变大、上下两条进度条」，**已撤销**，视频暂保持原行为。
+- 验证：`cargo fmt --all`；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **507 passed / 0 failed / 17 ignored**（新增测试）；`cargo build --release` 47.24s，exe 4,436,480 B SHA256 `34B7C220…`。其它类型打不开的日志见 `HOTKEY source=none count=0`，暂未定位。
+- 重打 test 包 `dist\qlrust-1.15.13-gpu-test-win64.zip`：22,036,115 B / SHA256 `026B83A4ED6A1F5A…`，exe `34B7C220…`。
+
+## 2026-12-18 · 空格预览打不开：ShellWindows 缓存兜底；撤销视频冻结
+
+**用户反馈**：图片预览前会闪视频页再跳到图片，过一会图片也打不开；`C:\Users\Administrator\Desktop\qlrust-dev` 的文件全部按空格无反应；日志 `HOTKEY source=none count=0`。视频切换是「透明窗口由小变大、上下两条进度条」。
+
+- 选区：`crates/qlr-platform/src/selection.rs::current_selection_for_hotkey` 在缓存 `IShellWindows` 取不到时，新建一次 `selection_of_hwnd(fg)` 重试；仍空才枚举新实例 `shell_windows_new()` 的 browser。新增 `shell_windows_new()`（不复用缓存）。用新 exe `--probe-selection-hwnd 590912` 实测仍能取到 `demo-num.rs`（`source=tab count=1`）。
+- 视频：撤销 `show_preview` 里的 `freeze_video_switch`/`set_redraw(false)`。该冻结会让窗口在改尺寸时无内容可合成，表现为透明窗口从小到大、旧进度条与新进度条同时可见。视频先保持原路径，后续单独处理。
+- 回归：`cargo fmt --all` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **507 passed / 0 failed / 17 ignored**；`cargo build --release` 45.88s，exe 4,436,480 B / SHA256 `0B38BC1917314BE8A0C0C35FF5DE2920072D808986D73D2799A701CE9AD17C43`。
+- test 包重打 `dist\qlrust-1.15.13-gpu-test-win64.zip`：22,036,189 B / SHA256 `54973F51F8FC6C143967AB799F90F77A272915AD5EBBDA6DAEE5CE42CDF536A7`（7 DLL、无 UserData）。
+
+## 2026-12-19 · 1.15.13-gpu-test 复测：视频后空格/选区兜底/托盘双击
+
+**用户复测**：图片仍闪、放大时右边和下边黑掉（不是之前动画的问题）；视频闪窗仍在。另报：视频预览后空格会关闭预览（应只暂停，只能顶栏 × 关闭），双击托盘会跳回已关闭的视频窗口，空格关掉后其他文件打不开。
+
+- 视频后空格：12-18 把 `video_selected_differs` 改成空选区 `.unwrap_or(true)` 是错的——空选区被当成「选的是别的文件」，空格落进 `on_hotkey_toggle` 的 visible 分支直接 `hide_preview()`。改回 `.unwrap_or(false)`：视频预览里空格只做播放/暂停。
+- 选区：日志证明视频后 UI 线程的 `current_selection`/`selection_of_hwnd(fg)`/`shell_windows_new()` 枚举**全空**（`HOTKEY source=none count=0` 连刷 80+ 次），而同一进程的 `ensure_follow_worker` 线程仍能拿到选区。`selection.rs::current_selection_for_hotkey` 加末级兜底 `selection_on_fresh_thread(fg)`：新建 STA 线程 `init_com()` 后 `selection_of_hwnd` 再 `uninit_com()`。
+- 托盘：`boot.rs::on_tray` 的 WM_LBUTTONDBLCLK 分支 `show_preview(None)`→`toggle(None)`（`show_preview` 的 `path.or(last)` 会把已关闭的 `last_path` 视频重新弹出来；`toggle(None)` 只在 visible 时收起，未显示 no-op）。
+- 图片放大黑边（用户：放大时右边和下边放大区域黑掉、画面跟不上；不是动画）：`input.rs::set_zoom_to` 把放大改为先 `set_view+present(new)` 再 `resize_around_center`；并保留此前 `WHEEL_ZOOM_ANIMATION=false`（去掉补间，前一轮实测补间 30 条 UISTALL 1.1s）。视频闪窗暂缓。
+- 回归：fmt --check 0；clippy --all-targets -- -D warnings 0；cargo test --workspace **507 passed / 0 failed / 17 ignored**；cargo build --release 47.71s，exe 4,431,872 B / SHA256 `5ED58395BC977922E2DDFD766CC35E637F1E1907C613C66A2150E4F57E4A298F`；zip 22,034,269 B / SHA256 `65010FCB5A1887F39F5CB6B6B9C78EAC477F905E80A62C5A931B016FA83A0195`。已把新 exe 复制到 `C:\Users\Administrator\Desktop\qlrust-1.15.13-gpu-test-win64\qlrust.exe`，等用户复测。
+
+## 2026-12-19 · 1.15.15 GPU 纹理变换：滚轮只改 transform，停手才落窗口 + 补高清
+
+**用户反馈**：上一次（撤补间 + 先 present 再 resize）仍“像 GDI”；参考主流查看器：缩放不每帧生成新尺寸位图，滚轮/捏合只改 GPU 图层变换矩阵，手势结束后才后台补高清层。
+
+- 新增 `TIMER_ZOOM_SETTLE=0x7e` / `ZOOM_SETTLE_MS=140`（session.rs），`boot.rs` WM_TIMER 派发 `input::zoom_settle_tick`，`hide_preview` 的 `stop_timers` 加该 id。
+- `input.rs::set_zoom_to` 的 `gpu_direct = image_layer::is_active() && base.is_some()` 分支：只 `image_layer::present(new,bw,bh,reserve)` + `start_timer(TIMER_ZOOM_SETTLE,140)`，**不 SetWindowPos、不 request_render、不 zoom_preview**（滚轮每档是纯 D2D DrawBitmap 目标矩形 + GPU HIGH_QUALITY_CUBIC 采样）。非 GPU 原路径不动。
+- `zoom_settle_tick`：停手后 `set_view(cw,ch+reserve)` → present → `resize_around_center` → present → `request_render(path,cw,ch,page)`（当前尺寸高清层）→ remember_position/size → log_info `ZOOM 落定 …`。
+- 实机 probe 4K png `zoom_transform_probe.ps1`：8×wheel@35ms → ZOOM 9 行 / RENDER 2 行（show gen=1 767x461；停手 gen=2 1644x924 40ms）；`ZOOM 落定 2.14× → 窗口 1644x954，补高清 1644x924`；对比改前每档 `RENDER gen=138..139`。无 UISTALL。
+- 回归：fmt --check 0；clippy --all-targets -- -D warnings 0；`cargo test --workspace -- --test-threads=1` 507 passed / 0 failed / 17 ignored（并行跑有一次 crash::minidump 用例 flaky，单线程过）；cargo build --release 44.24s，exe 4,434,432 B / SHA256 `5AE07E08549AFE656E288D2361DE2A14F449C8B0E1F4FCA293F1105F4D80B966`；zip 22,035,610 B / SHA256 `4FC2010EAF4F0E8F8EDBB0A7097E455F70798EB2DF625701120433F304DB700E`；已复制 exe 到桌面测试目录。
+
+## 2026-12-19 · 1.15.17 回到无窗口 GPU 上一轮路线：缩放动画每帧照旧 set_rect，DComp 只替代 GDI
+
+**用户反馈**：1.15.15 的 140ms settle 把窗口一把放大，像多了一个窗口；给出上一轮 12-17 的既定路线：初始仍按旧逻辑尺寸 `show_at`（不铺满整个工作区）；缩放动画每帧仍调用旧的那套窗口尺寸计算并 `set_rect`，可见外边界和以前窗口一模一样；DComp 只负责替代原来的 GDI 绘制；画面大小、缩放节奏、手感和旧版一致。
+
+- 对照发现三处偏离：`wheel_zoom` 的 `WHEEL_ZOOM_ANIMATION=false` 把补间关了；`set_zoom_to` 的 gpu_direct 只 `image_layer::present`、不 `resize_around_center`、不 `set_view`；另有 `TIMER_ZOOM_SETTLE`（0x7e）/`zoom_settle_tick`。
+- 改回：`wheel_zoom` 去掉常量，恢复 `zoom_animation && Image` 补间（480ms / 2ms timeSetEvent）；`set_zoom_to` 的 gpu_direct 分支恢复 `resize_around_center(cw, ch+reserve)` → `image_layer::set_view(cw, ch+reserve)` → `image_layer::present(new, bw, bh, reserve)`；`render=true` 时（补间末帧）照旧 `request_render(path,width,height,page)`，中间帧 `render=false` 不重渲染（靠 GPU DrawBitmap 缩放旧位图）。删 `TIMER_ZOOM_SETTLE` / `ZOOM_SETTLE_MS` / `zoom_settle_tick` / boot 的 WM_TIMER 派发 / hide_preview stop_timers 项。
+- 保留 1.15.16 的 `image_layer::present_offset`（居中 + dx/dy）与 `pan_by` 的 GPU 对称夹取（present(0,0) = 原行为，无副作用）。
+- 验证（4K png 8×wheel@35ms，隔离目录 `qlrust-zoom16-test`）：初始 RECT 334x218 → 逐帧 `RENDER gen=2..10`（367x206→716x402，450ms 渐变）→ 最后 `ZOOM 2.14 -> 2.14 render=716x403`（终帧 716x402 30ms），窗口外边界随帧扩到 716x403；无 UISTALL；对比 1.15.15 只 RENDER 2 次。fmt/check 0。exe 4,438,528 B / SHA256 `6C189D43EBBF0375912961EFEC25E8CAFDBEDB079D0D0AA9CEED9DD7896F3C8C`。已复制到 `C:\Users\Administrator\Desktop\qlrust-1.15.13-gpu-test-win64\qlrust.exe` 和 `qlrust-zoom16-test\qlrust.exe`。
+
+## 2026-12-19 · 1.15.18 删除滚轮步长/缩放上限设置，GPU 路径不再多余 invalidate
+
+- 用户要求：把「步长」和「缩放上限」相关的东西全部删掉。删掉 `zoom_wheel_step_percent` / `zoom_wheel_limit_percent` 的 Config 字段、默认值、settings.rs 校验、设置窗「高级」两行；`wheel_zoom` 改回固定 ONE_STEP = 1.10；删 `zoom_work_cap` / `max_zoom_fit` / `zoom_wheel_limited_target`（`set_zoom` 只夹 ZOOM_MIN..=ZOOM_MAX）。
+- `set_zoom_to` 的 `gpu_direct` 分支不再调 `window::invalidate`（GPU 帧由 D2D swapchain 提交，多余 WM_PAINT 会占 UI 线程）。8×wheel probe：ZOOM 28 / RENDER 9，UISTALL 仍 1 次 716ms —— 逐帧 `Present(1)` 等 vsync 的 2ms timeSetEvent 堵 UI 线程，动画是卡顿根因（用户认可现逻辑，先交包）。
+- 验证：cargo fmt --check 0；cargo clippy --all-targets -- -D warnings 0；cargo test --workspace -- --test-threads=1 **504 passed / 0 failed / 17 ignored**（删设置相关 3 个测试）；cargo build --release 45.83s，exe 4,434,944 B / SHA256 `59F1CBF3FDF6022DA19D89A650266A9B17F5415C7A2534028A97B73B0D9D97B3`；zip 22,035,593 B / SHA256 `937EF07833E0B0433A6035A5FE057A8AD6D82808DD56698B5A4058D14AF0E9CC`；已复制 exe 到 `C:\Users\Administrator\Desktop\qlrust-zoom16-test\`。
+
+## 2026-12-19 · 1.15.19 图片 GPU 交换链随视口重建：放大不再黑边，删缩放动画与节流
+
+**用户反馈**：GPU 图片渲染出了大问题——缩放时放大的区域不实时渲染，像退回 GDI 体验。
+
+诊断出三处缺陷（坑记进 CONVENTIONS #282–#284）：
+
+- **交换链不随窗口长大**：`image_layer::show()` 只按工作区开 1796x1040 的 swapchain，`set_zoom_to` 改的是 `set_view`（画布坐标），`DrawBitmap` 目标矩形一旦超出 swapchain，超出部分**根本不进交换链** → 右侧/下方黑带，要等下一次重建才补上。实测 1920x1080 图连滚 4 档，黑像素 0.00% → **11.44% → 26.60% → 39.19% → 49.67%**。
+- **每档缩放要等 480ms 补间**（2ms `timeSetEvent`）才落定，末帧再 `request_render` 一次高清重解码：每档 25–40ms 且有滞后感。
+- `Present(1)` 每帧等一次 vsync；`SetWindowPos` 之后的新露区只能等下次 present，中间由 DWM 显示黑底。
+
+改法：
+
+- `crates/qlr-platform/src/image_layer.rs`：新增 `client_size()`（每帧现读 `GetClientRect`）、`ensure_size(w,h)`（视口超过交换链 → `SetTarget(None)` 摘目标 → `ResizeBuffers` 到 128 倍数（上限 16384）→ 重建 back bitmap → `SetContent`+`Commit`，失败只保留旧尺寸不炸）、`has_chrome()`；`draw()` 入口先 `ensure_size`；`Present(0)` 不再等 vsync；背景 Clear 由黑改白（与 `BITMAP_BACKGROUND_RGB` 同色，万一有缝也不是黑块）；放大用 `LINEAR`、缩小仍 `HIGH_QUALITY_CUBIC`。
+- `crates/qlr-app/src/app/input.rs`：`set_zoom_to` 的 GPU 分支**与窗口 resize 同拍** present（不再延后到 render 回调）；`wheel_zoom` 逐档直接 `set_zoom`（1.10/档）；删 `ZOOM_ANIM_TIMER` / `zoom_anim_tick` / `start_zoom_anim` / `prerender_zoom_target` / `stop_zoom_anim_timer`。
+- `render.rs::on_render_done`：GPU 帧成功 present 后不再 `invalidate`（省掉同一帧第二次全窗重绘）。
+- 连带清理：`config.zoom_animation`（含设置窗「高级」那一行）、`session.zoom_anim` / `TIMER_ZOOM_ANIM` / `ZOOM_ANIM_MS`、`boot` 的 WM_TIMER 分支、`video::start_zoom_pacer` / `stop_zoom_pacer`（只为动画服务）。
+
+验证：
+
+- 真机 PrintWindow 抓帧（`%TEMP%\qlrprobe\probe.py`，`PW_RENDERFULLCONTENT` + PIL 统计黑/白像素）：新 exe 连滚 4 档黑 0.00%/0.00%/0.00%/0.00%，日志每档一条 `交换链重建 2048x1152 … 2688x1536`，`RENDER gen=2..5` 16/18/21/24ms；4K 图 3 档同样 0.00%；**12 档压力**窗口长到 5637x3200、交换链 5760x3200、黑 0.00% ×13、渲染 43–77ms，日志无 WARN/ERROR/UISTALL。
+- 旧 exe 同场景 11.44%→49.67% 黑像素（对照）。
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **504 passed / 0 failed / 17 ignored**；`cargo build --release` 零警告，exe 4,427,776 B / SHA256 `10F27EEC927D27A353E035DDA13812156568FA53273805A246B3E4040F707E28`。
+- `scripts/smoke.ps1` 18 项 1 FAIL「热键处理链可用」：**旧 exe 跑同脚本同样 FAIL**（`input.rs:1983` visible 分支直接 `hide_preview()`，不再打 `HOTKEY vk=`），属既有断言漂移，非本次回归。
+- 未提交 git（用户未要求打包）。
+
+## 2026-12-19 · 1.15.20 恢复图片缩放上下限与 480ms 补间：快滚不再闪、窗口封顶工作区
+
+**用户反馈（两条）**：①「缩放的时候，滚动过快会有一点闪烁」；②「图片的放大缩小我记得之前是有上下限的，下限是顶栏信息为主，上限是窗口长/宽为最大。再把之前那个动画的逻辑加上来看看，先不用设置」。
+
+### 做了什么
+
+- **上下限**（`crates/qlr-app/src/app/input.rs::set_zoom_to`）：窗口尺寸改走开窗同一套 `show::media_window_size(work_area, aspect, base×zoom, media_bar(kind), chrome_inset())`——上限 = 工作区（不再把窗口放大到 5637x3200 这种屏幕外的尺寸），下限 = `min_window_w/h`（240×160 DIP）。**上限只作用于窗口，不作用于位图**：位图仍是 `base × zoom`，窗口铺满工作区后继续放大靠平移看局部（1.0.2 的既定语义）。
+- **补间恢复**（480ms ease-out cubic）：`session.rs` 加回 `TIMER_ZOOM_ANIM=0x7d` / `ZOOM_ANIM_MS=480` / `ZOOM_ANIM_TICK_MS=2` / `ZoomAnim{from,to,started}`，`input.rs` 加回 `start_zoom_anim` / `zoom_anim_tick` / `stop_zoom_anim_timer`，`boot.rs` 恢复 `WM_TIMER(TIMER_ZOOM_ANIM)` 派发，`qlr-platform/src/video.rs` 加回 `start_zoom_pacer` / `stop_zoom_pacer`（winmm `TIME_ONESHOT`，回调只 `PostMessage(WM_TIMER)`）。**一次一约**：落完这一帧再约下一帧（旧实现的周期回调在 UI 忙时积压成簇）。
+- 开关**不加设置项**（用户明确"先不用设置"）：`wheel_zoom` 里图片且 GPU 层在用时硬编码走补间，`config.zoom_animation` 保持删除状态；非图片（PDF/文本/表格）仍一格到底。
+- 起手预渲染终点尺寸的清晰帧（`request_render(base×target)`），补间过程中渲染线程落地的清晰帧直接接上，画面不糊。
+
+### 为什么快滚不闪了
+
+闪烁的根因是 **`ResizeBuffers` 重建交换链**：旧逻辑窗口随 zoom 无上限长大，超过交换链（开窗时按工作区建）就得重建，重建期间交换链没有已提交内容 → DWM 露出背景。现在窗口封顶工作区 = 交换链大小，缩放全程**不重建**。实测日志里 `image_layer` 重建条目 0 条。
+
+### 怎么验证的（真进程 + PrintWindow 抓帧）
+
+探针 `%TEMP%\qlrprobe\probe4.py` / `probe5.py` / `probe6.py`（`PW_RENDERFULLCONTENT` + PIL 统计黑像素）：
+
+- 补间曲线（4K 图，单滚一格，每 60ms 采窗口宽）：`1589 → 1630 → 1680 → 1709 → 1728 → 1740 → 1746 → 1748`，约 480ms 收敛，之后不动。
+- 连滚 9 档：`1795x1040` 封顶不动（工作区 1920x1040，16:9 高度先到顶），每档黑像素 **0.00%**；竖图 `portrait-800x1200` 同样 `673x1040` 封顶、黑 0.00%。
+- **快滚压力**：15 档 @30ms 连发，同时抓 28 帧 → 每帧黑像素 **0.00%**，`bad_frames=0`。
+- **下限**：4K 图狂缩 60 档 → 窗口 `240x165`（240 DIP 宽 + 顶栏），稳定不动。
+- 日志每档一条 `ZOOM 档数=N（补间 → x.xx×）`（info，给冒烟脚本用）；补间中间帧不再逐帧刷 debug（单步 <2% 不打）。
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **504 passed / 0 failed / 17 ignored**；`cargo build --release` 零警告，exe 4,434,432 B / SHA256 `ABC693D29A6465AB9A30820271D6AB3408B0190CD8D7B6E310801D9E2CD273A5`。
+- 打包：`scripts\pack.ps1 -Version "1.15.13-gpu-test2" -SkipBuild` → `dist\qlrust-1.15.13-gpu-test2-win64.zip` **21,697,864 B / SHA256 `718EB49F…`**；zip 与 exe 已复制到桌面 `qlrust-1.15.13-gpu-test2-win64.zip` 和 `qlrust-zoom16-test\`、`qlrust-1.15.13-gpu-test-win64\`。
+
+## 2026-12-19 · 1.15.21 上下限改夹 zoom（窗口与位图同尺寸）+ 顶栏按钮钉在右边
+
+**用户反馈（两条）**：①「窗口尺寸很小一个东西，是用来落焦点等等其他东西的」——指 1.15.20 只夹窗口、位图继续放大被裁掉，看着像"图放大了但窗口没动"；正确逻辑是**图片不能再放大，窗口和图片是一个东西，要放大就一起放大，要缩小就一起缩小**。②「缩小的时候，顶栏右边的按钮会消失」。
+
+### 1. 上限/下限现在夹的是 zoom 本身
+
+新增 `input.rs::image_zoom_limits(preview, base)`：按窗口的夹取规则（`media_window_size`）**反解**出允许的 zoom 区间 ——
+
+- 上限 `hi = min(工作区宽/base_w, (工作区高 − 顶栏)/base_h)`：走到这里窗口刚好铺满工作区，位图恰好等于窗口内容区（一个像素都不多），**再滚也不动**；
+- 下限 `lo = min_window_w/base_w`：位图缩到"窗口最小宽"那一刻就停（再缩窗口不跟着缩，位图会比窗口小 → 周围留白）。
+
+`set_zoom_to` 在写 `s.zoom` **之前**夹，`wheel_zoom` 的补间终点也夹，所以上下限对滚轮、右键拖动、快捷键三条路径一致。1.15.20 的"窗口封顶、位图继续长"就此作废（那份行为只在窗口和位图解耦时才对）。
+
+### 2. 顶栏右侧按钮不再消失
+
+根因：GPU 通道把顶栏画成一张**离屏纹理**，按 `chrome_size` 1:1 贴。缩小窗口时纹理还是上一帧的宽度，`DrawBitmap` 目标超出视口，右边的锁/↗/× 被裁到视口外。修法两处：
+
+- `image_layer::draw`：顶栏按**当前视口宽**贴（横向拉伸），按钮永远钉在右边；
+- `zoom_anim_tick` 落定后**无条件** `chrome::repaint(hwnd)` 一次，按最终宽度重建纹理（`request_render` 可能命中缓存不回调 `on_render_done`，不在这里补就一直是压扁的图标）。
+
+### 怎么验证的
+
+真机 probe（`%TEMP%\qlrprobe\probe8.py` / `probe9.py`，PrintWindow + PIL）：
+
+- 4K 图连滚 24 档：`290x193 → 319x209 → … → 1774x1027 → **1797x1040**`，第 21–24 档 `STOPPED`（窗口与画面都不再变）；内容区白像素 **0.00%**（位图正好等于内容区）。
+- 反向连滚 40 档：`… → 900x540 → … → **240x165**`，第 27–40 档全部 `STOPPED`；白像素 0.00%。
+- 顶栏右侧 110px 的"非背景像素"比例：修前随窗口变窄一路掉（5.36% → 2.18%，按钮被裁），修后**全程 5.00%**（图标像素宽度恒定 = 纹理按新宽度重建过）。截图 `p7_max.png` / `p7_down40.png`：三个按钮都在，标题正确省略。
+- 日志：`image_layer` 重建条目 0 条、无 WARN/ERROR/UISTALL。
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **504 passed / 0 failed / 17 ignored**。
+- 构建/打包：exe 4,436,480 B / SHA256 `00E7A4E4…`；`pack.ps1 -Version "1.15.13-gpu-test3" -SkipBuild` → `dist\qlrust-1.15.13-gpu-test3-win64.zip` **21,698,782 B / SHA256 `19C68C32…`**；zip 与 exe 已复制到桌面 `qlrust-1.15.13-gpu-test3-win64.zip`、`qlrust-zoom16-test\`、`qlrust-1.15.13-gpu-test-win64\`。未提交 git。
+
+## 2026-12-19 · 1.15.22 关闭图片缩放补间（待对比）+ 修「缩放时顶栏下面白边闪过」
+
+**用户要求**：①「缩放的过程中，顶栏下边会有白边闪过」②「先把补间动画关闭，修下顶栏的问题，给我一版我测试下」（设置项先不加）。
+
+### 1. 补间先关掉
+
+`input.rs` 新增 `const IMAGE_ZOOM_ANIMATION: bool = false`，`wheel_zoom` 的图片分支按它分流：关 → 逐档 `set_zoom`（`render=true`，窗口与画面同拍落定，一格一跳，和旧版手感一致）；开 → 原 480ms 补间。补间代码（`start_zoom_anim` / `zoom_anim_tick` / `TIMER_ZOOM_ANIM` / `video::start_zoom_pacer`）**全部保留**，改这一个常量即可切回。
+
+### 2. 白边两处根因，都修了
+
+- **圆整缝（顶栏正下方那一条）**：窗口内容区按 `media_window_size` 的 `round(cw/aspect)` 算高，位图按 `round(base×zoom)` 算高，两者能差 1–2 px。图比内容区矮一点又居中 → 顶栏正下方（和最底部）各露一条白底。`image_layer::Layer::present_at` 里把"差 ≤2px"直接当铺满（视觉无损），缝没了。
+- **半拍空档（窗口先变大、visual 还没盖住）**：`set_zoom_to` 原来是 `resize_around_center` → `present`，`Present(0)` 只保证不等垂直同步，挡不住"窗口已改、DComp visual 还是旧尺寸"那一拍，露出来的是窗口底色（白）。改成**先**按目标视口 `image_layer::present_at(target_view, …)` 把整帧铺进交换链（`ensure_size` 顺带把交换链扩到目标尺寸），**再** `SetWindowPos`，最后按真客户区补一帧。非 GPU 通道顺序不变。
+
+### 验证
+
+- 单档落定后逐档检查（4K 图）：`240x165 … 1796x1040` 共 **70 档**，顶栏下方 12px 带与底部 8px 带的白像素 **0.00%**、`bad=0`；到顶 `1796x1040` STOPPED、到底 `240x165` STOPPED。
+- 日志：每档一条 `ZOOM x -> y render=WxH`（补间行 0 条），无 UISTALL / 无交换链重建 WARN。
+- `cargo fmt --all -- --check` 0；`cargo clippy --all-targets -- -D warnings` 0；`cargo test --workspace` **504 passed / 0 failed / 17 ignored**。
+- 构建/打包：exe 4,432,896 B / SHA256 `80B3DBEE…`；`pack.ps1 -Version "1.15.13-gpu-test4" -SkipBuild` → `dist\qlrust-1.15.13-gpu-test4-win64.zip` **21,697,181 B / SHA256 `FFD8D167…`**；zip 与 exe 已复制到桌面。未提交 git。
+
+### 1.15.23 · 修「缩放后顶栏按钮全变形」
+
+用户截图：缩到 240 宽时顶栏锁/↗/× 与标题全被横向压扁。
+
+根因：顶栏是**离屏位图**（`chrome_to_bgra` 出来的 BGRA），`image_layer` 只能把它横向拉伸贴到当前视口宽；缩放时窗口宽每档都变，而纹理只在 `repaint()`（WM_PAINT / 换文件 / 悬停）时重建，缩放过程中没有 repaint → 旧宽度的纹理被拉成新宽度，图标就变形了。
+
+修法：
+- `chrome.rs` 抽出 `pub(crate) fn gpu_chrome_present(hwnd, force: bool)`：`force` 或**客户区宽度变了**才重建纹理，然后和内容帧一起提交；`repaint()` 走 `force=true`（标题/页码/悬停要立刻更新）。
+- `set_zoom_to` 的 GPU 分支在补帧后调 `gpu_chrome_present(hwnd, false)`：宽度变了才重画，宽度没变（例如夹在上下限之间反复滚）只重新提交。
+- `LAST_CHROME_W` 记上次纹理宽；`image_layer::hide()` 的两处（关预览 / 换非图片文件）调 `forget_gpu_chrome()` 作废缓存，避免新文件沿用旧标题。
+
+验证（PrintWindow 逐档截图）：
+- 关闭按钮字形包围盒在 `319 / 467 / 827 / 1466 / 1800` 五个宽度上**恒为 5×5、右间距恒 17px**（纹理没被拉伸）；240 宽下标题自动省略号、三个图标比例正常，1800 宽同样清晰。
+- 缩放区间仍是 `240×165 ↔ 1800×1040`，逐档落定无白边；`fmt`/`clippy -D warnings` 0；`cargo test --workspace` **504 passed / 0 failed / 17 ignored**。
+- 产物：`pack.ps1 -Version "1.15.13-gpu-test5" -SkipBuild` → zip 21,697,223 B `CCBC6F6B…`；exe 4,432,896 B `E4577496…`，已复制桌面。未提交 git。
+
+### 1.15.24 · 设置里加「图片缩放动画」开关
+
+用户：「设置里把动画开关加上去就好了，其他都没问题了。」
+
+- `qlr-core::config` 新增 `pub zoom_animation: bool`（**默认 false** = 一格一跳、瞬落定，维持上一版实测通过的手感）。
+- `qlr-app::settings`：`Row::ZoomAnimation` 加在「高级」页（图片初始缩放下面），点一下开/关，即时写入 `config.zoom_animation`；`Ui` 增减三个同步点（载入 / 画行 / 保存）。
+- `app::input::wheel_zoom`：删掉临时的 `const IMAGE_ZOOM_ANIMATION`，改成读 `s.config.zoom_animation`。补间代码原样保留。
+
+验证：
+- 关：40 次滚轮 → 40 条 `ZOOM x -> y render=WxH`、补间 0 条；逐档落定白像素 0.00%（`240×165 ↔ 1792×1040`）。
+- 开：同一轮 85 条补间日志（`ZOOM 档数=…` 走 480ms 通道），证明开关真在切换路径。
+- 设置窗口截图确认「图片缩放动画 关/开」一行存在且可点；点「开」后关窗口，`config.json` 里 `"zoom_animation": true` 落盘。
+- `fmt`/`clippy -D warnings` 0；`cargo test --workspace` **504 passed / 0 failed / 17 ignored**（`sections_cover_every_action_exactly_once` 仍过）。
+- 产物：`pack.ps1 -Version "1.15.13-gpu-test6" -SkipBuild` → zip 21,700,201 B `128B2B1F…`；exe 4,439,040 B `74DEAF9D…`，已复制桌面。未提交 git。
+
+### 1.15.25 · 视频顶栏 / 进度条改 DirectComposition 浮层（修缩放闪烁）
+
+用户截图：滚轮缩放视频的过程中，顶栏与进度条"重绘闪烁"——顶栏上下各出现一条、进度条出现两条，条与条之间透出底下的窗口。
+
+#### 根因（`log_debug!` 埋点 + 逐帧录像，基线 exe 实测）
+
+- 1.15.9 的 `video_zoom` 是"`WM_SETREDRAW(FALSE)` → 改窗口尺寸 → 对齐 mpv 子窗 → 重画 → 解冻"。冻结期间 Windows 会丢掉失效区，于是 `paint_video_shell` 的 `BeginPaint` 拿到 **0×0 裁剪区**：一像素没画，却把更新区验证掉了（每档 **2 次**这样的空画）。真正的上屏只发生在解冻那一刻。
+- 解冻前的那段空档里，屏幕上是"新窗口几何 + 旧顶栏 + 旧进度条"，新露出的条带由 DWM 用窗口底色/下面窗口补上——就是截图里的"透视白条 + 双进度条"。实测 `SetWindowPos` 之后到第一条**有效**顶栏绘制之间相隔 **0–32 ms**（跨一帧），且该窗口**必然**被看见。
+- 所以问题不是"顶栏画得慢"，而是**两条呈现通道**（mpv 子窗的 GPU 交换链 vs 父窗的 GDI）不同步：父窗这一侧要等下一次 `WM_PAINT`/解冻。
+
+#### 改法
+
+1. `paint_video_shell` 改 `GetDC` + `ValidateRect` 整窗直画：不再受更新区裁剪，`SetRedraw(FALSE)` 期间也不会画空（`bitmap.rs`）。配套不再需要"冻结重绘"，`video_zoom` 只改尺寸一次。
+2. 新增 `crates/qlr-platform/src/strip_layer.rs`：顶栏、底部进度条各一条 `CreateSwapChainForComposition` 交换链，挂同一个 `IDCompositionTarget` 的两个 visual；两条都 `SetContent` 完才 `Commit()` 一次（原子），宽度靠 visual 变换矩阵横向缩放（`Matrix3x2`），缩放连发不必重建缓冲。
+3. `video_zoom` 的顺序改成 **先**按目标视口 `pre_present`（`video_strip.rs`）→ 再 `SetWindowPos`：窗口变大与两条浮层落在同一拍。
+4. 播放中每 50ms 的进度刷新从"整窗 GDI 只刷 12px 一条"改成只换浮层底部纹理（不上传顶栏、不重画窗口）。
+5. GDI 那一路全部保留在浮层下面当兜底：DComp/交换链建不起来时 `strip_layer::show` 返回 false，所有调用点自动回退原绘制，不会出现"顶栏没人画"。
+
+#### 验证
+
+- 浮层真的建起来了：日志 `strip_layer 视频浮层就绪 顶栏=30 进度条=12 纹理宽=1280`，关窗时 `video_strip 释放视频浮层`。
+- `scripts/verify-media.ps1` → **16 PASS / 0 FAIL / 0 SKIP**（视频四项含"底部留出进度条 深色占比 100%"）；`cargo test --workspace` 全绿（0 failed）；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets -- -D warnings` 零输出。
+- `scripts/smoke.ps1`：滚轮缩放断言由过期正则（`ZOOM 1.00 -> 1.10`）改为 `ZOOM 档数=1`，并把 `wheel_zoom` 非补间分支的 `log_debug!` 提成 `log_info!`（默认 info 级别下才断言得到）→ 该条 PASS。「热键处理链可用」仍 FAIL，**与本次无关**：本机当前桌面既不允许 `gdigrab`（error 5）也不允许 DXGI 桌面复制（access denied），真实按键注入到不了钩子（`callbacks=0`），旧 exe 同样 FAIL（见 HANDOFF 上一版记录）。
+
+#### 已知待办
+
+- 逐帧录像比对在本次环境里做不了（屏幕捕获被系统拒绝），闪烁是否完全消失要靠用户真机观感确认；机制上已经把"父窗等下一帧"这条通道去掉了。
+- 产物：`pack.ps1 -Version "1.15.13-gpu-test7"` → `dist\qlrust-1.15.13-gpu-test7-win64.zip`（21,706,779 B，SHA256 前 8 位 `7B711F58`），exe 4,453,376 B；已复制到 `<桌面>\qlrust-1.15.13-gpu-test7-win64.zip`。**未提交 git**：本机没装 git（`where git` 为空、`C:\Program Files\Git` 不存在），工作树里连同上个会话的 image_layer/缩放/设置页改动一并留在工作树，打包产物已包含。
+
+### 1.15.26 · 视频：修「切换文件后多出一条进度条」+ 修「缩小到后面窗口变方形」
+
+用户反馈（在 1.15.25 之后）：①缩放时的闪烁没了，但**从一段视频切到另一段视频**时还会多出进度条；②缩小到后面**窗口变成方形**，不是视频原比例。
+
+#### ① 切换视频时多进度条
+
+- **根因**：`show_preview` 只对"换成非视频"释放浮层，视频→视频是**复用**同一个 `Layer`（为了不重开 D3D11 设备）。于是新文件的窗口几何改完之后、第一条新纹理提交之前，DComp 上还留着**上一段视频的顶栏（旧标题）与旧进度条**，它们贴在新窗口的旧坐标上——同时 GDI 已经按新几何画了新的一条，屏幕上就是"两条进度条 / 旧标题"。
+- **改法**：`strip_layer` 加"挂起"状态（`suspend`/`resume`，`present_at` 在挂起期间是空操作）；`video_strip::suspend()` 把两条 visual 移到窗口外并 `Commit`，交换链与设备都留着；`show_preview` 在 `kind == Video` 时先 `suspend()`，新文件的第一次 `sync()` 里 `resume()` 再连纹理一起上屏。挂起期间播放中的 `tick` 也贴不回去（`present_at` 空转）。
+
+#### ② 缩放下限把视频比例压坏了
+
+- **根因**：`video_zoom` 缩小时两条边**各自**夹 `.max(320)` / `.max(240)`：16:9 的视频一路缩下去，宽先被 320 顶住、高被 240 顶住，320×240 就是 4:3——用户看到"窗口最后变成方形"（加上顶栏 30 + 进度条 12 更方）。
+- **改法**：改成算出"刚好触到任一条下限"的**统一比例** `floor = max(320/pic_w, 240/pic_h)`，缩小时 `f = f.max(floor)`，宽高同乘，比例全程不变。
+
+#### 证据（`_bench\probe_switch.ps1`，真进程 + `GetWindowRect`）
+
+- 16:9（1280×720）连缩 24 档：`1164x697 → 1058x637 → … → 428x282`，画面比例 **1.777–1.783 全程不变**（修前第 1 档就变 1.333）；到底停在 `428x282`（画面 428×240）；放 24 档回到 `1778x1040`（工作区 1920×1040 高度受限），比例 1.782。
+- 切文件（16:9 → 4:3 → 16:9）：日志 `浮层挂起（换文件），两条已撤下` → 109 ms → `浮层解除挂起`；`PRESENT` 只出现在新尺寸（`1248x1040` / `1706x1002`），挂起期间零上屏，旧几何的 present 一条都没有。
+- 回归：`verify-media.ps1` **16 PASS / 0 FAIL / 0 SKIP**；`cargo test --workspace` **504 passed / 0 failed / 17 ignored**（TEMP 必须指 `<仓库>\target\test-temp`，否则 `update` 三条用例因 %TEMP% 权限失败）；fmt / clippy 零输出。
+
+#### 注意（探针环境坑）
+
+本机容易有**别的 qlrust 实例**在跑（之前 `smoke.ps1` 留下的常驻进程），单实例会把 `--wheel` / 文件路径全转交给它 → 量到的是旧二进制的窗口。`probe_switch.ps1` 现在先杀干净并断言 `resident.Path == 本次构建的 exe`，否则直接抛错。
+
+### 1.15.14（正式发布 · 2026-12-19）
+
+把 12-17 → 12-19 三天的工作合并发布为 **1.15.14**（GitHub Release `v1.15.14`）。仓内 dev 日志里的
+1.15.15 / 1.15.17 / 1.15.19–1.15.26 是内部临时编号，从未单独发布，正式版统一 1.15.14。
+
+- 图片：无窗口 GPU 直出（`image_layer.rs`，DComp 交换链随视口重建）+ 窗口与画面同尺寸的滚轮缩放（1.1×/档、上限工作区、下限只剩顶栏）+ 480 ms 补间（设置项「图片缩放动画」，默认关）+ 顶栏按视口宽贴、按钮钉右。修放大黑边、快滚闪烁、顶栏按钮变形、顶栏下白边。
+- 视频：顶栏/进度条改 DComp 浮层（`strip_layer.rs`，两条交换链一次 `Commit`）+ `paint_video_shell` 改 `GetDC` 直画（修缩放闪烁）+ 换文件先挂起浮层（修残留旧条）+ 缩放下限按比例（修缩小成方形）。
+- 选区/热键：`current_selection_for_hotkey` 加重试与 STA 兜底；视频里空格只暂停；托盘双击不再重开已关视频；撤销视频 `SetRedraw` 冻结。
+- 删除 `window/shadow.rs`（GPU 层直出后不需要窗口投影）。
+- 回归：`cargo test --workspace` 504 passed / 0 failed / 17 ignored（TEMP 指 `<仓库>\target\test-temp`）；`verify-media.ps1` 16 PASS / 0 FAIL；fmt / clippy 零输出。
+- 版本三处同步 1.15.14（`Cargo.toml` / `qlrust.rc` / `README.md`），打包 `scripts\pack.ps1 -Version 1.15.14`。

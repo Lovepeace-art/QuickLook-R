@@ -49,6 +49,28 @@ pub(crate) fn set_zoom(factor: f32) {
     set_zoom_to((current * factor).clamp(ZOOM_MIN, ZOOM_MAX), current, true);
 }
 
+/// 图片缩放的上下限（2026-12-19 用户要求「窗口和图片是一个东西」）：
+/// 上限 = 窗口刚好铺满工作区那一刻，下限 = 窗口刚到最小尺寸那一刻。
+///
+/// 为什么不直接夹 `zoom`：`zoom` 同时驱动窗口尺寸和位图尺寸，夹 `zoom` 只能得到
+/// "窗口封顶、位图继续放大然后被裁掉"的效果——用户看到的是一张被裁掉的放大图，
+/// 而不是"放不大了"。所以上下限要按**窗口的夹取规则**反解出允许的 zoom 区间，
+/// 让位图恰好等于窗口内容区：`base × zoom = 窗口内容区`。
+fn image_zoom_limits(preview: HWND, base: (u32, u32)) -> (f32, f32) {
+    let bw = base.0.max(1) as f32;
+    let bh = base.1.max(1) as f32;
+    let work = window::work_area(preview);
+    let ww = (work.right - work.left).max(1) as f32;
+    let wh = (work.bottom - work.top).max(1) as f32;
+    // 窗口额外的两条：顶栏（自动隐藏时为 0）与视频进度条（图片为 0）。
+    let extra = (chrome_inset() + media_bar(current_kind().unwrap_or(format::Kind::Image))) as f32;
+    // `media_window_size`：内容区宽先夹到工作区宽，高夹到"工作区高 - extra"再按比例反算宽。
+    let hi = (ww / bw).min((wh - extra).max(1.0) / bh).min(ZOOM_MAX);
+    // 下限：内容区宽不能小于 `min_window_w`（再小窗口就不跟着缩了，位图会比窗口小）。
+    let lo = (super::min_window_w() as f32 / bw).max(ZOOM_MIN);
+    (lo.min(hi), hi)
+}
+
 /// 改缩放并（可选）重渲染当前文件。
 ///
 /// 1.0.2 起：**窗口跟着缩放走**（有自然尺寸的内容）。以前只在固定窗口里改渲染分辨率，
@@ -56,21 +78,26 @@ pub(crate) fn set_zoom(factor: f32) {
 /// 1.0.5 两处改动：
 /// - 窗口尺寸变了以后**保持窗口中心不动**（`resize_around_center`），不再按工作区重新居中
 ///   ——用户把窗口拖到别处再缩放，画面"跳回屏幕中间"是很难受的；
-/// - `render = false` 时**不重渲染**，只把旧位图拉伸铺上新窗口（`zoom_preview`）。
-///   右键拖动缩放时每一帧重渲染一页 PDF 是卡顿的根源，松手（`on_zoom_drag_end`）才出高清图。
+/// - `render = false` 时**不重渲染**，只把旧位图拉伸铺上新窗口（GDI 通道靠 `zoom_preview`，
+///   GPU 通道靠 `present` 的目标矩形）。右键拖动缩放时每一帧重渲染一页 PDF 是卡顿的根源。
 /// - 文本/Markdown 没有自然尺寸（滚动是按行走的），保持原行为：只改渲染分辨率。
 pub(crate) fn set_zoom_to(new: f32, old: f32, render: bool) {
     let Some((preview, path)) = with_state(|s| (s.preview, s.last_path.clone())) else {
         return;
     };
+    // 图片的 zoom 先夹进「窗口与位图同尺寸」的区间（见 `image_zoom_limits`）。
+    // 夹在写 `s.zoom` 之前，否则状态里会留下一个渲染不出来的值。
+    let new = match with_state(|s| s.base).unwrap_or(None) {
+        Some(base) if current_kind() == Some(format::Kind::Image) => {
+            let (lo, hi) = image_zoom_limits(preview.raw(), base);
+            new.clamp(lo, hi)
+        }
+        _ => new,
+    };
     let (new, base) = with_state(|s| {
         s.zoom = new;
         // 缩放后原来的平移量不再有意义（渲染尺寸变了），直接回中。
         s.pan = (0, 0);
-        // 1.15.13：非补间路径（快捷键/复位/拖动预览收尾）一律取消补间，避免旧动画把值拉回去。
-        if render {
-            s.zoom_anim = None;
-        }
         (s.zoom, s.base)
     })
     .unwrap_or((new, None));
@@ -82,20 +109,56 @@ pub(crate) fn set_zoom_to(new: f32, old: f32, render: bool) {
     textsel::clear();
     // 有开窗基准尺寸：窗口跟着缩放走（1.0.2），位图按"基准 × zoom"渲染。
     // 窗口塞不进工作区时会被夹住，此时位图比窗口大 → 用户可以平移看局部。
+    let gpu = qlr_platform::image_layer::is_active() && base.is_some();
     let (width, height) = match base {
         Some((bw, bh)) => {
+            // 渲染尺寸（位图像素）= `base × zoom`，**不被窗口上限影响**：窗口最多铺满工作区，
+            // 再放大时位图比窗口大，用户靠平移看局部（1.0.2 的既定行为）。
             let cw = ((bw as f32) * new).round().max(1.0) as u32;
             let ch = ((bh as f32) * new).round().max(1.0) as u32;
-            // base 记的是**内容区**尺寸：PDF 的窗口还要多出一条页码栏的高度。
+            // base 记的是**内容区**尺寸：窗口还要多出顶栏（PDF 还有页码栏）的高度。
             let reserve = chrome_inset();
-            window::resize_around_center(preview.raw(), cw as i32, (ch as i32) + reserve);
+            // 窗口尺寸的上下限（2026-12-19 用户要求恢复；规则与开窗同一套 `media_window_size`）：
+            // - 上限 = 工作区：窗口长/宽最大就是屏幕可用区，不再越界（越界后中心点跑到屏幕外，
+            //   用户既看不到顶栏也摆不回来）；
+            // - 下限 = `min_window_w/h`（240×160 DIP）：缩到底只剩顶栏信息和一条内容。
+            let work = window::work_area(preview.raw());
+            let aspect = bw as f64 / bh.max(1) as f64;
+            let bar = media_bar(current_kind().unwrap_or(format::Kind::Unsupported));
+            let (win_w, win_h) =
+                super::show::media_window_size(work, aspect, cw as i32, bar, reserve);
+            if gpu {
+                // 顺序很关键（2026-12-19 用户报「缩放过程中顶栏下面有白边闪过」）：
+                // **先**按目标视口把整帧铺进交换链，**再**改窗口尺寸。
+                //
+                // 反过来（先 `SetWindowPos` 后 present）会有半拍空档：窗口已经变大、DComp
+                // visual 还只有旧尺寸，多出来那条露的是窗口底色（白）。`Present(0)` 只是
+                // 不等垂直同步，挡不住这一拍。
+                let _ = qlr_platform::image_layer::present_at(
+                    (win_w.max(1), win_h.max(1)),
+                    new,
+                    bw,
+                    bh,
+                    reserve,
+                    0,
+                    0,
+                );
+                window::resize_around_center(preview.raw(), win_w.max(1), win_h.max(1));
+                // 窗口可能被工作区夹过（`clamp_into` 只挪不缩，但几何仍以实际为准），
+                // 改完再按真客户区补一帧，保证这一拍就是最终像素。
+                let _ = qlr_platform::image_layer::present(new, bw, bh, reserve);
+                // 顶栏纹理宽度跟着客户区走：不重建就只能横向拉伸，按钮图标会变形
+                // （用户报「缩放后顶栏按钮全变形」）。`force=false` → 宽度没变就不重画。
+                super::chrome::gpu_chrome_present(preview.raw(), false);
+            } else {
+                window::resize_around_center(preview.raw(), win_w.max(1), win_h.max(1));
+                // 非 GPU（PDF/SVG/表格）：改完窗口排一帧真渲染，`zoom_preview` 期间先按旧位图拉伸。
+                with_state(|s| s.zoom_preview = true);
+            }
             (cw, ch)
         }
         None => view_size(preview.raw()),
     };
-    // 从"改完窗口"到"新位图到位"这段时间，画面只能是旧位图 —— 标记成预览态，
-    // 让 `repaint` 用拉伸方式铺满窗口，而不是按 1:1 裁剪（那会露出半屏底色）。
-    with_state(|s| s.zoom_preview = true);
     if render {
         if let Some(path) = path {
             let page = with_state(|s| s.page).unwrap_or(0);
@@ -110,19 +173,22 @@ pub(crate) fn set_zoom_to(new: f32, old: f32, render: bool) {
         }
     }
     set_lines(lines);
-    // 缩放会改窗口尺寸，投影浮层必须跟着重算——不跟就会留下一个比窗口大的灰框
-    // （用户在缩小图片时看到"外圈多了一层阴影框"，就是这个）。
-    sync_shadow();
     // 位置记忆（1.0.13）：缩放按窗口中心改尺寸，左上角会跟着变，记下新位置。
     remember_position();
     // 尺寸记忆（1.0.14）：缩放也是用户对尺寸的决定（放大看细节后会保持这个大小）。
     remember_size();
-    window::invalidate(preview.raw());
+    // GPU 层上面已经直接 present 了一整帧（图 + 顶栏同一次 D2D 提交），再 invalidate 只会
+    // 让 WM_PAINT 把同一帧再 present 一次（外加一次 GDI 画顶栏），白花时间。
+    if !gpu {
+        window::invalidate(preview.raw());
+    }
     // 用户可见的缩放（滚轮/快捷键）打 info，拖动预览帧打 debug：
     // 一次拖动几十帧，全打 info 会把日志刷爆；但冒烟脚本要能看到"滚轮真的缩放了"。
     if render {
         log_info!(SCOPE, "ZOOM {old:.2} -> {new:.2} render={width}x{height}");
-    } else {
+    } else if old.abs() > f32::EPSILON && ((new - old) / old).abs() >= 0.02 {
+        // 拖动预览帧/补间帧：一次拖动或一段补间有几十上百帧，全打 debug 也会刷爆日志，
+        // 只在单步变化超过 2% 时留一条（补间每帧只有千分之几，等于不打）。
         log_debug!(
             SCOPE,
             "ZOOM {old:.2} -> {new:.2} render={width}x{height}（预览，松手再渲染）"
@@ -954,51 +1020,79 @@ pub(crate) fn wheel_zoom(notches: isize) {
     if notches == 0 {
         return;
     }
-    // #9：每档从 1.25× 收细到 1.1×，滚轮缩放更连续、不再一格跳 1/4 那么"割裂"。
     let factor = if notches > 0 { 1.1_f32 } else { 1.0 / 1.1_f32 };
-    // 1.15.13：图片的滚轮缩放改成补间（只做图片，其它格式仍一步到位）。
-    // 1.15.14：开关关闭时保持老的一步到位行为。
-    let zoom_animation = with_state(|s| s.config.zoom_animation).unwrap_or(true);
-    if zoom_animation && matches!(current_kind(), Some(format::Kind::Image)) {
+    // 图片走补间（设置里的"图片缩放动画"，默认关）。开：480ms ease-out，终点按档数一次算好；
+    // 关：每一档直接 `set_zoom` → `set_zoom_to(render=true)`，窗口与画面同拍落定，手感和旧版
+    // "一格一跳"一致。非图片（PDF/文本/表格）始终一格到底——它们的位图和窗口尺寸强绑定，
+    // 逐帧重排没有意义。
+    //
+    // 补间不会回到"放大时画面模糊"的老状态：`set_zoom_to` 的 GPU 分支每一帧都
+    // `Present(0)` 提交整帧，终点尺寸的清晰帧由渲染线程预渲染好一路跟着补间走。
+    if with_state(|s| s.config.zoom_animation).unwrap_or(false)
+        && current_kind() == Some(format::Kind::Image)
+        && qlr_platform::image_layer::is_active()
+    {
         let mut target = with_state(|s| s.zoom).unwrap_or(1.0);
         for _ in 0..notches.abs() {
             target = (target * factor).clamp(ZOOM_MIN, ZOOM_MAX);
         }
+        // 到上下限就停：窗口和位图是同一样东西，位图不再单独放大/缩小。
+        if let Some((preview, Some(base))) = with_state(|s| (s.preview, s.base)) {
+            let (lo, hi) = image_zoom_limits(preview.raw(), base);
+            target = target.clamp(lo, hi);
+        }
         start_zoom_anim(target);
-        log_debug!(SCOPE, "ZOOM 档数={notches}（补间）");
+        // 冒烟脚本靠这条日志断言"滚轮真的缩放了"（补间每帧不打日志，只在起手留一条）。
+        log_info!(SCOPE, "ZOOM 档数={notches}（补间 → {target:.2}×）");
         return;
     }
     for _ in 0..notches.abs() {
         set_zoom(factor);
     }
-    log_debug!(SCOPE, "ZOOM 档数={notches}");
+    // 与补间分支同一条日志形状：冒烟脚本（`scripts/smoke.ps1`）靠它断言"滚轮真的缩放了"，
+    // 打 debug 的话在默认 info 级别下就断言不到（1.15.13 修）。
+    log_info!(SCOPE, "ZOOM 档数={notches}");
 }
 
-/// 图片滚轮缩放补间用的 winmm 多媒体定时器句柄（0 = 未启动）。
+/// 图片缩放补间用的一次性高精度定时器 id（0 = 没在跑）。
+///
+/// 不用 `SetTimer`：2ms 的粒度它给不了（实测被卡到 20–31ms）。改用 winmm `timeSetEvent`
+/// 且**一次一约**——`zoom_anim_tick` 落完这一帧再约下一帧，忙的时候自动降频，不会积压成簇。
 static ZOOM_ANIM_TIMER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-fn stop_zoom_anim_timer() {
+/// 收掉补间定时器（不清 `Session::zoom_anim`；要连动画一起停的调用方自己清）。
+pub(crate) fn stop_zoom_anim_timer() {
     let id = ZOOM_ANIM_TIMER.swap(0, std::sync::atomic::Ordering::Relaxed);
-    if id != 0 {
-        qlr_platform::video::stop_zoom_pacer(id);
-    }
+    qlr_platform::video::stop_zoom_pacer(id);
 }
 
-/// 启动图片滚轮缩放补间（1.15.13）：先记下起止值，再用定时器逐帧做。
+/// 启动/替换一次图片缩放补间（2026-12-19 恢复）：480ms ease-out 到 `target`。
 ///
-/// 1.15.14：旧 `SetTimer` 16ms 被系统定时器粒度卡成 20~31ms（140ms 只跑了 5 个变化帧），
-/// 换成 winmm `timeSetEvent` 的 `TIME_ONESHOT` 一次一约；测试版把间隔从 16ms 降到 2ms
-/// 提高采样频率，并把 `ZOOM_ANIM_MS` 从 320 放到 480ms 降速。
+/// `from` 永远取**当前屏上的值**——用户连滚时每一档都从画面当下停的位置开始，不会回跳；
+/// 上一段没跑完就被新的覆盖，所以只有终点在变、节奏不变。
 pub(crate) fn start_zoom_anim(target: f32) {
-    let Some(preview) = preview_raw() else {
+    let target = target.clamp(ZOOM_MIN, ZOOM_MAX);
+    let Some((current, base)) = with_state(|s| (s.zoom, s.base)) else {
         return;
     };
-    let current = with_state(|s| s.zoom).unwrap_or(1.0);
-    let target = target.clamp(ZOOM_MIN, ZOOM_MAX);
-    if (target - current).abs() < 1e-4 {
+    let Some((bw, bh)) = base else {
+        // 还没有渲染基准（第一帧都没出）：没有可补间的东西，直接定格。
+        with_state(|s| {
+            s.zoom = target;
+            s.zoom_anim = None;
+        });
+        return;
+    };
+    if (target - current).abs() < 1e-4_f32 {
         return;
     }
-    stop_zoom_anim_timer();
+    // 终点帧先排上：渲染线程会把还没开始的旧请求换掉，补间过程中就能拿到清晰帧。
+    let path = with_state(|s| s.last_path.clone()).flatten();
+    if let Some(path) = path {
+        let cw = ((bw as f32) * target).round().max(1.0) as u32;
+        let ch = ((bh as f32) * target).round().max(1.0) as u32;
+        request_render(&path, cw, ch, 0);
+    }
     with_state(|s| {
         s.zoom_anim = Some(super::session::ZoomAnim {
             from: current,
@@ -1006,62 +1100,61 @@ pub(crate) fn start_zoom_anim(target: f32) {
             started: std::time::Instant::now(),
         });
     });
-    // 1.15.14 修（糊）：补间之前先把**终点尺寸**的清晰帧排进渲染线程。
-    // 它到位时动画还没完（on_render_done 在补间中不清 zoom_preview），后面每帧就是
-    // 高清位图往下缩，而不是把动画前的旧位图放大 —— 不再发糊。
-    if let Some((bw, bh)) = with_state(|s| s.base).flatten() {
-        let w = ((bw as f32) * target).round().max(1.0) as u32;
-        let h = ((bh as f32) * target).round().max(1.0) as u32;
-        if let Some(path) = with_state(|s| s.last_path.clone()).flatten() {
-            let page = with_state(|s| s.page).unwrap_or(0);
-            request_render(&path, w, h, page);
-        }
+    // 已经在跑就不重置节奏（上一帧落完会自己约下一帧）。
+    if ZOOM_ANIM_TIMER.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        return;
     }
+    let Some(preview) = with_state(|s| s.preview) else {
+        return;
+    };
     let id = qlr_platform::video::start_zoom_pacer(
-        preview.0 as isize,
-        ZOOM_ANIM_TICK_MS,
-        TIMER_ZOOM_ANIM as u32,
+        preview.raw().0 as isize,
+        super::session::ZOOM_ANIM_TICK_MS,
+        super::session::TIMER_ZOOM_ANIM as u32,
     );
     if id == 0 {
-        // 极端失败：退回一步到位，别把画面停在中间值。
-        with_state(|s| s.zoom_anim = None);
-        set_zoom_to(target, current, true);
+        // 高精度定时器拿不到（极少见）：退成一步到位，别留一个永远不会动的 zoom_anim。
+        log_warn!(SCOPE, "ZOOM 补间定时器创建失败，退成一步到位");
+        with_state(|s| {
+            s.zoom_anim = None;
+            s.zoom = target;
+        });
         return;
     }
     ZOOM_ANIM_TIMER.store(id, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// 图片滚轮缩放补间的一帧（1.15.13）。ease-out cubic：开头快、收尾慢，避免"瞬移"。
+/// 补间的一帧（`WM_TIMER(TIMER_ZOOM_ANIM)`）：算这一步的缩放值 → 改窗口 + 提交整帧 →
+/// 约下一帧。窗口隐藏/换文件把 `zoom_anim` 清掉后，这里自然收尾。
 pub(crate) fn zoom_anim_tick(hwnd: HWND) {
-    let Some(a) = with_state(|s| s.zoom_anim).flatten() else {
+    let Some(Some(anim)) = with_state(|s| s.zoom_anim) else {
         stop_zoom_anim_timer();
-        window::stop_timer(hwnd, TIMER_ZOOM_ANIM);
         return;
     };
-    let t = (a.started.elapsed().as_secs_f32() * 1000.0 / ZOOM_ANIM_MS as f32).clamp(0.0, 1.0);
+    let elapsed = anim.started.elapsed().as_millis() as f32;
+    let t = (elapsed / super::session::ZOOM_ANIM_MS as f32).min(1.0);
+    // ease-out cubic：起手快、收尾稳（线性看起来像"匀速推机器"）。
     let k = 1.0 - (1.0 - t).powi(3);
-    let next = a.from + (a.to - a.from) * k;
-    let current = with_state(|s| s.zoom).unwrap_or(a.from);
+    let next = anim.from + (anim.to - anim.from) * k;
+    let current = with_state(|s| s.zoom).unwrap_or(next);
     if t >= 1.0 {
         with_state(|s| s.zoom_anim = None);
         stop_zoom_anim_timer();
-        set_zoom_to(a.to, current, true);
-    } else {
-        set_zoom_to(next, current, false);
-        // 1.15.14 修（抖）：一次一约。上一帧落完再约下一帧（测试版 2ms），不再用周期
-        // 定时器让回调在 UI 忙时积压成簇（实测 0–2ms 三条、簇间 19–25ms）。
-        let id = qlr_platform::video::start_zoom_pacer(
-            hwnd.0 as isize,
-            ZOOM_ANIM_TICK_MS,
-            TIMER_ZOOM_ANIM as u32,
-        );
-        if id == 0 {
-            with_state(|s| s.zoom_anim = None);
-            set_zoom_to(a.to, current, true);
-            return;
-        }
-        ZOOM_ANIM_TIMER.store(id, std::sync::atomic::Ordering::Relaxed);
+        set_zoom_to(anim.to, current, true);
+        // 补间途中顶栏纹理是"拉伸"的（宽度对不上视口，见 `image_layer::draw`），
+        // 落定后必须按最终宽度重建一次，否则图标一直是压扁的、直到下一次重绘。
+        // 这里**无条件**重建：`request_render` 可能命中缓存不回调 `on_render_done`。
+        super::chrome::repaint(hwnd);
+        return;
     }
+    set_zoom_to(next, current, false);
+    // 落完这一帧再约下一帧（一次一约，不积压）。
+    let id = qlr_platform::video::start_zoom_pacer(
+        hwnd.0 as isize,
+        super::session::ZOOM_ANIM_TICK_MS,
+        super::session::TIMER_ZOOM_ANIM as u32,
+    );
+    ZOOM_ANIM_TIMER.store(id, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// 视频滚轮缩放（1.15.9）：按档改变**窗口**尺寸，画面随窗口等比缩放。
@@ -1104,12 +1197,21 @@ pub(crate) fn video_zoom(notches: isize) {
     for _ in 0..notches.abs() {
         f *= factor;
     }
+    // 缩小下限必须**按比例**夹：1.15.13 之前是两条边各自 `.max(320)` / `.max(240)`，
+    // 16:9 的视频缩到 320×240 时就变成了 4:3——用户看到的是"窗口最后变成方形"。
+    // 现在算出"刚好触到任一条下限"的统一比例，宽高同乘，视频原比例全程不变。
+    const MIN_PIC_W: f32 = 320.0;
+    const MIN_PIC_H: f32 = 240.0;
+    if f < 1.0 {
+        let floor = (MIN_PIC_W / pic_w as f32).max(MIN_PIC_H / pic_h as f32);
+        f = f.max(floor);
+    }
     let wa = window::work_area(preview);
     // 画面区最大 = 工作区减去顶栏与进度条：放到最大时窗口正好撑满屏幕宽度或高度（PotPlayer 手感）。
     let max_pic_w = (wa.right - wa.left) as f32;
     let max_pic_h = (((wa.bottom - wa.top) - chrome_h - bar_h) as f32).max(240.0);
-    let mut npw = (pic_w as f32 * f).max(320.0);
-    let mut nph = (pic_h as f32 * f).max(240.0);
+    let mut npw = pic_w as f32 * f;
+    let mut nph = pic_h as f32 * f;
     if npw > max_pic_w || nph > max_pic_h {
         let s = (max_pic_w / npw).min(max_pic_h / nph);
         npw *= s;
@@ -1120,20 +1222,39 @@ pub(crate) fn video_zoom(notches: isize) {
     if nw == cw && nh == ch {
         return;
     }
-    // 缩放期间冻结重绘（1.15.9）：从旧尺寸到新尺寸之间，系统可能先按新客户区重画一帧，
-    // 那时顶栏还在旧位置、画面还是旧帧，DWM 合成就出现"顶栏重复/错位"的残影。
-    window::set_redraw(preview, false);
+    // 缩放一步（1.15.13 重写）：**不再 `WM_SETREDRAW(FALSE)` 冻结重绘**。
+    //
+    // 1.15.9 的做法是：冻结 → 改窗口尺寸 → 移 mpv 子窗 → 重画 → 解冻(RDW_UPDATENOW)。
+    // 问题在"冻结"：Windows 会丢弃冻结期间的失效区域，于是 `BeginPaint` 拿到空裁剪区，
+    // 那两次重画**一个像素都没上屏**；真正的更新只发生在最后的解冻，所以每档缩放期间
+    // 屏幕上是"新窗口几何 + 旧顶栏 + 旧进度条"，新露出的区域还透出底下的窗口。
+    // 现在重画走 `GetDC` 整窗直接画（不受更新区裁剪），只需要改尺寸这一次，
+    // WM_SIZE 里跟着对齐子窗并整窗重画，一档内不再有"中间态"。
+    let t0 = window::now_ms();
+    // 浮层条先按**目标视口**贴到位，再改窗口尺寸：窗口变大与两条浮层落在同一拍
+    // （纹理按新宽度横向拉伸，按钮图标一帧内略变形，比"整条悬空/重影"好）。
+    if nw > 0 && nh > 0 {
+        let wr = window::window_rect(preview);
+        let inset_w = (wr.right - wr.left) - cw;
+        let inset_h = (wr.bottom - wr.top) - ch;
+        super::video_strip::pre_present(((nw - inset_w).max(1), (nh - inset_h).max(1)));
+    }
     window::resize_around_center(preview, nw, nh);
-    sync_shadow();
-    // 立即把 mpv 子窗对齐到新的画面区（不能等 TIMER_MPV 的下一帧，否则缩放过程中会看到
-    // 画面没跟上、边缘露黑或顶栏残影）。
-    super::media::sync_mpv_surface(preview);
+    let t1 = window::now_ms();
     remember_position();
     remember_size();
-    // 整窗重画（顶栏 + 画面 + 进度条一次合成）：只重画内容会留下旧顶栏像素，出现重影。
-    super::chrome::repaint(preview);
-    window::set_redraw(preview, true);
-    log_debug!(SCOPE, "VIDEO ZOOM {}x{} -> {}x{}", cw, ch, nw, nh);
+    let t2 = window::now_ms();
+    log_debug!(
+        SCOPE,
+        "VIDEO ZOOM {}x{} -> {}x{} t0={} resize={}ms remember={}ms",
+        cw,
+        ch,
+        nw,
+        nh,
+        t0,
+        t1.wrapping_sub(t0),
+        t2.wrapping_sub(t1)
+    );
 }
 
 /// 滚轮增量 → 档数（一格 `WHEEL_DELTA`=120，一次最多 4 档）。
@@ -1181,11 +1302,6 @@ pub(crate) fn client_xy(lparam: LPARAM) -> (i32, i32) {
 /// 否则鼠标移出窗口后 `WM_MOUSEMOVE` 就断了）。
 pub(crate) fn on_drag_start(hwnd: HWND, lparam: LPARAM) {
     trace_drag_start();
-    // 拖动期间先收起投影：投影是独立的分层窗口，只按 8 ms 节流跟随，
-    // 窗口以 144 Hz 走、投影以 ~60 Hz 走，肉眼就是"窗口在抖、边缘在拖影"（1.4.8）。
-    if let Some(shadow) = with_state(|s| s.shadow).flatten() {
-        window::hide_shadow(shadow.raw());
-    }
     let (x, y) = drag_origin(lparam);
     with_state(|s| {
         s.drag_from = Some((x, y));
@@ -1245,9 +1361,6 @@ pub(crate) fn move_window_by(dx: i32, dy: i32) {
     // 这里量每一步的耗时，超过 5 ms 就记一条 warn（平时不打，免得日志爆炸）。
     let started = Instant::now();
     window::move_by(preview.raw(), dx, dy);
-    // 投影是另一个窗口，挪了主窗口就得跟着挪（不跟会拖下一条"鬼影"）；
-    // 拖动热路径上节流到 8 ms 一次，松手时 `on_drag_end` 会强制对齐。
-    sync_shadow_with(true);
     // 位置记忆（1.0.13）：拖完立刻记，收起时统一落盘。
     remember_position();
     let ms = started.elapsed().as_millis();
@@ -1321,7 +1434,6 @@ pub(crate) fn resize_margin(hwnd: HWND) -> i32 {
 
 /// 按下：命中边缘就进入"改大小"模式（否则交给移动窗口）。
 pub(crate) fn begin_resize(hwnd: HWND, edges: ResizeEdges, lparam: LPARAM) {
-    window::suppress_shadow();
     let (x, y) = drag_origin(lparam);
     let rc = window::window_rect(hwnd);
     with_state(|s| {
@@ -1426,7 +1538,6 @@ pub(crate) fn on_resize_move(lparam: LPARAM) {
         rc.right - rc.left,
         rc.bottom - rc.top,
     );
-    sync_shadow();
     log_debug!(
         SCOPE,
         "RESIZE {}x{}",
@@ -1483,7 +1594,6 @@ pub(crate) fn render_box(
 
 /// 抬起：结束改大小，并按新尺寸重画（位图内容需要重新光栅化到新尺寸）。
 pub(crate) fn finish_resize(edges: ResizeEdges) {
-    window::allow_shadow();
     window::release_capture();
     let Some((preview, path, page)) = with_state(|s| (s.preview, s.last_path.clone(), s.page))
     else {
@@ -1508,7 +1618,6 @@ pub(crate) fn finish_resize(edges: ResizeEdges) {
     if let Some(path) = path {
         request_render(&path, width, height, page);
     }
-    sync_shadow();
     // 位置记忆（1.0.13）：拖左边/上边会同时移动位置，一并记下。
     remember_position();
     // 尺寸记忆（1.0.14）：拖边改出来的大小下次照用。
@@ -1555,11 +1664,8 @@ pub(crate) fn on_drag_end() {
     })
     .unwrap_or(false);
     window::release_capture();
-    window::allow_shadow();
     trace_drag_end();
     if dragged {
-        // 抖动结束：把拖动期间被节流掉的投影对齐补回来。
-        sync_shadow_with(false);
         log_debug!(SCOPE, "拖拽结束");
     }
 }
@@ -1685,22 +1791,51 @@ pub(crate) fn on_mouse_move(lparam: LPARAM) {
 
 /// 平移（像素）。只有位图大于客户区时才有视觉效果。
 pub(crate) fn pan_by(dx: i32, dy: i32) {
-    let Some((preview, rc, zoom)) =
-        with_state(|s| (s.preview, window::client_rect(s.preview.raw()), s.zoom))
-    else {
+    let Some((preview, rc, zoom, base)) = with_state(|s| {
+        (
+            s.preview,
+            window::client_rect(s.preview.raw()),
+            s.zoom,
+            s.base,
+        )
+    }) else {
         return;
     };
     let (cw, ch) = ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1));
     // 每一步挪 1/12 屏，和缩放倍数无关（用户按的是"屏"的直觉，不是像素）。
     let (step_x, step_y) = ((cw / 12).max(8), (ch / 12).max(8));
-    with_state(|s| {
-        let (bw, bh) = (
-            scaled(cw as u32, zoom) as i32,
-            scaled(ch as u32, zoom) as i32,
-        );
-        s.pan.0 = (s.pan.0 + dx * step_x).clamp(0, (bw - cw).max(0));
-        s.pan.1 = (s.pan.1 + dy * step_y).clamp(0, (bh - ch).max(0));
-    });
+    if qlr_platform::image_layer::is_active() {
+        // 1.15.16：GPU 图片缩放时窗口不变大，`present_offset` 的偏移是**相对居中**的：
+        // 0 = 居中，±(放大后的图 − 视口)/2 = 贴两边。旧的 0..bw−cw 语义只适合 GDI 的
+        // “从左上角裁”，这里要允许向上/向左移。
+        let (bw, bh) = base
+            .map(|(w, h)| {
+                (
+                    (w as f32 * zoom).round() as i32,
+                    (h as f32 * zoom).round() as i32,
+                )
+            })
+            .unwrap_or((
+                scaled(cw as u32, zoom) as i32,
+                scaled(ch as u32, zoom) as i32,
+            ));
+        let avail_h = (ch - chrome_inset()).max(1);
+        let max_x = ((bw - cw) / 2).max(0);
+        let max_y = ((bh - avail_h) / 2).max(0);
+        with_state(|s| {
+            s.pan.0 = (s.pan.0 + dx * step_x).clamp(-max_x, max_x);
+            s.pan.1 = (s.pan.1 + dy * step_y).clamp(-max_y, max_y);
+        });
+    } else {
+        with_state(|s| {
+            let (bw, bh) = (
+                scaled(cw as u32, zoom) as i32,
+                scaled(ch as u32, zoom) as i32,
+            );
+            s.pan.0 = (s.pan.0 + dx * step_x).clamp(0, (bw - cw).max(0));
+            s.pan.1 = (s.pan.1 + dy * step_y).clamp(0, (bh - ch).max(0));
+        });
+    }
     window::invalidate(preview.raw());
     log_info!(
         SCOPE,
@@ -2032,6 +2167,10 @@ fn on_hotkey_view(vk: usize, pressed_at: u32) -> bool {
 }
 
 /// 资源管理器当前选中的文件，是否已经不是正在预览的那个视频。
+///
+/// 空选区返回 false（= 视为没变）：视频预览里空格只做播放/暂停，要关闭只能用顶栏 ×。
+/// 空选区时若当"已变"放行，空格会掉到 `on_hotkey_toggle` 的 visible 分支把视频窗关掉
+/// （1.15.13 回归，用户 12-18 反馈"视频预览后空格会关闭预览"）。
 fn video_selected_differs() -> bool {
     let Some(cur) = with_state(|s| s.last_path.clone()).flatten() else {
         return false;

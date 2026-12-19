@@ -202,6 +202,21 @@ pub fn paint_audio_bar_dc(hdc: HDC, area: RECT, pos_ms: u64, dur_ms: u64, playin
     }
 }
 
+/// 把视频底部进度条画成一张离屏 BGRA（宽 = 客户区宽，高 = `video_bar_h()`）。
+///
+/// 给视频的 GPU 浮层用：进度条每 ~50ms 就走一次，走 GDI 直接画窗口会和视频子窗口
+/// 的呈现错开一帧（用户看到"进度条追着画面抖"），走浮层则和子窗口同一次合成上屏。
+pub fn progress_to_bgra(hwnd: HWND, pos_ms: u64, dur_ms: u64) -> Option<(u32, u32, Vec<u8>)> {
+    let rc = client_rect(hwnd);
+    let w = (rc.right - rc.left).max(1);
+    let h = video_bar_h().max(1);
+    // 进度条在 `video_bar_rect(area)` 里按 area 的底部对齐；这里 area 就取整条高度，
+    // 于是轨道恰好落在图片的 0..h，和 GDI 通道画的同一条。
+    super::render_to_bgra(w, h, |hdc, area| {
+        paint_progress_bar_dc(hdc, area, pos_ms, dur_ms)
+    })
+}
+
 /// 视频底部进度条（1.15.9）：**只画轨道 + 已播 + 游标**，不画时间/键位提示文字。
 ///
 /// 用户要求"下方只保留播放进度条即可"。纯音频预览仍用带文字的 [`paint_audio_bar_dc`]。

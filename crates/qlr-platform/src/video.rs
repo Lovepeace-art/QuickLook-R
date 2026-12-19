@@ -44,8 +44,6 @@ unsafe extern "system" {
 
 /// 周期定时器事件类型（winmm `TIME_PERIODIC`）。
 const TIME_PERIODIC: u32 = 1;
-/// 一次性定时器事件类型（winmm `TIME_ONESHOT`）。
-const TIME_ONESHOT: u32 = 0;
 
 static PACER_TIMER_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -89,8 +87,9 @@ pub fn stop_frame_pacer(id: u32) {
     }
 }
 
-// 1.15.14：图片滚轮缩放补间也要 1ms 精度的定时器。`SetTimer(16)` 实测被系统
-// 定时器粒度卡成 20~31ms（140ms 只出了 5 个变化帧），和视频取帧同样走 timeSetEvent。
+/// 一次性定时器事件类型（winmm `TIME_ONESHOT`）。
+const TIME_ONESHOT: u32 = 0;
+
 static ZOOM_PACER_TIMER_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "system" fn zoom_pacer_callback(
@@ -108,11 +107,11 @@ unsafe extern "system" fn zoom_pacer_callback(
     let _ = unsafe { PostMessageW(Some(hwnd), WM_TIMER, WPARAM(id as usize), LPARAM(0)) };
 }
 
-/// 启动图片缩放补间的**一次性**高精度定时器（回调投 `WM_TIMER(timer_id)`）。返回句柄，0 表示失败。
+/// 启动图片缩放补间的**一次性**高精度定时器（回调投 `WM_TIMER(timer_id)`）。返回句柄，0 = 失败。
 ///
-/// 1.15.14 修：之前用 `TIME_PERIODIC` 8ms。UI 线程每帧要改窗口+重画、忙不过来时，
-/// 周期回调会积压成一簇（实测 0–2ms 内 3 条、簇间 19–25ms），画面一顿一顿。
-/// 改成一次一约：`zoom_anim_tick` 落完这一帧再约下一帧，间隔由 UI 的节奏决定。
+/// 为什么不用 `TIME_PERIODIC`：UI 线程每帧要改窗口 + 提交整帧，忙不过来时周期回调用积压成簇
+/// （实测 0–2ms 内 3 条、簇间 19–25ms，画面一顿一顿）。改成一次一约：`zoom_anim_tick` 落完
+/// 这一帧再约下一帧，节奏由 UI 自己决定。
 pub fn start_zoom_pacer(hwnd: isize, delay_ms: u32, timer_id: u32) -> u32 {
     ZOOM_PACER_TIMER_ID.store(timer_id, std::sync::atomic::Ordering::Relaxed);
     // SAFETY: 回调只 PostMessage；user 存窗口句柄数值。

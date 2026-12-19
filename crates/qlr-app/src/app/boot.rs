@@ -213,19 +213,6 @@ pub fn run() -> ExitCode {
             return ExitCode::from(5);
         }
     };
-    // 柔和投影（1.0.10）：对比模式改造——**先停用**，之后彻底删除（含 shadow.rs 与调用点）。
-    // 保持 shadow=None；sync_shadow/hide_shadow/allow_shadow 等调用点已能容忍 None。
-    // 原实现（先注册 SHADOW_CLASS 再 create_shadow_window）注释保留备查。
-    // let shadow = match window::register_class(SHADOW_CLASS, Some(wndproc))
-    //     .and_then(|()| window::create_shadow_window(SHADOW_CLASS, "QLRust 阴影"))
-    // {
-    //     Ok(h) => Some(Hwnd::from_raw(h)),
-    //     Err(e) => {
-    //         log_warn!(SCOPE, "创建阴影窗口失败（不显示投影）：{}", qlr_platform::to_core(e));
-    //         None
-    //     }
-    // };
-    let shadow: Option<Hwnd> = None;
     // Win11 才有 DWM 圆角/backdrop（Win10 上这两个属性不存在，调用静默失败）。
     // 圆角/backdrop 都走 DWM（Win11 才有 backdrop，Win10 自动降级为无效果）。
     // Win11 走官方 DWM 属性。两者都取不到时退回纯色背景。
@@ -316,7 +303,7 @@ pub fn run() -> ExitCode {
     let update_conf = config.clone();
 
     // 对比模式：首个预览窗 = 初始驱动窗；会话登记在按窗口表里，并设它为 DRIVER。
-    let _session = new_session(preview, host, config, shadow, started);
+    let _session = new_session(preview, host, config, started);
     // 清理上次更新可能残留的 staging / zip / 更新器脚本（更新器被提前结束时会留下）。
     super::update::cleanup_stale();
     // 启动检查更新（后台线程，不阻塞、不抢焦点）。
@@ -687,14 +674,14 @@ pub(crate) fn drain_pending() {
 pub(crate) fn on_tray(lparam: LPARAM) {
     // 低 16 位是鼠标消息，高 16 位是图标 id（这里只有一个图标，忽略 id）。
     let mouse_message = (lparam.0 as u32) & 0xFFFF;
-    // 双击托盘图标 = 打开说明/占位窗口。
-    // 程序常驻后台后没有任何可见入口（tool window 不进任务栏），
-    // 双击是最符合直觉的"我要看看这东西"的动作。
+    // 双击托盘图标：可见→收起；未显示→什么都不做。
+    // 不能调 show_preview(None)：它的 `path.or(last)` 会把上一次（已关闭）的视频重新弹出来。
+    // （1.15.13 回归，用户 12-18 反馈"双击任务栏会跳已关闭的视频窗口"。）
     if mouse_message == WM_LBUTTONDBLCLK {
         if with_state(|s| s.visible).unwrap_or(false) {
             hide_preview();
         } else {
-            show_preview(None);
+            toggle(None);
         }
         return;
     }
@@ -1019,11 +1006,6 @@ unsafe extern "system" fn wndproc_body(
                 super::chrome::on_chrome_hover_tick(hwnd);
                 LRESULT(0)
             }
-            // 图片滚轮缩放补间（1.15.13）：每 ZOOM_ANIM_TICK_MS（测试版 2ms）走一帧。
-            WM_TIMER if wparam.0 == TIMER_ZOOM_ANIM => {
-                super::input::zoom_anim_tick(hwnd);
-                LRESULT(0)
-            }
             // 「在其他应用打开」后补置顶（1.15.10）：外部窗可能是置顶窗，
             // 会压到本窗前面；这里再补一次覆盖慢启动的程序。
             WM_TIMER if wparam.0 == TIMER_RETOPMOST => {
@@ -1056,6 +1038,11 @@ unsafe extern "system" fn wndproc_body(
             // 文件变更自动重载（1.15.x）：开了 auto_reload 才真正干活，否则空转返回。
             WM_TIMER if wparam.0 == TIMER_RELOAD => {
                 on_reload_timer();
+                LRESULT(0)
+            }
+            // 图片滚轮缩放补间的一帧（2026-12-19 恢复）：改窗口 + 提交整帧 + 约下一帧。
+            WM_TIMER if wparam.0 == TIMER_ZOOM_ANIM => {
+                input::zoom_anim_tick(hwnd);
                 LRESULT(0)
             }
             // 音频进度条（1.7.9）：只重画进度条那一条，整窗不动。
@@ -1239,14 +1226,18 @@ unsafe extern "system" fn wndproc_body(
                 if with_state(|s| s.resize_edges.is_none()).unwrap_or(true) {
                     window::post(hwnd, ipc::WM_QLR_SHELLFIT);
                 }
-                // 投影是另一个分层窗口，尺寸变了必须自己跟一次：不然改完大小投影还停在上一个
-                // 尺寸上（看起来像"画框和阴影对不上"，用户 1.8.0 报）。拖动中限流到 8 ms。
-                sync_shadow_with(true);
                 let out = DefWindowProcW(hwnd, msg, wparam, lparam);
                 // 视频内容要么是 mpv 的独立子窗口、要么是位图通道：窗口尺寸一变，必须立刻把
                 // 子窗对齐到新的画面区并整窗重画顶栏+进度条，否则拖边/滚轮缩放时画面边缘、
                 // 顶栏和底部进度条会和窗口错位（用户 1.15.9 反馈的"贴合/顶栏缩放"问题）。
                 if with_state(|s| s.mpv.is_some() || s.video.is_some()).unwrap_or(false) {
+                    log_debug!(
+                        SCOPE,
+                        "VIDEO WM_SIZE t={} w={} h={}",
+                        window::now_ms(),
+                        (lparam.0 & 0xFFFF) as i32,
+                        ((lparam.0 >> 16) & 0xFFFF) as i32
+                    );
                     super::media::sync_mpv_surface(hwnd);
                     super::chrome::repaint(hwnd);
                 }

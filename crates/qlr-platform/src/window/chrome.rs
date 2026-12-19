@@ -190,6 +190,65 @@ pub fn paint_chrome_strip(hwnd: HWND, chrome: &Chrome<'_>) {
     }
 }
 
+/// 把顶栏画到一块离屏 32bpp DIB，返回 `(宽, 高, BGRA)`，给 GPU 图片层当纹理贴上去。
+/// 只看 `chrome.compact` 为 false 的当前这一帧：顶栏本来就用 `paint_chrome` 画，
+/// 这里只是换一个 HDC，保证两块绘制永远同一套像素。
+pub fn chrome_to_bgra(hwnd: HWND, chrome: &Chrome<'_>) -> Option<(u32, u32, Vec<u8>)> {
+    if chrome.compact {
+        return None;
+    }
+    let rc = client_rect(hwnd);
+    let w = (rc.right - rc.left).max(1);
+    let h = chrome_height().max(1);
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let mut info = windows::Win32::Graphics::Gdi::BITMAPINFO::default();
+        info.bmiHeader.biSize =
+            core::mem::size_of::<windows::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = windows::Win32::Graphics::Gdi::BI_RGB.0;
+        let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+        let bmp = match windows::Win32::Graphics::Gdi::CreateDIBSection(
+            Some(mem),
+            &info,
+            windows::Win32::Graphics::Gdi::DIB_RGB_COLORS,
+            &mut bits,
+            None,
+            0,
+        ) {
+            Ok(b) => b,
+            Err(_) => {
+                let _ = DeleteDC(mem);
+                ReleaseDC(None, screen);
+                return None;
+            }
+        };
+        let old = SelectObject(mem, bmp.into());
+        paint_chrome(
+            mem,
+            RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            },
+            chrome,
+        );
+        let _ = windows::Win32::Graphics::Gdi::GdiFlush();
+        let len = (w as usize) * (h as usize) * 4;
+        let out = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        Some((w as u32, h as u32, out))
+    }
+}
+
 /// 画顶栏，返回扣掉顶栏后的内容区。
 pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
     // 自动隐藏生效且当前收起：不画顶栏，内容区 = 整个客户区。

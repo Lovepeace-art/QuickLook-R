@@ -943,7 +943,88 @@ pub(crate) fn update_hover(hwnd: HWND, lparam: LPARAM) -> bool {
 
 // ---------------------------------------------------------------- 压缩包列表视图（1.7.3）
 
+/// 顶栏纹理上一次重建时的客户区宽度（0 = 还没建过）。
+///
+/// 顶栏纹理是**离屏位图**，宽度必须等于当前客户区宽；否则 `image_layer` 只能横向拉伸
+/// 贴上去，按钮图标就变形（用户报「缩放后顶栏按钮全变形」）。缩放每一档都重建一次太
+/// 贵（GDI 画一条 + D2D 上传一张），所以宽度没变就只重新提交、不重画。
+static LAST_CHROME_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// GPU 层被拆掉（关预览 / 换文件重建）时作废宽度缓存：下一帧必须重画顶栏，
+/// 否则新文件标题会沿用上一张纹理。
+pub(crate) fn forget_gpu_chrome() {
+    LAST_CHROME_W.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 按当前状态重建顶栏纹理（`force` 或客户区宽度变了才重画），再和当前内容帧一起提交。
+///
+/// 两条调用路径：
+/// - `repaint()`（WM_PAINT / 换文件 / hover 变化）→ `force=true`，标题、页码、悬停都必须立刻更新；
+/// - 缩放每一档（`set_zoom_to`）→ `force=false`，只有宽度真的变了才重画，避免每档一次
+///   GDI 画条 + D2D 上传。
+pub(crate) fn gpu_chrome_present(hwnd: HWND, force: bool) {
+    let rc = window::client_rect(hwnd);
+    let cw = (rc.right - rc.left).max(0);
+    let stale_width = LAST_CHROME_W.load(std::sync::atomic::Ordering::Relaxed) != cw;
+    if force || (stale_width && cw > 0) {
+        let title = file_title();
+        let (page_now, page_total, editing) =
+            with_state(|s| (s.page + 1, s.pages, s.page_edit.clone())).unwrap_or((1, None, None));
+        let page = page_total.map(|total| window::PageBox {
+            current: page_now as u32,
+            total: total as u32,
+            editing: editing.as_deref(),
+        });
+        let hover = with_state(|s| s.hover_button).unwrap_or(None);
+        let hint = hover.map(|button| match button {
+            window::ChromeButton::External => "在其他应用打开",
+            window::ChromeButton::Close => "关闭预览",
+            window::ChromeButton::Pin => "阻止关闭",
+            window::ChromeButton::ZoomIn => "放大文字",
+            window::ChromeButton::ZoomOut => "缩小文字",
+        });
+        let toast = current_toast();
+        let chrome = window::Chrome {
+            title: &title,
+            page,
+            hover,
+            hint,
+            toast: toast.as_deref(),
+            pinned: with_state(|s| s.pinned).unwrap_or(false),
+            zoom: zoom_available(),
+            compact: chrome_compact(),
+            overlay: chrome_overlay(),
+        };
+        if chrome.compact {
+            let _ = qlr_platform::image_layer::clear_chrome();
+            LAST_CHROME_W.store(cw, std::sync::atomic::Ordering::Relaxed);
+        } else if let Some((w, h, bgra)) = window::chrome_to_bgra(hwnd, &chrome) {
+            if qlr_platform::image_layer::set_chrome(w, h, &bgra) {
+                LAST_CHROME_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
+            }
+        } else {
+            let _ = qlr_platform::image_layer::clear_chrome();
+        }
+    }
+    if let Some((bw, bh)) = with_state(|s| s.base).unwrap_or(None) {
+        // chrome_inset() 自己会 with_state：不能放进 with_state 的闭包里（非重入锁会自锁）。
+        let zoom = with_state(|s| s.zoom).unwrap_or(1.0);
+        let pan = with_state(|s| s.pan).unwrap_or((0, 0));
+        let inset = chrome_inset();
+        let _ = qlr_platform::image_layer::present_offset(zoom, bw, bh, inset, pan.0, pan.1);
+    }
+}
+
 pub(crate) fn repaint(hwnd: HWND) {
+    // 1.15.13 test：图片走 DirectComposition swap chain，旧 GDI/WM_PAINT 的内容通道让位。
+    // 但 DComp visual 在 HWND 的 GDI 内容之上：普通 paint_chrome_strip 会被它整条盖住
+    // （用户反馈「顶栏按钮看不到但能点」）。这里把顶栏也画成一张离屏 BGRA 位图，
+    // 交给 image_layer 和当前帧同一次 D2D 提交；GDI 的 WM_PAINT 只负责把无效区吃掉。
+    if qlr_platform::image_layer::is_active() {
+        gpu_chrome_present(hwnd, true);
+        window::clear_paint(hwnd);
+        return;
+    }
     if with_state(|s| s.drag_from.is_some()).unwrap_or(false) {
         trace_drag_paint();
     }
@@ -1021,10 +1102,6 @@ pub(crate) fn repaint(hwnd: HWND) {
         window::paint_doc(hwnd, Some(&chrome), None, &[]);
         return;
     }
-    // 绘制前兜一次投影：窗口尺寸/位置只要变了（缩放、拖边、外部改尺寸），
-    // 阴影浮层就必须跟上，否则会留下一个比窗口大的灰框。
-    // `sync_shadow` 内部按尺寸缓存 alpha 图，尺寸没变时只是一次 `SetWindowPos`，可以随便调。
-    sync_shadow();
     // 顶栏（1.0.9）：四种格式共用一套。标题=文件名、PDF 多一个页码框、
     // 右侧三个按钮（阻止关闭 / 在其他应用打开 / 关闭）。
     let title = file_title();
@@ -1124,6 +1201,9 @@ pub(crate) fn repaint(hwnd: HWND) {
                     super::media::sync_mpv_surface(hwnd);
                     let (pos, dur) = super::media::mpv_progress().unwrap_or((0, 0));
                     window::paint_video_shell(hwnd, &chrome, pos, dur);
+                    // 顶栏 / 进度条再走一遍 DComp 浮层（盖在 GDI 之上）：缩放时浮层先按目标
+                    // 几何到位，GDI 这一遍只是兜底，谁先上屏都不会出现旧的条。
+                    super::video_strip::sync(hwnd, &chrome, pos, dur);
                     paint_overlays(hwnd, &layout);
                     return;
                 }
