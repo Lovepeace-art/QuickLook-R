@@ -5030,3 +5030,20 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - fmt / clippy（`--all-targets -- -D warnings`）零输出。
 
 **没做**：递归统计「整个文件夹总大小」——原版 FolderViewer 也不显示，先按「本层」计数；后续要做应放后台线程（见 STATUS 的下一步候选）。
+
+## 2026-12-19 · 1.15.15 视频进度条单源：去掉 GDI 那一条，缩放过 A 再切 B 不再双条
+
+**用户反馈（原话）**：「a视频切到b视频的大量重复进度条，是因为在a上进行了缩放，我们本来的逻辑可能需要改下，比如说缩放后，上一次绘制的进度条什么的舍弃掉，切换文件或者打开其他文件的时候再重新绘制，或者你可以参考图片，图片现在是gpu绘制，没有这个问题」。
+
+**做了什么**：让进度条只有 DComp 浮层一个来源。
+
+1. `crates/qlr-platform/src/window/bitmap.rs`：`paint_video_shell()` 加第 5 参 `draw_bar: bool`；`false` 时只铺黑底 + 顶栏，不调 `paint_progress_bar_dc`；`PAINT_SHELL` 日志追加 `bar={0|1}`。
+2. `crates/qlr-app/src/app/chrome.rs`：两处调用点（`current_kind()==Video && s.mpv.is_some()` 的主重画分支、首帧未到的兜底分支）都改成「先提交浮层、再画 GDI」——`let overlay = super::video_strip::sync(hwnd, &chrome, pos, dur); window::paint_video_shell(hwnd, &chrome, pos, dur, !overlay);`。兜底分支原来**只画 GDI 不同步浮层**，是漂移的主要来源。
+
+**为什么这么切**：不是给「切换时清浮层」打补丁，而是把同一样东西的两个绘制者减成一个。用户提到图片已经 GPU 化没有这个问题——正是同一条原则：一个视觉层只由一个渲染通道负责。缩放到哪、切到哪个文件都不需要「记得清掉上一次的条」。
+
+**验证**：
+
+- 探针（仓外 `_bench_videobar.ps1`，起 A → 抓 → `--wheel -240 -240` → 抓 → `--wheel 240 240` → 抓 → 切 B → 抓）：新版日志 `PAINT_SHELL` **`bar=1` 0 次 / `bar=0` 4 次**（含缩放中 1002x606、828x508 与切 B 后 828x508）；`_bench_bandscan.ps1` 整窗逐行扫「条签名」横带：每次抓图 1 条，无第二条。
+- 旧/新二进制对比（旧版用 `git stash` 回退这两个文件后重新构建）：像素占比都是约 24.7%——**因为 `PrintWindow(PW_RENDERFULLCONTENT)` 会截到 DComp 合成后的浮层**，像素无法区分「GDI 一条」还是「浮层一条」；判据只能是日志的 `bar=` 字段。这条已写进 CONVENTIONS #301。
+- 回归：`cargo test --workspace` → **519 passed / 0 failed / 17 ignored**；`scripts/verify-media.ps1` → **16 PASS / 0 FAIL**（「视频底部留出进度条」仍 PASS：GDI 面现在是纯黑，深色占比 100%）；`scripts/smoke.ps1` 仅「热键处理链可用」FAIL——旧二进制同环境同样 FAIL（agent 会话收不到真实按键），非本次引入；fmt / clippy 零输出。

@@ -1388,3 +1388,11 @@ media 15 / mediashape 13。
 - 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ 515 passed / 0 failed / 17 ignored；`pwsh -NoProfile -File scripts/verify-folder.ps1` → 16 PASS；`pwsh -NoProfile -File scripts/verify-archive.ps1` → 11 PASS；fmt / clippy 零输出。
 - 环境坑：`Start-Qlr -ArgList @("C:\")` 结尾反斜杠会转义 WMI 命令行的收尾引号 → 用 `"C:/"`（CONVENTIONS #299）；`archive_rows_per_screen()` 内部会锁 `archive_slot`，持锁路径必须调 `archive_rows_per_screen_for()`（#300）。
 - 下一步候选：①递归总大小（后台线程 + 完成后再重绘，别阻塞 `open_folder_view`）②双击目录行"进入"（把 `view.path` 换成子目录重读，比展开更接近资源管理器）③缩略图（图片行取 shell 缩略图，成本高，先不做）④`verify-folder.ps1` 里"底栏有统计文字"用的是像素阈值断言，字号/主题一改就要跟着调，必要时改成读日志。
+
+### 2026-12-19 · 1.15.15 视频进度条单源（接力说明）
+
+- 用户诉求：在视频 A 上缩放过，再切到视频 B 会出现「大量重复进度条」；希望像图片那样（GPU 单层）没有这个问题，不必靠「切换时记得清掉上一次的条」。
+- 现状（已改，待提交）：进度条只有 DComp 浮层一个绘制者。`paint_video_shell(hwnd, chrome, pos, dur, draw_bar)` 的 `draw_bar=false` 表示「条由浮层画」；`chrome.rs` 两处调用点统一 `let overlay = video_strip::sync(...)` → `paint_video_shell(..., !overlay)`。
+- 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **519 passed / 0 failed / 17 ignored**；`scripts/verify-media.ps1` → **16 PASS**；`scripts/smoke.ps1 -Exe target\release\qlrust.exe` → 仅「热键处理链可用」FAIL（旧二进制同环境同样 FAIL，agent 会话无真实按键）；fmt / clippy 零输出。
+- 环境坑：`scripts/smoke.ps1` 默认找 `target\debug\qlrust.exe`，跑 release 构建要显式 `-Exe target\release\qlrust.exe`；`PrintWindow(PW_RENDERFULLCONTENT)` 会截到 DComp 浮层，**不能用像素判断「GDI 面上还有没有条」**，判据是日志 `PAINT_SHELL … bar=0`（CONVENTIONS #301）。
+- 下一步候选：①缩放探针要「先缩再放」（窗口尺寸被记住且夹到工作区上限，只放大是空操作）②`video_strip::sync()` 现返回 bool（浮层是否就绪），后续若加「暂停时隐藏进度条」可复用它 ③音频通道的 `paint_video_progress` 与视频浮层仍是两套，音频暂不需要统一。

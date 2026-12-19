@@ -2677,3 +2677,15 @@ lo = min_window_w / base_w
 修法：拆出纯函数 `archive_rows_per_screen_for(content, kind)`（不碰锁）；`archive_rows_per_screen` 只在"调用方没持锁"的路径上用（`archive_scroll_by` / `archive_scroll_info` / `paint_archive` 都是先算后锁，安全）。规矩：任何"顺带读一下全局状态"的辅助函数，只要可能被持锁路径调用，就必须提供一个显式传参的 `_for` 变体。
 
 数字：`verify-folder.ps1` 点目录行展开/折叠 4 条全 PASS（9 → 10 行），无卡死。
+
+## #301 视频通道两套绘制各画一条进度条：「缩放过 A 再切 B」同屏两条
+
+症状：在视频 A 上滚轮缩放几下，再切到视频 B，窗口底部出现「大量重复进度条」——新旧几何各一条，横向长度不同。
+
+根因：视频有**两套并行绘制**——GDI `paint_video_shell()`（顶栏 + 12px 进度条，`crates/qlr-platform/src/window/bitmap.rs`）与 DComp 浮层 `strip_layer` / `video_strip`。`media.rs` 本来只在「浮层 tick 失败」才回退 GDI，但 `chrome.rs` 里那条「首帧还没到」的兜底分支无条件画 GDI 条；只要窗口几何有一拍不同步（滚轮缩放改窗口、换文件重建窗口），GDI 面里画下的条就留在后备表面上，浮层再画一条新的 → 同屏两条。
+
+修法：进度条只留浮层一个来源。`paint_video_shell(hwnd, chrome, pos_ms, dur_ms, draw_bar)` 加第 5 个参数，`draw_bar == false` 时只铺黑底 + 顶栏、**不调** `paint_progress_bar_dc`；`chrome.rs` 两处调用点（主重画分支 + 首帧兜底分支）统一先 `let overlay = video_strip::sync(...)` 再 `paint_video_shell(..., !overlay)`。`PAINT_SHELL` 日志追加 `bar=0/1`，用于断言。
+
+数字：旧 / 新二进制各跑一遍探针（起 A → 抓 → `--wheel -240 -240` → 抓 → `--wheel 240 240` → 抓 → 切 B 抓）：新版日志 `PAINT_SHELL` 里 **`bar=1` 0 次、`bar=0` 4 次**（含缩放中的 1002x606 / 828x508 与切到 B 后的 828x508），整窗扫带每次抓图只有 1 条横带。
+
+附带坑两条：① `PrintWindow(PW_RENDERFULLCONTENT)` 在 Win10/11 **也会截到 DComp 合成后的浮层**，所以「GDI 面上还有没有条」用像素判断不可靠，要读日志；② 缩放探针必须「先缩再放」——窗口尺寸会被 `remember_size` 记住且常已夹到工作区上限，只放大往往是 `nw == cw` 的空操作，测不出任何变化。

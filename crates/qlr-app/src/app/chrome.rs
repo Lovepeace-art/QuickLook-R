@@ -1200,10 +1200,11 @@ pub(crate) fn repaint(hwnd: HWND) {
                     // 1.15.9 libmpv 后端：视频像素由 mpv 子窗口自己渲染，父窗口只画顶栏 + 进度条。
                     super::media::sync_mpv_surface(hwnd);
                     let (pos, dur) = super::media::mpv_progress().unwrap_or((0, 0));
-                    window::paint_video_shell(hwnd, &chrome, pos, dur);
-                    // 顶栏 / 进度条再走一遍 DComp 浮层（盖在 GDI 之上）：缩放时浮层先按目标
-                    // 几何到位，GDI 这一遍只是兜底，谁先上屏都不会出现旧的条。
-                    super::video_strip::sync(hwnd, &chrome, pos, dur);
+                    // **先**把 DComp 浮层（顶栏 + 进度条）提交到位，**再**画 GDI 底色与顶栏。
+                    // 浮层在就通知 GDI「别画进度条」：全程序只有浮层这一处在画条，
+                    // 滚轮缩放改窗口宽高、换文件重建窗口时都不可能出现"两条进度条"（1.15.15）。
+                    let overlay = super::video_strip::sync(hwnd, &chrome, pos, dur);
+                    window::paint_video_shell(hwnd, &chrome, pos, dur, !overlay);
                     paint_overlays(hwnd, &layout);
                     return;
                 }
@@ -1763,7 +1764,9 @@ pub(crate) fn repaint(hwnd: HWND) {
         if with_state(|s| s.mpv.is_some()).unwrap_or(false) {
             super::media::sync_mpv_surface(hwnd);
             let (pos, dur) = super::media::mpv_progress().unwrap_or((0, 0));
-            window::paint_video_shell(hwnd, &chrome, pos, dur);
+            // 首帧没到也先把浮层（顶栏 + 进度条）提交上去，GDI 只铺黑底与顶栏。
+            let overlay = super::video_strip::sync(hwnd, &chrome, pos, dur);
+            window::paint_video_shell(hwnd, &chrome, pos, dur, !overlay);
         } else {
             let black = [0u8; 4];
             let dur = with_state(|s| s.video.as_ref().map(|v| v.duration_ms))

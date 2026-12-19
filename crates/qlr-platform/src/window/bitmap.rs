@@ -286,15 +286,25 @@ pub fn paint_video_full(
     }
 }
 
-/// 视频「外壳」重画（1.15.9，libmpv 后端）：顶栏 + 底色 + 底部进度条，**不画视频像素**
+/// 视频「外壳」重画（1.15.9，libmpv 后端）：顶栏 + 底色（+ 可选进度条），**不画视频像素**
 /// ——画面由 libmpv 的子窗口自己渲染，父窗口只需把顶栏与进度条画出来。
+///
+/// **进度条只有一条**（1.15.15）：`draw_bar=false` 表示这条由 DComp 浮层
+/// （`strip_layer`）画，GDI 这边只铺底色与顶栏。两个通道都画时，只要窗口几何有一次不同步
+/// （滚轮缩放、换文件重建窗口），屏幕上就会同时出现两条进度条。
 ///
 /// **不用 `BeginPaint`（1.15.13）**：它的 DC 被裁到窗口更新区，而我们改窗口尺寸时更新区常常
 /// 是空的（滚轮缩放还主动 `WM_SETREDRAW(FALSE)` 丢弃失效区域）→ 整窗 Blit 一个像素都落不下，
 /// 屏幕上就留着旧顶栏 / 旧进度条，新露出来的窗口区域则透出底下的窗口。实测日志里滚动一档
 /// 连发 3 次重画、前两次 `clip=(0,0,0,0)`。改成 `GetDC` 直接画整窗（不受更新区裁剪），
 /// 画完 `ValidateRect` 把更新区收掉，语义就是"整窗立刻重画一次"。
-pub fn paint_video_shell(hwnd: HWND, chrome: &Chrome<'_>, pos_ms: u64, dur_ms: u64) {
+pub fn paint_video_shell(
+    hwnd: HWND,
+    chrome: &Chrome<'_>,
+    pos_ms: u64,
+    dur_ms: u64,
+    draw_bar: bool,
+) {
     unsafe {
         let hdc: HDC = GetDC(Some(hwnd));
         if hdc.0.is_null() {
@@ -308,19 +318,26 @@ pub fn paint_video_shell(hwnd: HWND, chrome: &Chrome<'_>, pos_ms: u64, dur_ms: u
         let _ = GetClipBox(hdc, &mut clip);
         qlr_core::log_debug!(
             "video",
-            "PAINT_SHELL t={} clip=({},{},{},{}) client={}x{}",
+            "PAINT_SHELL t={} clip=({},{},{},{}) client={}x{} bar={}",
             now_ms(),
             clip.left,
             clip.top,
             clip.right,
             clip.bottom,
             rc.right - rc.left,
-            rc.bottom - rc.top
+            rc.bottom - rc.top,
+            if draw_bar { 1 } else { 0 }
         );
         FillRect(target, &rc, brush);
         let _ = DeleteObject(brush.into());
         let content = paint_chrome(target, rc, chrome);
-        paint_progress_bar_dc(target, content, pos_ms, dur_ms);
+        // 进度条只由**一个**通道画（1.15.15）：浮层（DComp）在就交给浮层，GDI 这里连条都不画。
+        // 两个通道各画一条时，只要几何有一次不同步（滚轮缩放改窗口宽高、换文件重建窗口），
+        // 屏幕上就会出现两条进度条；把 GDI 这条去掉，重复就不可能再出现。
+        // 浮层不可用时（老系统 / D3D 建不起来）仍然走 GDI，行为不变。
+        if draw_bar {
+            paint_progress_bar_dc(target, content, pos_ms, dur_ms);
+        }
         super::dbuf::blit_and_release(hdc, rc, buf);
         ReleaseDC(Some(hwnd), hdc);
         // 更新区必须自己收掉：不用 BeginPaint/EndPaint 就没人替它收，否则消息泵会一直重发 WM_PAINT。
