@@ -1524,6 +1524,8 @@ pub(crate) fn prewarm_within_budget(path: &Path, kind: format::Kind) -> bool {
         format::Kind::Document => false,
         // 幻灯片：同文档，预渲染只省解析那十几毫秒，却要多驻留一份整篇 PptxDoc，先不预。
         format::Kind::Presentation => false,
+        // 文件夹：没有渲染器，走列表通道；预渲染无从谈起。
+        format::Kind::Folder => false,
         format::Kind::Unsupported => false,
     }
 }

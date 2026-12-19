@@ -425,6 +425,9 @@ pub fn viewer_for(kind: Kind) -> Option<&'static dyn Viewer> {
         Kind::Sheet => Some(&SHEET_VIEWER),
         Kind::Document => Some(&DOCUMENT_VIEWER),
         Kind::Presentation => Some(&PPTX_VIEWER),
+        // 文件夹不是"渲染"出来的：壳层走列表通道（`window::paint_list`），
+        // 没有像素渲染器，也不需要 natural_size。
+        Kind::Folder => None,
         Kind::Unsupported => None,
     }
 }
@@ -503,6 +506,7 @@ pub fn natural_size(path: &Path, kind: Kind) -> Option<(u32, u32)> {
         | Kind::Html
         | Kind::Audio
         | Kind::Sheet
+        | Kind::Folder
         | Kind::Unsupported => None,
         // Word：返回页面尺寸（页宽/页高），开窗按整页比例。
         Kind::Document => docx::document_layout(path).map(|s| (s.page_w, s.page_h)),

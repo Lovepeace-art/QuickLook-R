@@ -1,6 +1,6 @@
 //! 格式注册表：把路径映射到"用哪个查看器"。
 //!
-//! 内置查看器覆盖 11 类：图片 / PDF / 文本 / Markdown / SVG / HTML / 音频 / 视频 / 表格 / 文档 / 演示文稿。
+//! 内置查看器覆盖 12 类：图片 / PDF / 文本 / Markdown / SVG / HTML / 音频 / 视频 / 表格 / 文档 / 演示文稿 / 文件夹。
 //! 其余格式一律 `Kind::Unsupported`，由壳层给出"暂未支持，后续以插件形式提供"
 //! 的提示 —— 插件体系见 `crates/qlr-plugin-api` 与 `docs/dev/PLUGINS.md`。
 //!
@@ -49,6 +49,10 @@ pub enum Kind {
     Document,
     /// 演示文稿（pptx/pptm/potx/potm…）：原生按幻灯片渲染，翻页查看（1.10.0）
     Presentation,
+    /// 文件夹（1.15.15）：目录树列表，懒加载子目录。
+    /// 注意它**不是按扩展名**判定的 —— 目录没有扩展名，靠 `kind_for_path` 里的
+    /// `is_dir` 提前返回，见下面的判定顺序说明。
+    Folder,
     /// 扩展名表之外：壳层只出提示文字
     Unsupported,
 }
@@ -68,6 +72,7 @@ impl Kind {
             Kind::Sheet => "sheet",
             Kind::Document => "document",
             Kind::Presentation => "presentation",
+            Kind::Folder => "folder",
             Kind::Unsupported => "unsupported",
         }
     }
@@ -86,6 +91,7 @@ impl Kind {
             Kind::Sheet => "表格",
             Kind::Document => "文档",
             Kind::Presentation => "演示文稿",
+            Kind::Folder => "文件夹",
             Kind::Unsupported => "未知格式",
         }
     }
@@ -285,6 +291,8 @@ pub fn extensions(kind: Kind) -> &'static [&'static str] {
         Kind::Sheet => SHEET_EXTS,
         Kind::Document => DOC_EXTS,
         Kind::Presentation => PPTX_EXTS,
+        // 目录不吃扩展名（`kind_for_path` 在查扩展名之前就把目录认出来了）。
+        Kind::Folder => &[],
         Kind::Unsupported => &[],
     }
 }
@@ -307,6 +315,7 @@ pub const KINDS: &[Kind] = &[
     Kind::Sheet,
     Kind::Document,
     Kind::Presentation,
+    Kind::Folder,
 ];
 
 /// 内置能预览的全部扩展名（给文档 / 矩阵脚本 / 文件关联用）。
@@ -322,6 +331,12 @@ pub fn all_extensions() -> Vec<&'static str> {
 
 /// 路径 → 类别。先看扩展名，再看内容。
 pub fn kind_for_path(path: &Path) -> Kind {
+    // 目录优先：目录名可能带点（`res.3.0`、`v1.2.3`），先查扩展名会把它们
+    // 当成文本/图片去读，再走到 `File::open` 失败 → 误判为不支持（1.15.15 修）。
+    // `is_dir` 是一次 `GetFileAttributes`，比后面读文件头还便宜。
+    if path.is_dir() {
+        return Kind::Folder;
+    }
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         if let Some(kind) = kind_for_ext(ext) {
             return kind;
@@ -541,6 +556,7 @@ mod tests {
             Kind::Sheet,
             Kind::Document,
             Kind::Presentation,
+            Kind::Folder,
         ] {
             assert!(k.is_renderable(), "{k} 应可渲染");
         }
@@ -550,7 +566,7 @@ mod tests {
         for k in KINDS {
             assert!(k.is_renderable(), "KINDS 里混进了不可渲染的 {k}");
         }
-        assert_eq!(KINDS.len(), 11, "内置类别数量变了：同步文档与矩阵脚本");
+        assert_eq!(KINDS.len(), 12, "内置类别数量变了：同步文档与矩阵脚本");
     }
 
     #[test]
@@ -571,9 +587,25 @@ mod tests {
             Kind::Html,
             Kind::Audio,
             Kind::Sheet,
+            Kind::Folder,
         ] {
             assert!(!k.has_natural_size(), "{k} 不该按原始尺寸开窗");
         }
+    }
+
+    #[test]
+    fn directories_route_to_folder() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/qlrust-fmt-test");
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        assert_eq!(kind_for_path(&dir), Kind::Folder);
+        // 目录名带扩展名（`v1.2.png`）也必须先判目录：否则会被扩展名表抢走，
+        // 显示成"图片打不开"（1.15.15 的动机）。
+        let dotted = dir.join("v1.2.png");
+        std::fs::create_dir_all(&dotted).expect("建带点的目录");
+        assert_eq!(kind_for_path(&dotted), Kind::Folder);
+        // 不存在的路径不能因为 `is_dir` 为假就改变原有判定。
+        assert_eq!(kind(r"C:\a\b.zip"), Kind::Unsupported);
+        assert_eq!(kind(r"C:\a\b.png"), Kind::Image);
     }
 
     #[test]
