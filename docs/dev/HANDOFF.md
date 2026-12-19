@@ -1379,3 +1379,12 @@ media 15 / mediashape 13。
 - 尚未做：版本号未动（仍是 1.15.14）、未打包、未发布——等用户决定是否发 1.15.15。
 - 运行脚本注意：`verify-media.ps1` 需要 `libmpv-2.dll` / `pdfium.dll` 在 `target\release`（从 `dist\qlrust-1.15.14-win64` 拷），且**不要**把 `$env:TEMP` 指到仓内（夹具路径变长会让 MCI 报「命令串超长」）。
 
+
+### 2026-12-19 · 1.15.15 文件夹预览（接力说明）
+
+- 用户诉求：空格预览要能看文件夹，体验对齐原版 `QuickLook.Plugin.FolderViewer`，实现上复用 zip 的列表通道。
+- 现状（已本地提交，未打包）：`Kind::Folder` / `qlr-platform::folder`（单层读盘、跳隐藏、截断 5000）/ `shellicon`（系统小图标，按扩展名缓存）/ `archive::ListKind::{Zip,Folder}` + `load_folder_children` 懒加载 / `window::paint_list_with_footer` 底栏。
+- 提交粒度：`5023100` 后端分派 + 懒加载 → `6bc491f` 底栏 → `aa732dc` 行图标 → `c8cf4e9` verify 脚本（每个 ≤4 文件，可单独 revert）。
+- 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ 515 passed / 0 failed / 17 ignored；`pwsh -NoProfile -File scripts/verify-folder.ps1` → 16 PASS；`pwsh -NoProfile -File scripts/verify-archive.ps1` → 11 PASS；fmt / clippy 零输出。
+- 环境坑：`Start-Qlr -ArgList @("C:\")` 结尾反斜杠会转义 WMI 命令行的收尾引号 → 用 `"C:/"`（CONVENTIONS #299）；`archive_rows_per_screen()` 内部会锁 `archive_slot`，持锁路径必须调 `archive_rows_per_screen_for()`（#300）。
+- 下一步候选：①递归总大小（后台线程 + 完成后再重绘，别阻塞 `open_folder_view`）②双击目录行"进入"（把 `view.path` 换成子目录重读，比展开更接近资源管理器）③缩略图（图片行取 shell 缩略图，成本高，先不做）④`verify-folder.ps1` 里"底栏有统计文字"用的是像素阈值断言，字号/主题一改就要跟着调，必要时改成读日志。

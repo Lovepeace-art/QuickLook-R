@@ -1,5 +1,7 @@
 # 进度（STATUS）
 
+> 更新时间：2026-12-19 · **本地未发布（1.15.15）：文件夹预览**——选中文件夹按空格就能用列表视图看「这一层有什么」（目录树 + 每行系统图标 + 底部「N 个文件夹，M 个文件」），子目录点开才读盘；盘符根不接管（和原版 FolderViewer 一致）。新增 `Kind::Folder`、`qlr-platform::folder`（单层读盘）、`qlr-platform::shellicon`（按扩展名缓存图标）、`window::paint_list_with_footer`。验证：`cargo test --workspace` **515 passed / 0 failed / 17 ignored**、`scripts/verify-folder.ps1` **16 PASS / 0 FAIL**、`scripts/verify-archive.ps1` **11 PASS**（zip 换带图标布局后的回归）、fmt / clippy 零输出。详见文末 §「2026-12-19 · 1.15.15 文件夹预览」。
+
 > 更新时间：2026-12-19 · **本地未提交（1.15.14 之后）：图片 A 切图片 B 不再重建 GPU 图片层**——`image_layer::show()` 原来每次换文件都 `*g = None` 再 `D3D11CreateDevice` + 建合成交换链（实测 0–41ms），这段空档里 DComp 视觉不在合成树上，露出的是 GDI 后备表面（还留着视频 `PAINT_SHELL` 画的顶栏 + 12px 进度条）→ 用户看到的「切图片时又冒出重复进度条」。改法：同一个预览窗换文件走复用分支（只丢旧标题纹理），`show` 从 41ms → **1ms**；视频→图片那条真新建层的路径先 `window::blank_surface()` 刷底色。探针（旧/新二进制对比）：旧版切换后第 1 帧底部 `dark=100%` 且截图上就是 `v-16x9.mp4` 的顶栏 + 蓝进度条，新版 12 帧全 `dark=0%`。回归：cargo test 504/0、verify-media 16 PASS、verify-layers 14 PASS、smoke 仅「热键处理链」一条 FAIL（旧二进制同环境同样 FAIL，agent 会话收不到真实按键）、fmt/clippy 0。详见 §「2026-12-19 · 图片换文件复用 GPU 层」。
 > 更新时间：2026-12-19 · **已发布 1.15.14（GitHub Release `v1.15.14`，同日重发）**：并入「从视频切到图片，视频进度条残留在图片上」的修复——撤浮层的分支被 `!uses_gpu_bitmap_layer` 跳过（图片走 GPU 位图层）+ `strip_layer::hide()` 只丢句柄没 `SetContent(None)`+`Commit`。探针：切换后 `PRESENT` 0 条、切回视频 23 条；cargo test 504/0、verify-media 16 PASS、fmt/clippy 0。：图片改 GPU 直出 + 窗口/画面同尺寸滚轮缩放（480 ms 补间开关）+ 视频顶栏/进度条改 DirectComposition 浮层（修缩放闪烁、切文件残留旧条）+ 视频缩放下限按比例（修缩小成方形）。dev 日志里的 1.15.15–1.15.26 均为内部编号，正式版统一 1.15.14。回归：cargo test 504/0、verify-media 16 PASS、fmt/clippy 0。
 > 更新时间：2026-12-19 · **本地未发布（1.15.26）：视频切文件不再残留旧顶栏/旧进度条（换文件时先把两条浮层撤下、新纹理就位再上屏）＋缩小到底按视频比例夹（不再缩成 4:3 方形）**——用户反馈「切换到另一个视频还会有多进度条」「缩小后窗口变成方形」。实测 24 档连缩 `1164x697 → 428x282` 画面比例恒 1.777–1.783；切文件挂起 109 ms 后恢复，旧几何上零 present。回归：verify-media **16 PASS**、cargo test 504/0、fmt/clippy 0。详见 §「2026-12-19 · 1.15.26」。
@@ -1662,3 +1664,18 @@ PDF 每次预览把全文件读 3 遍、md/html 全文排版、锁中毒三套�
 - **状态**：本地未提交、未打包、未发版；版本号仍 1.15.14。
 
 
+
+## 2026-12-19 · 1.15.15 文件夹预览（和压缩包共用列表通道）
+
+- **诉求**：用户要求「新增一个文件夹预览，参照原版 QuickLook 的文件夹插件体验，走 zip 那条线」。
+- **原版怎么做的**：文件夹能力在 `QuickLook.Plugin.FolderViewer` 插件里，`GetPathRoot == GetDirectoryName` 直接放弃（盘符根不接管），其余用 `FolderTreeView` 摊目录树 + 底部状态栏「N 个文件夹，M 个文件」，子目录按需展开。
+- **我们的做法**：不新开渲染通道，复用 1.7.3 为 zip 写的列表视图（`archive_rows` / `window::paint_list`），只把数据源从「zip 中央目录」换成「磁盘单层 `FindFirstFileW`」。
+  - `crates/qlr-core/src/format.rs`：`Kind::Folder`（无扩展名，只由 `kind_for_path` 的目录分支产生）。
+  - `crates/qlr-platform/src/folder.rs`：`list()` 只读一层、跳隐藏/系统项、目录在前、单层上限 5000（`truncated`）。
+  - `crates/qlr-app/src/app/backend.rs`：目录在 Kind 判定**之前**分给 Archive 后端；盘符根用 `Path::components` 拒绝。
+  - `crates/qlr-app/src/app/archive.rs`：`ListKind::{Zip,Folder}` + `load_folder_children()` 懒加载（读失败吃掉点击，不把节点钉死）。
+  - `crates/qlr-platform/src/shellicon.rs`：`SHGetFileInfoW(…|SHGFI_USEFILEATTRIBUTES)` 按「目录 / 小写扩展名」取系统小图标并缓存 `HICON`（不碰磁盘，网络路径不卡）。
+  - `crates/qlr-platform/src/window/text.rs`：`paint_list_with_footer` + `list_footer_height()`，底栏统计「N 个文件夹，M 个文件」；行区域走 `archive::rows_area()`，命中/一屏行数/绘制同口径。
+- **实测**：`scripts/verify-folder.ps1`（新增）**16 PASS / 0 FAIL**——顶层 9 行、点目录 9 → 10 行、隐藏文件被过滤、滚轮滚动、`SHOW 拒绝 kind=folder`、三列/行图标/底栏像素断言全过；截图 `_bench\folder\01-tree.png` 上能看到文件夹黄图标 + 每类文件各自己的图标 + 底栏文字。
+- **回归**：`cargo test --workspace` **515 passed / 0 failed / 17 ignored**；`verify-archive.ps1` **11 PASS**（zip 也换成带图标布局，原有断言不变）；fmt / clippy 零输出。
+- **已知未做**：①递归统计「整个文件夹总大小」（原版也不显示；要做应放后台线程，别在 `open_folder_view` 里同步走）②双击文件夹行在预览窗内"进入"（现在只能展开/收起）③行图标是「按扩展名」的通用图标，不是缩略图。

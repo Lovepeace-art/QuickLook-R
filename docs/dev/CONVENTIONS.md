@@ -2657,3 +2657,23 @@ lo = min_window_w / base_w
 
 附：`crates/qlr-app` 里 **不许** 直接 `use windows::…`（`use super::HWND` 走 prelude），`scripts/verify-layers.ps1` 的白名单只许缩不许扩。
 
+
+## #299 WMI 拼命令行时，路径结尾的反斜杠会"吃掉"引号
+
+症状：`scripts/verify-folder.ps1` 里 `Start-Qlr -ArgList @("C:\")` 想测"盘符根被拒绝"，日志里却是 `收到请求 action=Toggle path=Some("C:\\windows\\system32\\\"")`、`SHOW 拒绝 kind=unsupported`——测的是一条根本不存在的路径，断言看似 FAIL、其实是传参就错了。
+
+根因：`Invoke-CimMethod -ClassName Win32_Process -MethodName Create` 的 `CommandLine` 是我们自己拼的字符串（`'"' + $app + '" ' + '"' + $arg + '"'`），Windows 的命令行解析规则里 `\"` 是转义引号，所以参数 `C:\` 拼成 `"C:\"` 后，那个反斜杠把结尾引号转义掉了，引号消失、参数继续吞后面内容；进程拿到的就是一个相对 cwd（system32）的怪路径。
+
+修法：测试里改用 `"C:/"`（Windows 路径解析接受正斜杠，`Path::components` 依然给出 Prefix + RootDir，测到的就是真正的前缀根分支）；需要在生产代码里拼命令行时，给结尾反斜杠再补一个（`C:\\` → `"C:\\"`）。
+
+数字：改前日志 `kind=unsupported target=C:\windows\system32\"`，改后 `SHOW 拒绝 kind=folder`；`verify-folder.ps1` 16 PASS。
+
+## #300 持锁时调 `archive_rows_per_screen()` 会自锁
+
+症状：给文件夹视图加底栏后，点目录行窗口无响应（日志停在 `ARCHIVE 点击 …` 之前），没有 panic、事件日志里是 Application Hang。
+
+根因：`archive_rows_per_screen(content)` 为了知道"这是不是文件夹视图"自己去 `archive_slot().lock()` 读 `kind`；而 `archive_click()` 在调用它的同一段代码里**已经持着**这把锁（`std::sync::Mutex` 不可重入）→ 自等死锁。加底栏之前这个函数不读 kind，所以老代码没有这个隐患。
+
+修法：拆出纯函数 `archive_rows_per_screen_for(content, kind)`（不碰锁）；`archive_rows_per_screen` 只在"调用方没持锁"的路径上用（`archive_scroll_by` / `archive_scroll_info` / `paint_archive` 都是先算后锁，安全）。规矩：任何"顺带读一下全局状态"的辅助函数，只要可能被持锁路径调用，就必须提供一个显式传参的 `_for` 变体。
+
+数字：`verify-folder.ps1` 点目录行展开/折叠 4 条全 PASS（9 → 10 行），无卡死。

@@ -1,6 +1,6 @@
 # QLRust
 
-**用 Rust 原生重写的 QuickLook 替代品** —— 空格预览、跟随资源管理器选中项、内置原生渲染、插件扩展。单进程 Win32 原生窗口，主程序约 4.2 MB；随包提供 libmpv / PDFium 等 DLL，**无需安装 Office 或 .NET 运行时**。当前版本 **1.15.14**。
+**用 Rust 原生重写的 QuickLook 替代品** —— 空格预览、跟随资源管理器选中项、内置原生渲染、插件扩展。单进程 Win32 原生窗口，主程序约 4.2 MB；随包提供 libmpv / PDFium 等 DLL，**无需安装 Office 或 .NET 运行时**。当前版本 **1.15.15**。
 
 ## 支持的格式
 
@@ -17,7 +17,7 @@
 [演示文稿（pptx）](docs/screenshots/preview-office.png) |
 SVG / HTML / EPUB / PSD / 字体（插件）
 
-全部为**内置原生渲染**（无需装 Office）：图片（png/jpg/gif/bmp/webp/tiff/ico/**PSD/PSB**）、PDF、文本/源码、Markdown、SVG、HTML、EPUB、表格（xlsx/xlsm/xltx/xltm/**xls**）、文档（docx/docm/dotx/dotm）、演示文稿（pptx/pptm/potx/potm/ppsx/ppsm）、压缩包（zip/cbz/jar/war 目录树）、音频、视频。仅 ODF（odt/ods/odp）与老式 `.doc/.ppt` 仍走系统 `IPreviewHandler`（需本机装字处理软件）。11 类格式后端均可在设置里切换「内置 / 保真（系统处理器）」。
+全部为**内置原生渲染**（无需装 Office）：图片（png/jpg/gif/bmp/webp/tiff/ico/**PSD/PSB**）、PDF、文本/源码、Markdown、SVG、HTML、EPUB、表格（xlsx/xlsm/xltx/xltm/**xls**）、文档（docx/docm/dotx/dotm）、演示文稿（pptx/pptm/potx/potm/ppsx/ppsm）、压缩包（zip/cbz/jar/war 目录树）、**文件夹**（目录树 + 每行系统图标 + 底部「N 个文件夹，M 个文件」）、音频、视频。仅 ODF（odt/ods/odp）与老式 `.doc/.ppt` 仍走系统 `IPreviewHandler`（需本机装字处理软件）。11 类格式后端均可在设置里切换「内置 / 保真（系统处理器）」。
 
 ## 主要功能
 
@@ -53,6 +53,7 @@ SVG / HTML / EPUB / PSD / 字体（插件）
 | 文档 docx（本机实测） | **内置原生分页 + 连续纵向滚动，不需要装 Office**（47 页报告：解析 8–10 ms、峰值常驻 ~11 MB；中文合同 1–2 ms / 8.7 MB；图片重文档懒解码后 1 ms / 6.7 MB，旧 430–440 ms / 36 MB） | 未装 `OfficeViewer-Native` → 打不开 |
 | 演示文稿 pptx（本机实测） | **内置原生分页 + 连续滚动 + 原生图表自绘，不需要装 Office**（31 页提案：解析 8 ms；62 MB 演示 37 ms 且 3 个图表可显示；峰值常驻 ~8–13 MB） | 未装 `OfficeViewer-Native` → 打不开 |
 | 压缩包 | **内置目录树，129 ms** | 插件列表，488 ms |
+| 文件夹 | **内置目录树，懒加载子目录 + 行图标** | 文件夹插件 `FolderViewer` |
 
 完整数据、逐夹具明细与测量口径：[docs/dev/COMPARE-live-1.8.3-fix.md](docs/dev/COMPARE-live-1.8.3-fix.md)（上一版：[COMPARE-live-1.8.2.md](docs/dev/COMPARE-live-1.8.2.md)）。
 
@@ -76,7 +77,7 @@ SVG / HTML / EPUB / PSD / 字体（插件）
 
 ## 安装
 
-**绿色版（推荐）**：从 [Releases](https://github.com/Lovepeace-art/QuickLook-R/releases) 下载 `qlrust-1.15.13-win64.zip`（约 22.0 MB，含 exe、7 个 DLL 插件、`pdfium.dll`、`libmpv-2.dll` 与 `SHA256SUMS.txt`），解压到任意目录，双击 `qlrust.exe` 即可。目录里有 `portable.lock` 时数据（配置/日志）写在同目录 `UserData\`，不碰注册表。
+**绿色版（推荐）**：从 [Releases](https://github.com/Lovepeace-art/QuickLook-R/releases) 下载 `qlrust-1.15.15-win64.zip`（约 22.0 MB，含 exe、7 个 DLL 插件、`pdfium.dll`、`libmpv-2.dll` 与 `SHA256SUMS.txt`），解压到任意目录，双击 `qlrust.exe` 即可。目录里有 `portable.lock` 时数据（配置/日志）写在同目录 `UserData\`，不碰注册表。
 
 **安装版**（免管理员，装到 `%LOCALAPPDATA%\Programs\QLRust` 并注册"打开方式"）：
 

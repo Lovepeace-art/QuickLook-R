@@ -5002,3 +5002,31 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 **环境坑**：给 `verify-media.ps1` 临时把 `$env:TEMP` 指到仓内会让夹具路径变长 → MCI 报「命令串超长（142 字符）」、音频项全 FAIL；`libmpv-2.dll` 不在 `target\release` → 视频项全 FAIL。两者都是路径/装配问题，不是产品 bug。
 
+
+
+### 1.15.15（2026-12-19）· 文件夹预览（走压缩包那条列表视图线）
+
+**诉求**：用户要求「qlr 的预览新增一个文件夹预览，参照原版 QuickLook 的文件夹插件体验，走 zip 那条线」。
+
+**取证**：原版 QuickLook 的文件夹能力不在主程序里，是单独的 `QuickLook.Plugin.FolderViewer`——`GetPathRoot(path) == GetDirectoryName(path)` 时直接返回（盘符根不接管），其余交给 `FolderTreeView` 显示「目录树 + 底部状态栏（N 个文件夹，M 个文件）」，子目录按需展开。我们的列表通道（1.7.3 为 zip 写的 `archive_rows` + `window::paint_list`）正好就是这套形状，所以不新开渲染通道。
+
+**做了什么**：
+
+1. `crates/qlr-core/src/format.rs`：新增 `Kind::Folder`（没有扩展名，只由 `kind_for_path` 的「是目录」分支产生），`name/label/hint` 全同步，`extensions()` 为空。
+2. `crates/qlr-platform/src/folder.rs`（新增）：`list(dir) -> Listing{entries, dirs, files, bytes, truncated}`——只读一层、跳过隐藏/系统项、文件夹在前按名字大小写不敏感排序、单层上限 5000 条（超了置 `truncated`），时间是本地时区 `YYYY/MM/DD HH:MM`。Windows 侧用 `FindFirstFileW/FindNextFileW`，`FILETIME` 手算本地时间（不额外引依赖）。
+3. `crates/qlr-render`：`Kind::Folder` 刻意**没有渲染器**（`viewer_for` 返回 `None`），由 app 的列表视图直接接管——`known_kinds_route_to_viewer` 单测为它开了一个显式例外，并断言「文件夹不该有渲染器」。
+4. `crates/qlr-app/src/app/backend.rs`：`ArchiveBackend::can_handle` = `is_archive(path) || is_folder(path)`；`resolve()` 在 Kind 判定**之前**就把目录分给 Archive（`is_folder` 用 `Path::components` 判断「只有前缀 + 根」的盘符根并拒绝）。
+5. `crates/qlr-app/src/app/archive.rs`：`ListKind::{Zip, Folder}`；`open_folder_view()` 只摊开顶层；`load_folder_children()` 在点击时按需读下一层（读失败只 `log_warn!` + 吃掉这次点击，不把节点钉死成「空」）；`node_path()` 靠 `parent` 链拼绝对路径（不给每行存 `PathBuf`）。
+6. 图标：`crates/qlr-platform/src/shellicon.rs`（新增）用 `SHGetFileInfoW(SHGFI_ICON|SHGFI_SMALLICON|SHGFI_USEFILEATTRIBUTES)` 按「目录 / 小写扩展名」取系统小图标并缓存成 `HICON`，`paint_list` 行布局改 `[▾/▸][图标][名字]`。
+7. 底栏：`window::paint_list_with_footer` + `list_footer_height()`，只有文件夹视图挂（「N 个文件夹，M 个文件」，截断时追加「条目过多，已截断」）；行区域统一走 `archive::rows_area()`，命中/一屏行数/绘制三处同口径。
+
+**为什么这么切**：压缩包列表通道已经把「树 + 缩进 + 折叠 + 滚动 + 命中」全解决了，文件夹只差「数据从磁盘来而不是从 zip 中央目录来」；新开一条渲染通道等于把 1.7.3 踩过的坑再踩一遍。
+
+**验证**：
+
+- `cargo test --workspace` → **515 passed / 0 failed / 17 ignored**（新增：`qlr-core` 目录→Folder 1 条、`qlr-platform::folder` 5 条、`qlr-app` 懒加载/底栏 4 条、`qlr-platform::shellicon` 缓存键 1 条）。
+- `scripts/verify-folder.ps1`（新增，真进程 + PrintWindow）→ **16 PASS / 0 FAIL**：文件夹进内置列表、只摊开一层（顶层 9 行）、三列 + 行图标 + 底栏像素断言、点目录懒加载展开（9 → 10 行）/ 再点折叠、隐藏文件被过滤（只列 1 个文件）、滚轮按行滚动、盘符根被拒（`SHOW 拒绝 kind=folder`）。
+- 回归：`scripts/verify-archive.ps1` → **11 PASS / 0 FAIL**（zip 行布局换成带图标后三列与折叠滚动均不变）。
+- fmt / clippy（`--all-targets -- -D warnings`）零输出。
+
+**没做**：递归统计「整个文件夹总大小」——原版 FolderViewer 也不显示，先按「本层」计数；后续要做应放后台线程（见 STATUS 的下一步候选）。
