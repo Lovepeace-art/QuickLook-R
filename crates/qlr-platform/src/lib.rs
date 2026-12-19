@@ -11,6 +11,7 @@ pub mod autostart;
 pub mod clipboard;
 pub mod crash;
 pub mod dpi;
+pub mod folder;
 pub mod hotkey;
 pub mod image_layer;
 pub mod instance;
