@@ -1,0 +1,309 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "QLRust 一次预览的旅程",
+    "subtitle": "从你按下空格，到画面上屏：每一步谁在做、为什么这么做、卡住时先看哪里",
+    "locale": "zh-CN",
+    "output": "docs/arch/qlrust-journey.html",
+    "animation": "trace",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/Lovepeace-art/QuickLook-R",
+      "revision": "4ab0e67a432d2c846a0876a33273be826512587a"
+    }
+  },
+  "lanes": [
+    {
+      "id": "user",
+      "label": "你和文件管理器"
+    },
+    {
+      "id": "hook",
+      "label": "后台钩子（常驻，几乎不做事）"
+    },
+    {
+      "id": "ui",
+      "label": "主线程（编排、决定、上屏）"
+    },
+    {
+      "id": "render",
+      "label": "渲染线程（解码、排版、出像素）"
+    },
+    {
+      "id": "shell",
+      "label": "窗口层（Win32 只在这里）"
+    }
+  ],
+  "phases": [
+    {
+      "id": "trigger",
+      "label": "① 触发",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "decide",
+      "label": "② 决定归谁画",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "produce",
+      "label": "③ 出图",
+      "fromCol": 4,
+      "toCol": 4
+    },
+    {
+      "id": "paint",
+      "label": "④ 上屏",
+      "fromCol": 5,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "mainPath": [
+    "explorer",
+    "hotkey",
+    "selection",
+    "show",
+    "format",
+    "renderer",
+    "chrome",
+    "window",
+    "see"
+  ],
+  "nodes": [
+    {
+      "id": "explorer",
+      "lane": "user",
+      "col": 0,
+      "type": "external",
+      "label": "你选中一个文件",
+      "sublabel": "在资源管理器里按空格",
+      "explanation": "一切的起点是一次按键。QLRust 不常驻在你的窗口里，也不改资源管理器：它只是静默听着键盘。所以你按空格的那一刻，资源管理器并不知道接下来会发生什么。"
+    },
+    {
+      "id": "hotkey",
+      "lane": "hook",
+      "col": 0,
+      "type": "backend",
+      "label": "全局钩子看见空格",
+      "sublabel": "hotkey.rs · 只做转发",
+      "tag": "不许耗时",
+      "explanation": "这一层最容易被写坏：全局键盘钩子（WH_KEYBOARD_LL）跑在所有程序之前，如果里面做了文件读取、加锁、格式化字符串这类慢事，Windows 超过 10 次超时就会**静默**把钩子摘掉，之后用户会发现“空格没反应了”，而日志里什么都没有。所以这里只做三件事：判断是不是注入、判断前台是不是资源管理器、把消息 PostMessage 给主线程。",
+      "sources": [
+        {
+          "path": "crates/qlr-platform/src/hotkey.rs",
+          "line": 583
+        }
+      ]
+    },
+    {
+      "id": "selection",
+      "lane": "hook",
+      "col": 1,
+      "type": "backend",
+      "label": "问系统：选中了谁",
+      "sublabel": "selection.rs · 拿到一个路径",
+      "explanation": "通过 Shell 的选中项接口问出当前窗口里被选中的对象；可能是文件、文件夹、或者一个快捷方式。拿不到就安静退出——这是“什么都没发生”的常见原因，不是崩溃。多选时按约定取第一个。",
+      "sources": [
+        {
+          "path": "crates/qlr-platform/src/selection.rs",
+          "line": 502
+        }
+      ]
+    },
+    {
+      "id": "show",
+      "lane": "ui",
+      "col": 2,
+      "type": "backend",
+      "label": "主线程：要不要开窗",
+      "sublabel": "show_preview · 单实例 + 托盘",
+      "tag": "编排层",
+      "explanation": "主线程收到消息后决定三件事：要不要出现窗口、窗口放哪、以及是不是又一次按空格等于收起。这里是唯一的“总调度”，它自己不解码、不排版；需要像素时把活派给渲染线程，需要画的时候调 chrome。判断顺序错了就会出现“窗口一闪一闪”或“切文件后尺寸不对”。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/show.rs",
+          "line": 479
+        }
+      ],
+      "href": "qlrust-architecture.html"
+    },
+    {
+      "id": "format",
+      "lane": "ui",
+      "col": 3,
+      "type": "backend",
+      "label": "看扩展名：归谁画",
+      "sublabel": "format.rs · 168 个扩展名 + 魔数嗅探",
+      "explanation": "项目里所有格式判断只有一处真源：qlr_core::format::Kind。先查扩展名表；表里没有的时候会读文件头几个字节猜（魔数嗅探），所以改了扩展名也能认出来。这里输出的一个枚举值，后面所有分支都靠它决定走向——新增格式时最容易漏的就是“加了枚举但忘了加分支”。",
+      "sources": [
+        {
+          "path": "crates/qlr-core/src/format.rs",
+          "line": 324
+        }
+      ]
+    },
+    {
+      "id": "renderer",
+      "lane": "render",
+      "col": 4,
+      "type": "backend",
+      "label": "渲染线程：真的画出图",
+      "sublabel": "qlr-render / 系统处理器 / libmpv",
+      "tag": "绝不在 UI 线程",
+      "explanation": "解码和排版全部在后台线程，因为它慢（4K 图 12–35 ms、PDF 2–3 ms、视频要走 GPU），放在主线程就会卡住消息泵，窗口拖不动。这里按优先级挑“画法”：原生渲染器（图片/PDF/文本/Markdown/表格/Word/PPT）→ 系统保真处理器（doc/ppt/xps 借系统自己的渲染）→ 插件兜底。视频不一样，它交给 libmpv 在自己的子窗口里出画，主线程只画进度条。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/render.rs",
+          "line": 303
+        },
+        {
+          "path": "crates/qlr-render/src/lib.rs",
+          "line": 448
+        }
+      ]
+    },
+    {
+      "id": "chrome",
+      "lane": "ui",
+      "col": 5,
+      "type": "backend",
+      "label": "主线程：合成一帧",
+      "sublabel": "chrome.rs · repaint",
+      "tag": "只合成不解码",
+      "explanation": "拿到渲染结果后，主线程把顶栏（文件名、页码、缩放）、滚动条、文字行、以及位图拼成这一帧。这里有一个历史坑：裸窗口尺寸不等于内容尺寸，内容高 = 客户区高 − CHROME_HEIGHT，算错就会每次缩放都漂移一点。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/chrome.rs",
+          "line": 1018
+        }
+      ]
+    },
+    {
+      "id": "window",
+      "lane": "shell",
+      "col": 5,
+      "type": "backend",
+      "label": "窗口层：交给屏幕",
+      "sublabel": "window/ · paint_* 原语",
+      "explanation": "所有 Win32 调用收在这一层：开窗、贴边、置顶、无边框、亚克力、DPI 缩放、以及把一帧贴上去。上一层的所有绘制都只能走这里的原语函数，不允许自己 GetDC 画——否则在高 DPI 和深浅色切换时会各画各的。",
+      "sources": [
+        {
+          "path": "crates/qlr-platform/src/window/mod.rs",
+          "line": 141
+        }
+      ]
+    },
+    {
+      "id": "see",
+      "lane": "user",
+      "col": 5,
+      "type": "external",
+      "label": "你看到预览",
+      "sublabel": "再按一次空格收起",
+      "explanation": "松手后窗口离开，但状态被记住：上次的页码、缩放比例、窗口大小、上次看的是哪个文件。下次打开同一类文件会回到上次的位置——这也是“感觉变了”的常见来源，因为状态是跨会话留存的。"
+    }
+  ],
+  "edges": [
+    {
+      "from": "explorer",
+      "to": "hotkey",
+      "label": "空格",
+      "variant": "emphasis",
+      "route": "drop",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "hotkey",
+      "to": "selection",
+      "label": "PostMessage 回主线程",
+      "route": "straight"
+    },
+    {
+      "from": "selection",
+      "to": "show",
+      "label": "文件路径",
+      "variant": "emphasis",
+      "route": "drop",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "show",
+      "to": "format",
+      "label": "这个文件是什么",
+      "route": "straight"
+    },
+    {
+      "from": "format",
+      "to": "renderer",
+      "label": "Kind + 路径",
+      "variant": "emphasis",
+      "route": "drop",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "renderer",
+      "to": "chrome",
+      "label": "一帧 BGRA / 若干文字行",
+      "route": "auto"
+    },
+    {
+      "from": "chrome",
+      "to": "window",
+      "label": "paint_*",
+      "variant": "emphasis",
+      "route": "auto"
+    },
+    {
+      "from": "window",
+      "to": "see",
+      "label": "窗口出现",
+      "route": "auto"
+    },
+    {
+      "from": "renderer",
+      "to": "window",
+      "label": "子窗口自绘",
+      "variant": "dashed",
+      "route": "auto"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "为什么这么拆",
+      "items": [
+        "钩子层慢一点就会被系统悄悄摘掉，所以它只转发",
+        "解码慢几十毫秒，放在主线程窗口就拖不动，所以独立线程",
+        "Win32 全部收在窗口层，换 DPI、换主题时只改一处",
+        "格式判断只有一处真源，新增格式才不会“认得出画不出”"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "坏了先看这三处",
+      "items": [
+        "按空格完全没反应 → 先看钩子是否被摘（日志里没有新消息）",
+        "窗口出来但空白 → 渲染线程报错，看 app.log 的 render scope",
+        "尺寸/比例不对 → show 的窗口尺寸计算，别去改渲染器"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "这套结构护住的东西",
+      "items": [
+        "168 个扩展名 + 8 个插件，共用同一个判定入口",
+        "主线程永不做重活，窗口始终能拖动",
+        "系统处理器能点选单元格、能拖滚动条（真 Word/Excel 在画）",
+        "出 bug 时能按层定位：钩子 / 编排 / 渲染 / 窗口"
+      ]
+    }
+  ]
+}

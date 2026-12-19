@@ -2,164 +2,530 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "QLRust 1.15.14 运行时架构：一个 exe、12 个 crate、四条渲染通道",
+    "title": "QLRust 是怎么跑起来的：按一下空格，到看见画面",
+    "subtitle": "19 个模块分 5 层；点任意方块进去看它到底做什么",
     "locale": "zh-CN",
+    "output": "docs/arch/qlrust-architecture.html",
     "quality_profile": "showcase",
-    "output": "quicklook-rs/docs/arch/qlrust-architecture.html",
     "repository": {
       "url": "https://github.com/Lovepeace-art/QuickLook-R.git",
       "provider": "github",
-      "revision": "9a3cbef50d7acd54acf80a086eb9f5f93cfb49b6"
-    }
+      "link_mode": "web",
+      "revision": "4ab0e67a432d2c846a0876a33273be826512587a"
+    },
+    "views": [
+      {
+        "id": "start",
+        "label": "① 先把它跑起来",
+        "focus": [
+          "core",
+          "boot",
+          "hotkey"
+        ],
+        "note": "开机常驻一个进程，安静等你按键"
+      },
+      {
+        "id": "image",
+        "label": "② 按空格看一张图",
+        "focus": [
+          "explorer",
+          "hotkey",
+          "selection",
+          "show",
+          "format",
+          "backend",
+          "worker",
+          "native",
+          "window"
+        ],
+        "note": "找文件 → 认格式 → 解码 → 上屏"
+      },
+      {
+        "id": "word",
+        "label": "③ 看一个 Word",
+        "focus": [
+          "show",
+          "backend",
+          "shell",
+          "officeapp",
+          "window"
+        ],
+        "note": "不自己画，借 Word 的渲染器"
+      },
+      {
+        "id": "video",
+        "label": "④ 看一段视频",
+        "focus": [
+          "backend",
+          "mpv",
+          "dlls",
+          "window"
+        ],
+        "note": "libmpv 子窗口自己出画面"
+      },
+      {
+        "id": "paint",
+        "label": "⑤ 画面怎么上屏",
+        "focus": [
+          "session",
+          "input",
+          "chrome",
+          "window"
+        ],
+        "note": "顶栏、滚动条、缩放都在这一层"
+      }
+    ]
   },
-  "layout": { "mode": "auto" },
+  "layout": {
+    "mode": "auto"
+  },
   "components": [
     {
-      "id": "shell",
+      "id": "explorer",
       "type": "external",
-      "label": "资源管理器 / 桌面",
-      "sublabel": "用户选中文件 → 空格",
-      "icon": "person"
+      "label": "资源管理器",
+      "sublabel": "用户的文件在这儿，空格键从这儿按下",
+      "tag": "Windows 桌面",
+      "explanation": "整个程序是被动触发的：用户先在资源管理器里选中一个文件，再按空格。QLRust 不常驻在窗口里，只在按键那一下被叫起来干活——所以它不知道自己「该看哪个文件」，必须去问系统当前选了什么。"
+    },
+    {
+      "id": "boot",
+      "type": "frontend",
+      "label": "进程入口与消息泵",
+      "sublabel": "所有事的入口：开窗、收消息、分派、退出",
+      "tag": "qlr-app · boot.rs",
+      "explanation": "程序启动后第一件事是建一个隐藏的宿主窗口，然后进入 Windows 的消息循环——一个 while 循环，不断把系统投递过来的消息（按键、鼠标、重绘、定时器）取出来交给对应函数。这里刻意只做「分派」：真正的活都在别的模块，它自己不画一个像素。第二次双击 exe 时，也由它发现「已经有一个实例在跑」，把请求转过去后自己退出。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/boot.rs",
+          "line": 8
+        }
+      ]
     },
     {
       "id": "hotkey",
-      "type": "backend",
-      "label": "qlr-platform::hotkey",
-      "sublabel": "全局钩子 · 只做 PostMessage",
-      "sources": [{ "path": "crates/qlr-platform/src/hotkey.rs", "line": 640, "end_line": 660 }]
-    },
-    {
-      "id": "pump",
       "type": "frontend",
-      "label": "qlr-app 消息泵",
-      "sublabel": "wndproc · 单线程 Win32 循环",
-      "sources": [{ "path": "crates/qlr-app/src/app/boot.rs", "line": 740, "end_line": 760 }]
-    },
-    {
-      "id": "showpreview",
-      "type": "backend",
-      "label": "show_preview 选后端",
-      "sublabel": "Kind → 后端 → 表面 → 开窗",
+      "label": "全局键鼠钩子",
+      "sublabel": "监听空格/侧键/滚轮，能吞掉按键",
+      "tag": "qlr-platform · hotkey.rs",
+      "explanation": "要「按空格弹出预览、松手收起」，而且这个空格不能同时被资源管理器收到（否则会触发重命名），所以不能用系统的注册热键，只能用底层键盘钩子。规矩很硬：钩子回调里只允许判断一下、然后 PostMessage 把消息丢给主线程——因为回调超时累计 10 次，Windows 会悄悄把钩子摘掉且不通知。程序里还有心跳重建：每隔一段时间主动重装一次钩子，万一被摘了也能自愈。",
       "sources": [
-        { "path": "crates/qlr-app/src/app/show.rs", "line": 479, "end_line": 548 },
-        { "path": "crates/qlr-app/src/app/backend.rs", "line": 349 }
+        {
+          "path": "crates/qlr-platform/src/hotkey.rs",
+          "line": 583
+        }
       ]
     },
     {
-      "id": "core",
-      "type": "backend",
-      "label": "qlr-core 纯逻辑",
-      "sublabel": "Kind 表 · 配置 · 日志 · 插件清单",
-      "sources": [
-        { "path": "crates/qlr-core/src/format.rs", "line": 324 },
-        { "path": "crates/qlr-core/src/plugins.rs", "line": 453 }
-      ]
-    },
-    {
-      "id": "render",
-      "type": "backend",
-      "label": "qlr-render 解码排版",
-      "sublabel": "线程 qlr-render → Canvas",
-      "sources": [
-        { "path": "crates/qlr-app/src/app/render.rs", "line": 303, "end_line": 312 },
-        { "path": "crates/qlr-render/src/image_view.rs", "line": 33 }
-      ]
-    },
-    {
-      "id": "window",
+      "id": "selection",
       "type": "frontend",
-      "label": "qlr-platform::window",
-      "sublabel": "绘制原语 · 预览窗输出",
+      "label": "选区读取",
+      "sublabel": "问 Shell：现在选中的是哪个文件",
+      "tag": "qlr-platform · selection.rs",
+      "explanation": "Windows 没有「告诉我用户选了什么」的官方接口，只能顺着 IShellWindows → IShellBrowser → IShellView → IFolderView 一层层爬下去，再取出被选中项的路径。这是整个项目最脆的一块：资源管理器一改内部结构就可能失效，所以每次失败都只降级（不弹窗、不崩），并把原因写进日志。",
       "sources": [
-        { "path": "crates/qlr-app/src/app/chrome.rs", "line": 1018 },
-        { "path": "crates/qlr-platform/src/window/mod.rs", "line": 509 }
+        {
+          "path": "crates/qlr-platform/src/selection.rs",
+          "line": 502
+        }
       ]
     },
     {
-      "id": "prevhost",
-      "type": "external",
-      "label": "prevhost.exe 系统处理器",
-      "sublabel": "IPreviewHandler（Office 保真）",
-      "sources": [{ "path": "crates/qlr-platform/src/shellpreview.rs", "line": 59 }]
+      "id": "show",
+      "type": "frontend",
+      "label": "显示编排",
+      "sublabel": "决定开多大窗、放哪儿、什么时候收起来",
+      "tag": "qlr-app · show.rs",
+      "explanation": "它是一次预览的「导演」：拿到文件路径后决定窗口开在屏幕哪个位置、多大（图片和视频会按素材比例锁住窗口），记住上次每个目录的窗口大小，处理「翻到下一个文件时窗口跟着走」，以及松手后的关闭与阴影同步。它不负责画，也不负责解码，只负责把顺序摆对。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/show.rs",
+          "line": 479
+        }
+      ],
+      "href": "qlrust-journey.html"
+    },
+    {
+      "id": "session",
+      "type": "backend",
+      "label": "会话状态",
+      "sublabel": "当前文件、页码、缩放、播放进度都存在这",
+      "tag": "qlr-app · session.rs",
+      "explanation": "整个程序是单线程 UI，所有「现在是什么情况」都放在一个全局 State 里：当前路径、当前页、缩放倍数、滚动位置、窗口几何、播放器句柄……谁需要就读一眼、改一下。有一条铁律：持着这把锁的时候不许去碰窗口或 COM，否则系统会把消息泵回自己、把自己锁死——历史上大部分卡死都是这么来的。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/session.rs",
+          "line": 889
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "渲染工作线程",
+      "sublabel": "解码与排版在后台线程做，UI 只管贴图",
+      "tag": "qlr-app · render.rs",
+      "explanation": "打开一张 48MP 的图要几百毫秒，放在 UI 线程上就是界面假死。所以解码、解析、排版全部交给一个后台工作线程：主线程把「渲染这个文件、这个尺寸」派出去，线程干完再把像素/文本行交回来。用户中途滚轮换档，就发一个取消信号，旧的活自己找检查点退出；退出前那一帧留着，屏幕不会闪白。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/render.rs",
+          "line": 303
+        }
+      ]
+    },
+    {
+      "id": "input",
+      "type": "frontend",
+      "label": "输入处理",
+      "sublabel": "滚轮缩放、翻页、拖动、复制文字",
+      "tag": "qlr-app · input.rs",
+      "explanation": "钩子线程只负责「有事件了」，所有判定都在 UI 线程这里：滚轮一格是缩放还是翻页、PageDown 翻页、拖边改大小（图片/视频锁比例所以不让拖）、框选一段文字再 Ctrl+C。预览窗是「不抢焦点」的窗口，收不到真实滚轮，所以滚轮是钩子旁听后转投进来的消息。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/input.rs",
+          "line": 304
+        }
+      ]
+    },
+    {
+      "id": "chrome",
+      "type": "frontend",
+      "label": "顶栏与总合成",
+      "sublabel": "repaint：每一帧从这里出发",
+      "tag": "qlr-app · chrome.rs",
+      "explanation": "整个窗口的「重新画一遍」只有一个入口 repaint：清底、画顶栏（文件名、页码、按钮）、画滚动条、画内容、画提示气泡。它只决定「画在哪、画什么」，真正落笔的 API 全在平台层。所以改顶栏字段时要记得：文本、位图、列表、压缩包四条通道各有一份顶栏代码。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/chrome.rs",
+          "line": 1018
+        }
+      ],
+      "href": "qlrust-journey.html"
+    },
+    {
+      "id": "format",
+      "type": "frontend",
+      "label": "格式注册表",
+      "sublabel": "这个扩展名归谁画：唯一的判定真源",
+      "tag": "qlr-core · format.rs",
+      "explanation": "先查扩展名表（168 个常见扩展名，命中就走，不读文件）；扩展名不认识时再读文件头 512 字节嗅探：认 PDF 和常见位图的魔数，剩下「没有 NUL 字节、基本可打印」就当文本。内置 11 类：图片 / PDF / 文本 / Markdown / SVG / HTML / 音频 / 视频 / 表格 / 文档 / 演示文稿，其余交给插件或显示「暂不支持」。",
+      "sources": [
+        {
+          "path": "crates/qlr-core/src/format.rs",
+          "line": 324
+        }
+      ]
+    },
+    {
+      "id": "backend",
+      "type": "frontend",
+      "label": "后端选择",
+      "sublabel": "四条路挑一条：原生 > 压缩包 > 系统 > 插件",
+      "tag": "qlr-app · backend.rs",
+      "explanation": "知道文件是什么之后，还要决定「谁来画」。规则固定且唯一：我们自己实现的原生渲染优先；zip 这类走目录树列表；doc/ppt/xps 这类才交给系统预览处理器；最后才是第三方插件。以前这套判断散在四五个文件里，加一个格式要改好几处，现在收成一个函数。",
+      "sources": [
+        {
+          "path": "crates/qlr-app/src/app/backend.rs",
+          "line": 349
+        }
+      ]
     },
     {
       "id": "plugins",
       "type": "backend",
       "label": "插件宿主",
-      "sublabel": "qlr_plugin_*.dll · C ABI v1",
+      "sublabel": "扫 plugins\\*.dll，坏插件不拖死主程序",
+      "tag": "qlr-core · plugins.rs",
+      "explanation": "插件是一个 DLL，导出四个固定符号，交回一张像素图或几行文字。宿主启动时扫描 plugins 目录、校验 ABI 版本，然后按扩展名派活。三条原则都是为了不把主程序拖死：加载失败只影响它自己那几种格式；跨界数据一律先拷贝再 free；哪怕结果校验不过也必须先 free，否则每预览一次漏一块内存。",
       "sources": [
-        { "path": "crates/qlr-core/src/plugins.rs", "line": 377, "end_line": 393 },
-        { "path": "crates/qlr-plugin-api/src/lib.rs", "line": 1, "end_line": 40 }
+        {
+          "path": "crates/qlr-core/src/plugins.rs",
+          "line": 313
+        }
       ]
+    },
+    {
+      "id": "native",
+      "type": "backend",
+      "label": "自研渲染器",
+      "sublabel": "图片、文本、PDF、SVG、表格、docx、pptx",
+      "tag": "qlr-render",
+      "explanation": "这是项目里最大的一块（约 2 万行）。职责单一：把文件变成「能上屏的东西」——要么一块 BGRA 像素，要么一组带样式的文字行，自己不碰任何窗口句柄，所以可以在没有桌面的环境里跑单元测试。几个关键取舍：JPEG 用 DCT 缩放直接解到目标尺寸（48MP 图不会先占 192MB）；PDF 走 pdfium；xlsx/docx/pptx 自己解 OOXML 变成纯数据模型，再交给平台层画。",
+      "sources": [
+        {
+          "path": "crates/qlr-render/src/lib.rs",
+          "line": 448
+        },
+        {
+          "path": "crates/qlr-render/src/lib.rs",
+          "line": 415
+        }
+      ]
+    },
+    {
+      "id": "shell",
+      "type": "external",
+      "label": "系统预览处理器",
+      "sublabel": "IPreviewHandler：把 Word/Excel 搬进我们的窗口",
+      "tag": "Windows + Office 注册项",
+      "explanation": "doc/ppt/xps 这类格式我们自己排版只能看个大概，而系统里已经装好了 Word/Excel 的预览处理器（资源管理器预览窗格用的就是它）。做法：按扩展名去注册表查 CLSID → CoCreateInstance 出 IPreviewHandler → SetWindow(我们的窗口, 矩形) + DoPreview()，它就在这个位置开一个子窗口、用自己的引擎画出真排版。代价是慢（Excel 实测 768ms），所以这期间先保留上一帧，等它画出来再把输入交过去。",
+      "sources": [
+        {
+          "path": "crates/qlr-platform/src/shellpreview.rs",
+          "line": 85
+        }
+      ]
+    },
+    {
+      "id": "officeapp",
+      "type": "external",
+      "label": "Word / Excel / PowerPoint",
+      "sublabel": "真正在画页面的还是它们（在代理进程里）",
+      "tag": "第三方",
+      "explanation": "系统预览处理器只是层壳，真正的排版引擎来自已安装的 Office。它在 prevhost.exe 代理进程里运行，所以就算 Office 崩了也带不走我们的进程。没装 Office 时这条路会失败，程序必须能退回去用原生渲染或显示提示——降级是设计的一部分，不是意外。"
     },
     {
       "id": "mpv",
       "type": "backend",
-      "label": "libmpv 子窗口 + MCI",
-      "sublabel": "libmpv-2.dll 运行时加载",
+      "label": "视频播放（libmpv）",
+      "sublabel": "mpv 自己开子窗口出画面，我们只管顶栏和进度条",
+      "tag": "qlr-platform · mpv.rs",
+      "explanation": "视频画面不是我们画的：把 libmpv 加载进来，告诉它「在这个子窗口、这个尺寸里播」，它用 GPU 解码、自己呈现，连声音也一起出（WASAPI 共享模式）。父窗口只负责顶栏和底部进度条。这样做的原因是硬解 + 音画同步这套东西自己写不划算；代价是缺 libmpv-2.dll 时必须明确报错，不能假装能播。",
       "sources": [
-        { "path": "crates/qlr-platform/src/mpv.rs", "line": 87, "end_line": 97 },
-        { "path": "crates/qlr-platform/src/audio.rs", "line": 237 }
+        {
+          "path": "crates/qlr-platform/src/mpv.rs",
+          "line": 167
+        }
       ]
     },
     {
-      "id": "disk",
-      "type": "database",
-      "label": "UserData 目录",
-      "sublabel": "config.json · logs/app.log",
+      "id": "window",
+      "type": "backend",
+      "label": "窗口与绘制原语",
+      "sublabel": "建窗、画线画字贴图、DPI、圆角阴影",
+      "tag": "qlr-platform · window/",
+      "explanation": "窗口的尺寸与位置由编排层 show_preview 按素材比例算出后下发；所有 Win32 调用都收在这一层，上层只拿到「画一条顶栏」「贴一张位图」「量一段文字多宽」这样的函数。窗口本身有两条硬规矩：绝不能抢焦点（否则按空格关不掉了），以及去掉系统边框但保留 DWM 阴影。这里还有离屏缓冲（避免滚动时闪白）、Per-Monitor V2 DPI（200% 缩放下尺寸才对）、以及图片/视频的 DirectComposition 浮层。",
       "sources": [
-        { "path": "crates/qlr-core/src/paths.rs", "line": 27, "end_line": 46 },
-        { "path": "crates/qlr-core/src/log.rs", "line": 7 }
+        {
+          "path": "crates/qlr-platform/src/window/mod.rs",
+          "line": 141
+        }
       ]
+    },
+    {
+      "id": "core",
+      "type": "backend",
+      "label": "配置 / 日志 / 路径",
+      "sublabel": "config.json、app.log、便携模式还是安装模式",
+      "tag": "qlr-core",
+      "explanation": "这一层不依赖 Windows，所以能在任何机器上单测。放的是：用户配置（快捷键、主题、日志级别）、日志（4MB 滚动，GUI 程序没有 stdout，出问题只能看它）、路径策略（exe 旁边有 portable.lock 就是便携模式，数据写 exe 目录；否则写 %LOCALAPPDATA%）、以及第二个实例转交请求用的协议。",
+      "sources": [
+        {
+          "path": "crates/qlr-core/src/config.rs",
+          "line": 374
+        }
+      ]
+    },
+    {
+      "id": "dlls",
+      "type": "external",
+      "label": "随包的 dll",
+      "sublabel": "libmpv-2.dll（视频）、pdfium.dll（PDF）",
+      "tag": "第三方二进制",
+      "explanation": "两个大件不编进 exe，而是运行到需要时才动态加载：libmpv-2.dll 约 33.7MB，负责视频解码与呈现；pdfium.dll 负责 PDF 光栅化。找不到时对应的格式给出明确错误，其他格式照常工作——预览器不能因为一个解码器缺失就起不来。"
     }
   ],
   "boundaries": [
     {
       "kind": "region",
-      "label": "qlrust.exe 单进程（cargo workspace：12 个 crate）",
-      "wraps": ["hotkey", "pump", "showpreview", "core", "render", "window", "plugins", "mpv"]
+      "label": "① 入口：常驻进程",
+      "wraps": [
+        "core",
+        "boot",
+        "hotkey",
+        "selection"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "② 编排：一次预览",
+      "wraps": [
+        "show",
+        "session",
+        "worker",
+        "chrome",
+        "input"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "③ 判定：归谁画",
+      "wraps": [
+        "format",
+        "backend",
+        "plugins"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "④ 画法：四条路",
+      "wraps": [
+        "native",
+        "mpv"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "⑤ 上屏：窗口与系统组件",
+      "wraps": [
+        "window",
+        "shell",
+        "officeapp",
+        "dlls"
+      ]
     }
   ],
   "connections": [
-    { "from": "shell", "to": "hotkey", "label": "空格 + 选中路径" },
-    { "from": "hotkey", "to": "pump", "label": "PostMessage 唤醒" },
-    { "from": "pump", "to": "showpreview", "label": "show_preview(path)" },
-    { "from": "showpreview", "to": "core", "label": "kind_for_path" },
-    { "from": "showpreview", "to": "render", "label": "RenderJob 入队" },
-    { "from": "render", "to": "window", "label": "Canvas" },
-    { "from": "pump", "to": "window", "label": "repaint(Surface)" },
-    { "from": "showpreview", "to": "prevhost", "label": "SetRect + DoPreview" },
-    { "from": "showpreview", "to": "plugins", "label": "未知扩展名兜底" },
-    { "from": "showpreview", "to": "mpv", "label": "音频 / 视频" },
-    { "from": "core", "to": "disk", "label": "读配置 · 写日志" }
+    {
+      "from": "explorer",
+      "to": "hotkey",
+      "label": "空格 / 滚轮"
+    },
+    {
+      "from": "hotkey",
+      "to": "boot",
+      "label": "PostMessage"
+    },
+    {
+      "from": "boot",
+      "to": "selection",
+      "label": "选了什么？"
+    },
+    {
+      "from": "selection",
+      "to": "show",
+      "label": "文件路径"
+    },
+    {
+      "from": "show",
+      "to": "format",
+      "label": "归谁画？"
+    },
+    {
+      "from": "format",
+      "to": "backend",
+      "label": "Kind"
+    },
+    {
+      "from": "backend",
+      "to": "native",
+      "label": "图片 PDF 文本"
+    },
+    {
+      "from": "backend",
+      "to": "shell",
+      "label": "doc ppt xps"
+    },
+    {
+      "from": "backend",
+      "to": "mpv",
+      "label": "视频"
+    },
+    {
+      "from": "backend",
+      "to": "plugins",
+      "label": "自定义格式"
+    },
+    {
+      "from": "show",
+      "to": "worker",
+      "label": "派渲染请求"
+    },
+    {
+      "from": "worker",
+      "to": "native",
+      "label": "调渲染器"
+    },
+    {
+      "from": "native",
+      "to": "window",
+      "label": "交画面数据"
+    },
+    {
+      "from": "shell",
+      "to": "window",
+      "label": "子窗口贴进来"
+    },
+    {
+      "from": "mpv",
+      "to": "window",
+      "label": "子窗口自绘"
+    },
+    {
+      "from": "mpv",
+      "to": "dlls",
+      "label": "动态加载"
+    },
+    {
+      "from": "native",
+      "to": "dlls",
+      "label": "pdfium 解 PDF"
+    },
+    {
+      "from": "shell",
+      "to": "officeapp",
+      "label": "COM 跨进程"
+    },
+    {
+      "from": "input",
+      "to": "show",
+      "label": "缩放 / 翻页"
+    },
+    {
+      "from": "session",
+      "to": "chrome",
+      "label": "几何与状态"
+    },
+    {
+      "from": "core",
+      "to": "boot",
+      "label": "读 config.json"
+    }
   ],
   "cards": [
     {
       "dot": "cyan",
-      "title": "这张图是控制项目结构的抓手",
+      "title": "一次预览走了几步",
       "items": [
-        "一个框 = 一个 crate 边界。跨框的箭头只有 11 条，改动越界一眼就能看出来。",
-        "新代码落哪由虚线区域和箭头决定：要句柄 → qlr-platform；只出像素 → qlr-render；不碰 Win32 → qlr-core。",
-        "箭头上的字就是调用契约；想改行为，先看这条箭头该不该变。"
+        "① 空格被全局钩子截住 → PostMessage 给主线程（不执行任何耗时操作）",
+        "② 问 Shell 要当前选中项 → 拿到一个文件路径",
+        "③ 查扩展名表（168 个）→ 不认识就读前 512 字节嗅探魔数",
+        "④ 按优先级挑后端：原生 > 压缩包目录 > 系统处理器 > 插件",
+        "⑤ 按素材比例开窗 → 派渲染请求给后台线程",
+        "⑥ 渲染器产出像素或文字行 → 回到 UI 线程合成、上屏",
+        "⑦ 松手：窗口收起，状态（页码/缩放/窗口大小）留给下次"
       ]
     },
     {
       "dot": "emerald",
-      "title": "加一个新格式只该动这几处",
+      "title": "为什么这么切层",
       "items": [
-        "qlr-core/format.rs：Kind 变体 + 扩展名表 + kind_for_path 单测。",
-        "qlr-render：新增 render_* 返回 Canvas，不接触窗口句柄。",
-        "qlr-app/show.rs 与 chrome.rs：后端选择、开窗尺寸、repaint 通道。",
-        "scripts/verify-*.ps1 加一条自动断言；README 支持表同步。"
+        "qlr-core 不依赖 Windows：所有纯逻辑都能跨平台单测，这是可测性的底线",
+        "qlr-render 只产出像素/文字行，不碰窗口：基准脚本能直接调它量毫秒数",
+        "qlr-platform 是唯一出现 Win32/COM 的地方：FFI 集中，踩坑只在一个 crate",
+        "qlr-app 只做编排：窗口尺寸、翻页、退出这些顺序问题都在这",
+        "拆错的代价是历史 bug：一度「加一个格式要改五个文件」，现在只剩两个"
       ]
     },
     {
       "dot": "amber",
-      "title": "基线数字（AGENTS.md 记录，改动前后对比用）",
+      "title": "出问题先看哪儿",
       "items": [
-        "cargo test --workspace：500 passed / 0 failed / 17 ignored。",
-        "fmt 与 clippy --all-targets -D warnings 零输出。",
-        "冷启动 8–15 ms；4K JPEG 12–35 ms；PDF 2–3 ms。"
+        "闪退 / 卡死：先看事件日志 Id 1002（卡死被系统杀）＋ app.log 最后一条 wm=",
+        "预览空白：看是「没认出格式」（format）还是「认出了但渲染失败」（render 日志）",
+        "Word/Excel 点不中、右边白条：系统处理器的焦点与 SetRect 时机，不是自研渲染的问题",
+        "顶栏悬空 / 进度条两条：视频浮层（DirectComposition）与窗口改大小的顺序",
+        "内存不还：可丢缓存共用一个预算，超了就从最久没用的开始丢"
       ]
     }
   ]
