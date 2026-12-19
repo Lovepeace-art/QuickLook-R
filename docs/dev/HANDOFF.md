@@ -1368,3 +1368,14 @@ media 15 / mediashape 13。
 
 - 用户实测反馈：「从视频切换到图片的时候，视频的进度条会留在图片上」。修：`show.rs` 把 `video_strip::hide()/suspend()` 移出 `!uses_gpu_bitmap_layer` 分支（图片走 GPU 位图层，之前整段被跳过）；`strip_layer::hide()` 改走 `Layer::detach()`（`SetContent(None)` + `Commit` 后再释放）。
 - 验证：`_bench\probe_video_to_image.ps1` → 切换后 `释放视频浮层` 1 条、`PRESENT` 0 条；切回视频 `PRESENT` 23 条。cargo test 504/0、verify-media 16 PASS、fmt/clippy 0。
+
+### 2026-12-19 · 图片换文件复用 GPU 层（接力说明）
+
+- 用户第三轮反馈：「从 a 图片切到 b 图片的时候，重复的进度条又出现了」（切换过程中一闪）。
+- 根因：`image_layer::show()` 每次换文件都重建整层（`D3D11CreateDevice` + 合成交换链，10–41ms），空档里露出 GDI 后备表面——图片通道从不重画 GDI，上面还是视频 `PAINT_SHELL` 画的顶栏 + 进度条。
+- 已修：`image_layer::show()` 同 HWND 换文件复用层（只丢 chrome 纹理，不重画、用上一帧当占位帧）；`show.rs` 真新建层前 `window::blank_surface()` 刷底色；`video_strip.rs` 的 `use windows::` 改走 `super::HWND`（分层棘轮）。
+- 独量（`_bench\probe_layer_reuse.ps1` 旧/新对比）：`SHOW elapsed` 41ms → **1ms**；旧包切换后第 1 帧底部 `dark=100%`（画面上就是视频顶栏 + 蓝进度条），新包 12 帧全 `dark=0%`；视频→图片（新建层 24ms）10 帧全 `dark=0%`。
+- 回归：cargo test **504 passed / 0 failed / 17 ignored**；verify-media **16 PASS**；verify-layers **14 PASS**（顺带把 1.15.14 遗留的 1 处白名单外 `use windows` 修掉）；smoke 仅「热键处理链」FAIL（旧二进制同环境同样 FAIL，agent 会话无真实按键）；fmt / clippy 零输出。
+- 尚未做：版本号未动（仍是 1.15.14）、未打包、未发布——等用户决定是否发 1.15.15。
+- 运行脚本注意：`verify-media.ps1` 需要 `libmpv-2.dll` / `pdfium.dll` 在 `target\release`（从 `dist\qlrust-1.15.14-win64` 拷），且**不要**把 `$env:TEMP` 指到仓内（夹具路径变长会让 MCI 报「命令串超长」）。
+

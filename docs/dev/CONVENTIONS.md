@@ -2640,3 +2640,20 @@ lo = min_window_w / base_w
 修法：①把 `video_strip::hide()/suspend()` 提到 `!uses_gpu_bitmap_layer` 分支外面，和 `image_layer::hide()` 彻底解耦（撤不撤浮层只看新文件的 kind）；②`strip_layer::hide()` 先 `Layer::detach()`——两条 visual `SetContent(None::<&IUnknown>)` 然后 `dcomp.Commit()`，再释放设备/交换链。任何"按句柄释放 DComp 对象"的路径都要先解挂内容并提交。
 
 数字：`_bench\probe_video_to_image.ps1` 修后 视频→图片 `释放视频浮层` 1 条、其后 `PRESENT` 0 条；切回视频 `PRESENT` 23 条；修前 `PRESENT` 仍在涨（浮层从没释放）。
+
+## #298 换文件别重建 DComp/GPU 层，GDI 后备表面在 GPU 通道里是不会被重画的
+
+症状：视频预览过、再连续切两张静态图片（A→B），切换**过程中**一闪而现视频的顶栏 + 12px 进度条；切一次视频→图片偶尔也看到"旧画面"。换成第三张图、关窗重开都不再出现。
+
+根因：`crates/qlr-platform/src/image_layer.rs::show()` 对每次换文件都 `*g = None` 再 `Layer::new()`（`D3D11CreateDevice` + `CreateSwapChainForComposition`，实测 10–41ms）。重建期间 `IDCompositionVisual` 不在合成树上，露出来的是窗口的 **GDI 后备表面**；而图片通道（`crates/qlr-app/src/app/chrome.rs` 的 `if image_layer::is_active()` 分支）一进来就 `gpu_chrome_present()` + `clear_paint()` 再 `return`——**图片模式下 GDI 表面永远不重画**，上面还是上一次视频 `PAINT_SHELL` 画的顶栏 + 进度条。窗口没有 `hbrBackground`（`window/mod.rs` 的 `hbrBackground: HBRUSH::default()`），所以这块陈旧像素会一直留到有人画它。
+
+修法：
+
+1. 同一个 HWND 换文件时**复用**层（只丢 `chrome`/`chrome_size`），交换链里上一张图当占位帧——新位图 `set_image` + `present` 一次换掉，不闪白。换文件后必须 `forget_gpu_chrome()` 作废顶栏宽度缓存，否则新标题的顶栏纹理不会重建。
+2. 真需要新建层（别的 kind 切进来）时，先 `window::blank_surface(hwnd)`（`GetDC` + `CreateSolidBrush(BITMAP_BACKGROUND_RGB)` + `FillRect`）把陈旧像素刷掉：最坏闪一下白，符合普通窗口预期。
+3. 判断"要不要刷"用 `image_layer::is_active()`——层还活着就说明复用分支会走到，不必刷（否则白白闪一下）。
+
+数字：`_bench\probe_layer_reuse.ps1` 旧包 `SHOW elapsed=41ms`、切换后第 1 帧底部 `dark=100%` 且截图就是视频顶栏 + 蓝进度条；新包 `复用 GPU 图片层`、`elapsed=1ms`、12 帧全 `dark=0%`。视频→图片（新建层 24ms）10 帧全 `dark=0%`。
+
+附：`crates/qlr-app` 里 **不许** 直接 `use windows::…`（`use super::HWND` 走 prelude），`scripts/verify-layers.ps1` 的白名单只许缩不许扩。
+

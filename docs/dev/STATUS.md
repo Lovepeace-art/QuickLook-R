@@ -1,5 +1,6 @@
 # 进度（STATUS）
 
+> 更新时间：2026-12-19 · **本地未提交（1.15.14 之后）：图片 A 切图片 B 不再重建 GPU 图片层**——`image_layer::show()` 原来每次换文件都 `*g = None` 再 `D3D11CreateDevice` + 建合成交换链（实测 0–41ms），这段空档里 DComp 视觉不在合成树上，露出的是 GDI 后备表面（还留着视频 `PAINT_SHELL` 画的顶栏 + 12px 进度条）→ 用户看到的「切图片时又冒出重复进度条」。改法：同一个预览窗换文件走复用分支（只丢旧标题纹理），`show` 从 41ms → **1ms**；视频→图片那条真新建层的路径先 `window::blank_surface()` 刷底色。探针（旧/新二进制对比）：旧版切换后第 1 帧底部 `dark=100%` 且截图上就是 `v-16x9.mp4` 的顶栏 + 蓝进度条，新版 12 帧全 `dark=0%`。回归：cargo test 504/0、verify-media 16 PASS、verify-layers 14 PASS、smoke 仅「热键处理链」一条 FAIL（旧二进制同环境同样 FAIL，agent 会话收不到真实按键）、fmt/clippy 0。详见 §「2026-12-19 · 图片换文件复用 GPU 层」。
 > 更新时间：2026-12-19 · **已发布 1.15.14（GitHub Release `v1.15.14`，同日重发）**：并入「从视频切到图片，视频进度条残留在图片上」的修复——撤浮层的分支被 `!uses_gpu_bitmap_layer` 跳过（图片走 GPU 位图层）+ `strip_layer::hide()` 只丢句柄没 `SetContent(None)`+`Commit`。探针：切换后 `PRESENT` 0 条、切回视频 23 条；cargo test 504/0、verify-media 16 PASS、fmt/clippy 0。：图片改 GPU 直出 + 窗口/画面同尺寸滚轮缩放（480 ms 补间开关）+ 视频顶栏/进度条改 DirectComposition 浮层（修缩放闪烁、切文件残留旧条）+ 视频缩放下限按比例（修缩小成方形）。dev 日志里的 1.15.15–1.15.26 均为内部编号，正式版统一 1.15.14。回归：cargo test 504/0、verify-media 16 PASS、fmt/clippy 0。
 > 更新时间：2026-12-19 · **本地未发布（1.15.26）：视频切文件不再残留旧顶栏/旧进度条（换文件时先把两条浮层撤下、新纹理就位再上屏）＋缩小到底按视频比例夹（不再缩成 4:3 方形）**——用户反馈「切换到另一个视频还会有多进度条」「缩小后窗口变成方形」。实测 24 档连缩 `1164x697 → 428x282` 画面比例恒 1.777–1.783；切文件挂起 109 ms 后恢复，旧几何上零 present。回归：verify-media **16 PASS**、cargo test 504/0、fmt/clippy 0。详见 §「2026-12-19 · 1.15.26」。
 > 更新时间：2026-12-19 · **本地未发布（1.15.25）：视频顶栏与进度条改 DirectComposition 浮层（两条交换链一次 `Commit`，`SetWindowPos` 之前先按新视口贴好）＋`paint_video_shell` 改 `GetDC` 直画不再受更新区裁剪**——修用户截图里的「缩放时顶栏/进度条重绘闪烁、中间透出底下的窗口」。根因是冻结重绘期间 `BeginPaint` 拿到 0×0 裁剪区（每档 2 次空画把更新区验证掉），解冻后到第一条有效顶栏绘制相隔 0–32 ms。回归：verify-media **16 PASS**、cargo test 全绿、fmt/clippy 0。详见 §「2026-12-19 · 1.15.25」。
@@ -1649,4 +1650,15 @@ PDF 每次预览把全文件读 3 遍、md/html 全文排版、锁中毒三套�
 - **接线**：`crates/qlr-app/src/app/video_strip.rs`（`sync`/`tick`/`pre_present`/`hide`）+ `chrome.rs` 顶栏末尾 `sync`、`media.rs` 进度 tick、`input.rs::video_zoom` 预呈现、`show.rs` 两处 `hide()` 释放；GDI 通道保留兜底。
 - **证据**：日志 `strip_layer 视频浮层就绪 顶栏=30 进度条=12 纹理宽=1280`、关窗 `video_strip 释放视频浮层`；`scripts/verify-media.ps1` **16 PASS / 0 FAIL / 0 SKIP**（视频四项含底部深色占比 100%）；cargo test 全绿 0 failed；fmt/clippy 零输出。`smoke.ps1` 的滚轮断言由过期正则改读 `ZOOM 档数=1`（并把 `wheel_zoom` 非补间分支的日志提到 info）→ PASS；「热键处理链可用」仍 FAIL 属环境/已知过期断言（本机桌面禁 `gdigrab` 与桌面复制，真实按键到不了钩子，旧 exe 同样 FAIL）。
 - **未做**：本机当前禁止屏幕捕获（`gdigrab` error 5、DXGI 桌面复制 access denied），无法逐帧录像证明闪烁彻底消失，需用户真机确认。
+
+
+## 2026-12-19 · 图片换文件复用 GPU 层（修「A 图切 B 图闪过视频进度条」）
+
+- **反馈**：视频先播一遍，切图 A 正常，**A 切 B 时**又闪出视频的顶栏 + 进度条（一闪而过）。
+- **根因**：`crates/qlr-platform/src/image_layer.rs::show()` 每次换文件都 `*g = None` 再 `Layer::new()`（`D3D11CreateDevice` + `CreateSwapChainForComposition`，10–41ms）。重建期间 DComp 视觉不在合成树上，窗口露出 GDI 后备表面；图片通道（`crates/qlr-app/src/app/chrome.rs` 的 `image_layer::is_active()` 分支）直接 `return`，**GDI 从不重画** → 表面还留着视频 `PAINT_SHELL` 的顶栏 + 12px 进度条。
+- **修法**：①同 HWND 换文件**复用**层，只丢 `chrome`/`chrome_size`，不重画（上一帧当占位帧，不闪白）；②真新建层前 `window::blank_surface()` 把客户区刷成底色；③`video_strip.rs` 的 `use windows::…HWND` 改走 `use super::HWND`（分层棘轮，verify-layers 的 1 处遗留违规）。
+- **实测**：`_bench\probe_layer_reuse.ps1` 旧包 `SHOW elapsed=41ms`、切换后第 1 帧底部 `dark=100%`（截图上就是 `v-16x9.mp4` 顶栏 + 蓝进度条）；新包日志「复用 GPU 图片层」、`elapsed=1ms`、连拍 12 帧全 `dark=0%`。视频→图片（新建层 24ms）10 帧全 `dark=0%`。
+- **回归**：cargo test **504 passed / 0 failed / 17 ignored**；verify-media **16 PASS**；verify-layers **14 PASS**；smoke 仅「热键处理链」FAIL（旧二进制同环境同样 FAIL，agent 会话无真实按键）；fmt / clippy 零输出。
+- **状态**：本地未提交、未打包、未发版；版本号仍 1.15.14。
+
 

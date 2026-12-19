@@ -4976,3 +4976,29 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 根因②：`crates/qlr-platform/src/strip_layer.rs::hide()` 只 `*g = None` 丢句柄，已 `Commit` 过的 visual 仍在合成树里被 DWM 画。
 - 改法：`show.rs` 把 `video_strip::hide()/suspend()` 提到 `!uses_gpu_bitmap_layer` 分支外；`strip_layer.rs` 新增 `Layer::detach()`（两条 visual `SetContent(None::<&IUnknown>)` + `Commit`），`hide()` 先 detach 再释放。
 - 验证（`_bench\probe_video_to_image.ps1`，真进程）：视频 → 图片 后 `释放视频浮层` 1 条、其后 `strip_layer PRESENT` **0 条**；切回视频 `PRESENT` **23 条**。`cargo test --workspace` 504/0、`verify-media.ps1` 16 PASS、fmt/clippy 零输出。
+
+### 1.15.14 之后（未发布 · 2026-12-19）· 图片换文件复用 GPU 层
+
+**用户反馈**：「视频播放后，切到 a 图片，没有重复的进度条，这个你已经修过了，但是从 a 图片切到 b 图片的时候，重复的进度条又出现了」（并确认是"切换过程中"闪一下）。
+
+**根因**：`crates/qlr-platform/src/image_layer.rs::show()` 以前对**每一次**换文件都 `*g = None` 再 `Layer::new()`——`D3D11CreateDevice` + `CreateSwapChainForComposition` + 绑 DComp target，实测 10–41ms。这几毫秒里 `IDCompositionVisual` 已经不在合成树上，窗口露出的是 **GDI 后备表面**；图片通道在 `crates/qlr-app/src/app/chrome.rs`（`if image_layer::is_active()` 分支）一进来就 `gpu_chrome_present()` + `clear_paint()` 再 `return`，**GDI 表面在图片模式下从不重画**，所以上面留着的还是上一次视频 `PAINT_SHELL` 画的顶栏 + 12px 进度条——用户看到的就是「图片 A 切图片 B 时闪过视频进度条」。（视频→图片那条路同样是新建层，也有这个空档，只是那次 GDI 上本来就是视频画面，像"旧画面残留"。）
+
+**改法**：
+
+1. `image_layer::show()`：同一个预览窗（`layer.hwnd == hwnd`）换文件时**复用**现有层——只把 `chrome` / `chrome_size` 丢掉（新标题纹理由调用方 `forget_gpu_chrome()` 作废宽度缓存后重建），**不重画**：交换链里上一张图留作占位帧，新位图到了 `set_image` + `present` 一次换掉，比先清白底更稳（不闪白）。
+2. 真需要新建层时（视频 → 图片），`crates/qlr-app/src/app/show.rs` 在 `show()` 之前调 `window::blank_surface()`：客户区 `FillRect` 成位图底色（白），不开 `BeginPaint`、不走消息泵。最坏只闪一下白，和普通窗口一致。
+3. `crates/qlr-app/src/app/video_strip.rs` 的 `use windows::Win32::Foundation::HWND` 改成走 app prelude 的 `use super::HWND`（`verify-layers.ps1` 分层棘轮：app 不许直接引 Win32 crate；这处是 1.15.14 遗留的白名单外 1 处）。
+
+**证据（`_bench\probe_layer_reuse.ps1`，旧/新二进制跑同一条 A→B）**：
+
+| | `SHOW … elapsed` | 切换后连拍 12 帧底部深色占比 | 第 1 帧截图内容 |
+|---|---|---|---|
+| 旧（1.15.14 正式包） | **41ms** | 第 1 帧（12ms）`dark=100%`，其后 0% | 宽 596 的**视频顶栏 `v-16x9.mp4` + 底部蓝色进度条** |
+| 新（本次构建） | **1ms**（日志「复用 GPU 图片层」） | 12 帧全 `dark=0%` | 新标题 + 上一张图（占位帧，一帧后换成 B） |
+
+视频 → 图片（会真新建层，日志「新建 GPU 图片层 1920x1040 耗时 24ms」）：连拍 10 帧全 `dark=0%`，再无视频顶栏/进度条。
+
+**回归**：`cargo test --workspace` **504 passed / 0 failed / 17 ignored**（TEMP 指 `<仓库>\target\test-temp`）；`scripts\verify-media.ps1` **16 PASS / 0 FAIL / 0 SKIP**（须先把 `libmpv-2.dll` / `pdfium.dll` 从 `dist\qlrust-1.15.14-win64` 拷进 `target\release`，否则视频/PDF 项因缺 DLL 失败）；`scripts\verify-layers.ps1` **14 PASS / 0 FAIL**；`scripts\smoke.ps1 -Exe target\release\qlrust.exe` 除「热键处理链可用」一条 FAIL 外全 PASS——**旧二进制在同一会话同样 FAIL**（agent 会话没有真实键盘输入，钩子 `callbacks=0`），非回归；fmt / clippy 零输出。
+
+**环境坑**：给 `verify-media.ps1` 临时把 `$env:TEMP` 指到仓内会让夹具路径变长 → MCI 报「命令串超长（142 字符）」、音频项全 FAIL；`libmpv-2.dll` 不在 `target\release` → 视频项全 FAIL。两者都是路径/装配问题，不是产品 bug。
+
