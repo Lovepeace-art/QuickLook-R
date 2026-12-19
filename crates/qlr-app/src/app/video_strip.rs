@@ -10,7 +10,8 @@
 
 use qlr_platform::strip_layer;
 use qlr_platform::window;
-use windows::Win32::Foundation::HWND;
+// 走 app prelude 的再导出（分层棘轮：app 里不许直接引 Win32 crate，见 verify-layers.ps1）。
+use super::HWND;
 
 const SCOPE: &str = "video_strip";
 

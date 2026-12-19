@@ -1065,6 +1065,29 @@ pub fn invalidate(hwnd: HWND) {
     }
 }
 
+/// 把客户区整片刷成位图底色（白），**不开 `BeginPaint`、不走消息泵**。
+///
+/// 用途：GPU 图片层还没建好（或刚拆掉）的那 10–30 ms 里，窗口露出来的是 GDI 后备
+/// 表面——那上面可能还留着上一次视频 `PAINT_SHELL` 画的顶栏 + 12px 进度条，用户看成
+/// "切成另一张图片时又冒出了视频的进度条"。刷一遍底色之后，最坏情况只是闪一下白，
+/// 和任何普通窗口一致。
+pub fn blank_surface(hwnd: HWND) {
+    let rc = client_rect(hwnd);
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return;
+    }
+    unsafe {
+        let hdc: HDC = GetDC(Some(hwnd));
+        if hdc.0.is_null() {
+            return;
+        }
+        let brush = CreateSolidBrush(COLORREF(BITMAP_BACKGROUND_RGB));
+        FillRect(hdc, &rc, brush);
+        let _ = DeleteObject(brush.into());
+        ReleaseDC(Some(hwnd), hdc);
+    }
+}
+
 /// 收掉一次 WM_PAINT：开始并立即结束绘制。
 ///
 /// 图片走 DirectComposition 时，`chrome::repaint` 不再走 GDI 绘制通道；但 WM_PAINT

@@ -701,8 +701,19 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
     // （同一个 `rect` / `window_size_for`）；只是上屏从 GDI StretchDIBits 换成 DirectComposition。
     if uses_gpu_bitmap_layer(kind)
         && let Some(p) = target.as_deref()
-        && qlr_platform::image_layer::show(preview_hwnd.raw(), work)
+        && {
+            // 新建层要 `D3D11CreateDevice` + 交换链（实测 10–30ms）；这几毫秒里 DComp
+            // 视觉不在合成树上，窗口露出来的是 GDI 后备表面——从视频切过来时那上面还
+            // 是视频画的顶栏 + 12px 进度条（用户报「切图片时又冒出重复进度条」）。
+            // 先把表面刷成底色：闪也只会闪一下白，跟普通窗口一致。
+            if !qlr_platform::image_layer::is_active() {
+                window::blank_surface(preview_hwnd.raw());
+            }
+            qlr_platform::image_layer::show(preview_hwnd.raw(), work)
+        }
     {
+        // 复用层时上一个文件的标题纹理已被丢掉：作废宽度缓存，逼下一帧按新标题重建。
+        super::chrome::forget_gpu_chrome();
         clear_archive_view();
         drop_stale_shell_preview();
         stop_audio();

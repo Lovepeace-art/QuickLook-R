@@ -93,9 +93,34 @@ pub fn show(hwnd: HWND, work: RECT) -> bool {
     let w = (work.right - work.left).max(1);
     let h = (work.bottom - work.top).max(1);
     let mut g = slot().lock().unwrap();
+    // 同一个预览窗连着换文件：复用现有的层，只清一遍画面。
+    //
+    // 以前这里无条件 `*g = None` 再 `Layer::new`：重开要 `D3D11CreateDevice` +
+    // `CreateSwapChainForComposition`（实测 10–30ms），这几毫秒里 DComp 视觉根本不
+    // 在合成树上，窗口露出来的是 GDI 后备表面——里面还留着上一次视频 `PAINT_SHELL`
+    // 画的顶栏 + 12px 进度条。用户报的「图片 A 切图片 B 时闪过重复进度条」就是这个
+    // 空档：切视频那次没有可视化残留（视频本来就画在 GDI 上），切图片那次才露馅。
+    if let Some(layer) = g.as_mut()
+        && layer.hwnd == hwnd
+    {
+        // 换文件了：上一个文件的标题栏纹理不能留着（宽度缓存由调用方
+        // `forget_gpu_chrome` 作废，这里只丢掉纹理本身）。
+        // **不重画**：交换链里还是上一张图，留着它当"占位帧"——新位图到了
+        // `set_image` + `present` 一次换掉，比先清成白底再等渲染更稳（不闪白）。
+        layer.chrome = None;
+        layer.chrome_size = (0, 0);
+        qlr_core::log_debug!("image_layer", "复用 GPU 图片层（换文件不重建 D3D/DComp）");
+        return true;
+    }
     *g = None;
+    let started = std::time::Instant::now();
     match Layer::new(hwnd, w, h) {
         Ok(layer) => {
+            qlr_core::log_debug!(
+                "image_layer",
+                "新建 GPU 图片层 {w}x{h} 耗时 {}ms",
+                started.elapsed().as_millis()
+            );
             *g = Some(layer);
             // 第一帧空画面也要提交一次，之后 set_image 才看得到。
             let ok = clear(g.as_mut().unwrap());
