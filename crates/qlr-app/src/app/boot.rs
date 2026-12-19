@@ -957,6 +957,9 @@ unsafe extern "system" fn wndproc_body(
                 }
                 // 悬停只影响顶栏按钮与目录高亮，先更新再走手势分派。
                 update_hover(hwnd, lparam);
+                // 边缘双向箭头（1.15.15）：见 `sync_edge_cursor` 的注释——
+                // 只靠 `WM_SETCURSOR` 在这类窗口上不可靠，必须在这里兜一次。
+                sync_edge_cursor(hwnd, lparam);
                 on_mouse_move(lparam);
                 LRESULT(0)
             }
@@ -1197,6 +1200,22 @@ unsafe extern "system" fn wndproc_body(
                 } else {
                     over.cursor()
                 };
+                // 光标变了才记（1.15.15）：这是"边缘有没有双向箭头"唯一能事后取证的东西。
+                // 注意 `resize_margin` 自己会进 `STATE` 锁，必须在下面这个闭包**外面**取。
+                let margin = resize_margin(hwnd);
+                with_state(|s| {
+                    if s.cursor_kind != Some(kind) {
+                        log_debug!(
+                            SCOPE,
+                            "CURSOR {:?} -> {:?}（边缘 {:?}，margin {}）",
+                            s.cursor_kind,
+                            kind,
+                            over,
+                            margin
+                        );
+                        s.cursor_kind = Some(kind);
+                    }
+                });
                 if window::set_cursor(kind) {
                     LRESULT(1)
                 } else {
@@ -1246,6 +1265,14 @@ unsafe extern "system" fn wndproc_body(
                     );
                     super::media::sync_mpv_surface(hwnd);
                     super::chrome::repaint(hwnd);
+                } else if with_state(|s| s.resize_edges.is_some()).unwrap_or(false) {
+                    // 非视频（文本/PDF/Markdown/表格/压缩包…）改大小时整窗作废（1.15.15）：
+                    // Windows 只把"新露出来那条"标脏，顶栏右侧按钮、右侧滚动条的滑块都
+                    // 在**旧位置**上留了像素，观感就是顶栏/滚动条被重画了两遍（用户反馈
+                    // "重复渲染顶栏与侧边滚动条"）。`paint_doc_impl` 本来就是离屏合成
+                    // 后整窗 BitBlt，只是 DC 被 `BeginPaint` 裁到更新区；整窗标脏后
+                    // 一次全落地，不会再有残影。
+                    window::invalidate(hwnd);
                 }
                 out
             }

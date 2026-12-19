@@ -1091,6 +1091,8 @@ pub(crate) fn start_zoom_anim(target: f32) {
     if let Some(path) = path {
         let cw = ((bw as f32) * target).round().max(1.0) as u32;
         let ch = ((bh as f32) * target).round().max(1.0) as u32;
+        // 滚轮缩放同理：保留视图位置（1.15.15）。
+        with_state(|s| s.keep_view = true);
         request_render(&path, cw, ch, 0);
     }
     with_state(|s| {
@@ -1322,6 +1324,40 @@ pub(crate) fn drag_origin(lparam: LPARAM) -> (i32, i32) {
     window::cursor_pos().unwrap_or_else(|| client_xy(lparam))
 }
 
+/// 边缘双向箭头光标（1.15.15）。
+///
+/// 为什么不能只在 `WM_SETCURSOR` 里设：实测（`cursor-probe10b.ps1`，真进程 +
+/// `SetCursorPos` 逐个位置探）整个流程只收到 **1** 条 `WM_SETCURSOR`——无激活
+/// （`WS_EX_NOACTIVATE`）的无边框窗口并不保证每次移动都收到它，于是鼠标划到边缘
+/// 时系统光标一直是默认箭头，用户看到的就是"没有双向箭头提示"。
+/// `WM_MOUSEMOVE` 是**一定**会到的（拖边本身就靠它改大小），所以在这里兜一次：
+/// 只按"命中哪条边"决定形状，不在边缘就恢复箭头。
+///
+/// 拖边/拖窗进行中不碰：那两个手势自己有形状（`ResizeEdges::cursor` / 手型）。
+pub(crate) fn sync_edge_cursor(hwnd: HWND, lparam: LPARAM) {
+    let busy = with_state(|s| s.resize_edges.is_some() || s.drag_from.is_some()).unwrap_or(true);
+    if busy {
+        return;
+    }
+    let (x, y) = client_xy(lparam);
+    let edges = edges_at(window::window_rect(hwnd), x, y, resize_margin(hwnd));
+    let kind = edges.cursor();
+    // 变了才记一行：光标消息太热，每次移动都刷日志会把现场淹掉。
+    with_state(|s| {
+        if s.cursor_kind != Some(kind) {
+            log_debug!(
+                SCOPE,
+                "CURSOR {:?} -> {:?}（移动 {:?}）",
+                s.cursor_kind,
+                kind,
+                edges
+            );
+            s.cursor_kind = Some(kind);
+        }
+    });
+    window::set_cursor(kind);
+}
+
 /// 移动：累积位移超过 3 px 才算"拖动"，之后每帧把增量交给平移 / 滚动。
 pub(crate) fn on_drag_move(lparam: LPARAM) {
     let (x, y) = drag_origin(lparam);
@@ -1529,10 +1565,21 @@ pub(crate) fn on_resize_move(lparam: LPARAM) {
         let bar = current_kind().map(media_bar).unwrap_or(0);
         rc = clamp_media_resize(rc, edges, aspect, bar);
     }
+    let hwnd = with_state(|s| s.preview)
+        .map(|h| h.raw())
+        .unwrap_or_default();
+    // 同尺寸短路（1.15.15）：窗口尺寸一变，系统会在新位置给窗口底下**再补发一条**
+    // `WM_MOUSEMOVE`；不短路的话这一步会对**同一个矩形**再 `SetWindowPos` 一次，
+    // 于是每移动一格都做两次"重排 + 整窗重绘"（实测 20 步拖拽 = 21 次 WM_SIZE /
+    // 22 次 WM_PAINT，且每步 `RESIZE 880x758` 出现两条），观感就是拖边时顶栏和
+    // 滚动条被反复重画。
+    let now = window::window_rect(hwnd);
+    if now.left == rc.left && now.top == rc.top && now.right == rc.right && now.bottom == rc.bottom
+    {
+        return;
+    }
     window::resize_to(
-        with_state(|s| s.preview)
-            .map(|h| h.raw())
-            .unwrap_or_default(),
+        hwnd,
         rc.left,
         rc.top,
         rc.right - rc.left,
@@ -1616,6 +1663,8 @@ pub(crate) fn finish_resize(edges: ResizeEdges) {
         s.zoom_preview = false;
     });
     if let Some(path) = path {
+        // 改大小不是换文件：重渲染完别把视图位置归零（1.15.15）。
+        with_state(|s| s.keep_view = true);
         request_render(&path, width, height, page);
     }
     // 位置记忆（1.0.13）：拖左边/上边会同时移动位置，一并记下。
@@ -1759,6 +1808,8 @@ pub(crate) fn on_zoom_drag_end() {
     {
         let (width, height) = view_size(preview.raw());
         let page = with_state(|s| s.page).unwrap_or(0);
+        // 缩放不是换文件：保留视图位置（1.15.15）。
+        with_state(|s| s.keep_view = true);
         request_render(&path, width, height, page);
         log_debug!(SCOPE, "ZOOM-DRAG 松手补渲染 {width}x{height}");
     }

@@ -162,7 +162,8 @@ pub fn from_below(below: RECT, opts: Opts) -> Layout {
         None
     };
     let bar = if opts.bar.shown(opts.kind, opts.pages) {
-        content.right -= window::scrollbar_w();
+        // 滚动条 + 右外沿的拖边车道（1.15.15）：车道不画任何东西，只留给人拖窗口宽度。
+        content.right -= window::scrollbar_w() + window::scrollbar_gutter();
         Some(window::scrollbar_rect(below))
     } else {
         None
@@ -324,9 +325,12 @@ mod tests {
         // 滚动条在最右边，且不压目录。
         assert_eq!(
             l.content.right,
-            l.below_chrome.right - window::scrollbar_w()
+            l.below_chrome.right - window::scrollbar_w() - window::scrollbar_gutter()
         );
-        assert_eq!(l.bar.expect("有滚动条").left, l.content.right);
+        // 轨道左沿正好贴着内容右沿，右边还留一条拖边车道（1.15.15）。
+        let bar = l.bar.expect("有滚动条");
+        assert_eq!(bar.left, l.content.right);
+        assert_eq!(bar.right, l.below_chrome.right - window::scrollbar_gutter());
     }
 
     /// 窗口太窄（< 520 px）时不显示目录：正文优先。
@@ -393,8 +397,14 @@ mod tests {
             l192.below_chrome.bottom - l192.below_chrome.top,
             800 - chrome192
         );
-        assert_eq!(l96.content.right, 1000 - bar96);
-        assert_eq!(l192.content.right, 1000 - bar192);
+        // 1.15.15：内容区右侧除了滚动条还要让出「拖边车道」（`scrollbar_gutter`），
+        // 否则压在最外 6px 上的滑条会把右边缘的拖拽抢走。
+        let gutter96 = window::scrollbar_gutter();
+        assert_eq!(l96.content.right, 1000 - bar96 - gutter96);
+        dpi::seed_thread(192);
+        let gutter192 = window::scrollbar_gutter();
+        dpi::seed_thread(96);
+        assert_eq!(l192.content.right, 1000 - bar192 - gutter192);
         // 内容区高度不受滚动条影响（只扣顶栏）；宽度也不受顶栏影响。
         assert_eq!(
             size_of(l96.content).1,

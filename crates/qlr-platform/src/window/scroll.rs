@@ -9,6 +9,18 @@ pub fn scrollbar_w() -> i32 {
     dpi::px(12)
 }
 
+/// 滚动条与窗口右外沿之间留的"拖边车道"宽度（1.15.15）。
+///
+/// 背景：预览窗没有 `WS_THICKFRAME`，右侧改大小完全靠我们自己 8 px 的热区，
+/// 而滚动条 12 px 正好贴着右边缘——`scrollbar_drag_at` 必须排在 `edges_at`
+/// 之前（否则滑条拖不动，见 #185），结果整条右边缘都归滚动条，右边永远拖不宽。
+///
+/// 让轨道离右沿 6 px：最外 6 px 只属于拖边，轨道与热区不再重叠，
+/// 两边都能用（热区 8 px 里剩下的 2 px 落在轨道外侧的空白上，同样判拖边）。
+pub fn scrollbar_gutter() -> i32 {
+    dpi::px(6)
+}
+
 /// 滚动条槽底色与滑块色（`hover` 时用深一点的那个）。
 pub const SCROLLBAR_TRACK_RGB: u32 = 0x00F2_F2F2;
 
@@ -43,10 +55,11 @@ impl ScrollInfo {
 
 /// 滚动条占的那一条（内容区右侧）。
 pub fn scrollbar_rect(area: RECT) -> RECT {
+    let gutter = scrollbar_gutter();
     RECT {
-        left: area.right - scrollbar_w(),
+        left: area.right - scrollbar_w() - gutter,
         top: area.top,
-        right: area.right,
+        right: area.right - gutter,
         bottom: area.bottom,
     }
 }

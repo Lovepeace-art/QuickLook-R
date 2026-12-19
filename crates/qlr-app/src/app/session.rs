@@ -226,6 +226,12 @@ pub(crate) struct State {
     pub(crate) zoom: f32,
     /// 文本内容的滚动位置（顶部显示第几行，0 基）。
     pub(crate) scroll: usize,
+    /// 下一次内容抵达时**保留视图位置**，别归零（1.15.15）。
+    ///
+    /// 归零本来是给"换文件"用的。但改大小 / 缩放也会走渲染线程 → `set_content`，
+    /// 于是拖一次边、内容就自己跳回第一行——用户明确否掉的体验。
+    /// 这两个入口在发起重渲染前置 `true`，`set_content` 取走即清（一次性）。
+    pub(crate) keep_view: bool,
     /// 连续纵向滚动的视图偏移（物理像素，0 = 顶部）。docx/pptx 专用；翻页式内容不用。
     pub(crate) flow_y: f64,
     /// 连续视图的总高 / 视口高（物理像素），由壳层每帧回写，供滚动条按像素比例用。
@@ -287,6 +293,11 @@ pub(crate) struct State {
     pub(crate) styled_logged: bool,
     /// 顶栏上鼠标悬停在哪个按钮上（决定底色与提示气泡）。
     pub(crate) hover_button: Option<window::ChromeButton>,
+    /// 上一次 `WM_SETCURSOR` 判出来的光标形状（1.15.15）。
+    ///
+    /// 只为了"变了才记一行日志"：光标是最热的一条消息，每次移动都刷日志会淹掉
+    /// 真正的问题；而用户报"边缘没有双向箭头"这类问题时，这行就是唯一的现场。
+    pub(crate) cursor_kind: Option<window::CursorKind>,
     /// 页码输入框里正在输入的内容；`None` = 没在编辑。
     pub(crate) page_edit: Option<String>,
     /// 滚轮进量的"零头"（1.8.3）。
@@ -460,6 +471,7 @@ impl State {
             sheet_sel_focus: None,
             sheet_dragging: false,
             wrapped_consumed: 0,
+            keep_view: false,
             natural: None,
             base: None,
             drag_from: None,
@@ -472,6 +484,7 @@ impl State {
             pan: (0, 0),
             styled_logged: false,
             hover_button: None,
+            cursor_kind: None,
             page_edit: None,
             wheel_acc: 0,
             toc_scroll: 0,
@@ -952,26 +965,35 @@ pub(crate) fn set_content(content: Option<Arc<Canvas>>) {
     {
         *guard = content;
     }
+    // 改大小 / 缩放引起的重渲染不是换文件：视图位置要留住（1.15.15）。
+    // 取走即清，只在这一次生效——开窗与换文件仍走归零路径。
+    let keep_view = with_state(|s| std::mem::replace(&mut s.keep_view, false)).unwrap_or(false);
+    if keep_view {
+        log_debug!(SCOPE, "KEEP-VIEW 重渲染保留视图位置（不归零）");
+    }
     // 换了内容就把文本滚动位置归零，否则打开新文件还停在上一个文件的中段
     with_state(|s| {
-        s.scroll = 0;
-        // 连续纵向滚动（docx/pptx）：换文件把视图偏移/几何一起归零。
-        s.flow_y = 0.0;
-        s.flow_total = 0.0;
-        s.flow_view = 0.0;
-        s.pdf_page = 0;
+        if !keep_view {
+            s.scroll = 0;
+            // 连续纵向滚动（docx/pptx）：换文件把视图偏移/几何一起归零。
+            s.flow_y = 0.0;
+            s.flow_total = 0.0;
+            s.flow_view = 0.0;
+            s.pdf_page = 0;
+            // 1.8.3：目录的滚动位置也要跟着新文件归零（否则换文件后目录停在半截）。
+            s.toc_scroll = 0;
+            // 1.9.0：表格是二维像素滚动，换文件同样归零（否则新表从上一张表滚到的位置开始）。
+            s.sheet_scroll = (0, 0);
+        }
         s.styled_logged = false;
         s.toc = toc;
         s.toc_active = None;
-        // 1.8.3：目录的滚动位置也要跟着新文件归零（否则换文件后目录停在半截）。
-        s.toc_scroll = 0;
-        // 1.9.0：表格是二维像素滚动，换文件同样归零（否则新表从上一张表滚到的位置开始）。
-        s.sheet_scroll = (0, 0);
         // 1.9.1：视图内拖过的列宽/行高只属于上一个文件，换文件一律回原样。
         s.sheet_col_w.clear();
         s.sheet_row_h.clear();
         s.sheet_resize = None;
         // 折行缓存是按"行号"存的，换内容必须整本作废（否则会拿旧文件的折行结果画新文件）。
+        // 保留视图位置时同样要作废：折行结果依赖宽度，宽度变了缓存就全错。
         s.wrap_cache.clear();
         // docx：拿到实际页数后补进 `State.pages`，并把当前页码夹到合法范围。
         if let Some(total) = doc_pages {

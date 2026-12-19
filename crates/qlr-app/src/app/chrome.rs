@@ -586,9 +586,12 @@ pub(crate) fn open_external(hwnd: HWND) {
 
 /// 命中滚动条就开始拖动；命中区与绘制区同口径（表格用 `sheet_area`，扣掉底部标签栏）。
 ///
-/// **必须在 `edges_at` 之前调用**：右侧滚动条只有 12 px，而外层"拖边改大小"的热区有
-/// 8 px，两者重叠。若先判边缘，滑条中段会被当成"拖窗口/改大小"，表现就是用户说的
-/// "滚动条拖不动"。给出滚动条的完整 12 px 优先权，右侧改大小改从左/上/下/角进行。
+/// **必须在 `edges_at` 之前调用**：若先判边缘，贴在右沿的滑条中段会被当成"拖窗口/
+/// 改大小"，表现就是用户说的"滚动条拖不动"。
+///
+/// 1.15.15 起轨道不再贴着右外沿：`window::scrollbar_rect` 给它让出
+/// [`window::scrollbar_gutter`] 宽的车道，最外 6 px 只归拖边。于是滚动条优先
+/// 不会再把"右侧拖宽"整条吃掉——两条路各占各的像素，不再互相抢。
 pub(crate) fn scrollbar_drag_at(hwnd: HWND, lparam: LPARAM) -> bool {
     let (x, y) = client_xy(lparam);
     let layout = frame(hwnd);
@@ -1308,7 +1311,13 @@ pub(crate) fn repaint(hwnd: HWND) {
             // 这样"滚一行"只花几毫秒，也不需要把整张表渲成一张大位图（2 万行的表
             // 按像素铺开是几十万像素宽，位图路线根本走不通）。
             Canvas::Sheet(doc) => {
+                // 改大小后滚动上限会变（1.15.15：视图位置现在会保留，不再靠归零兜底），
+                // 这里按**当前**上限夹一次，否则缩窗后右下会露出空白。
                 let (sx, sy) = with_state(|s| s.sheet_scroll).unwrap_or((0, 0));
+                let (sx, sy) = match sheet_scroll_max(sheet_area(&layout)) {
+                    Some((max_x, max_y)) => (sx.clamp(0, max_x), sy.clamp(0, max_y)),
+                    None => (sx, sy),
+                };
                 // 视图内列宽/行高调整（1.9.1）：每帧拷一份小 vec（正常是 0 条）。
                 // 绘制要跑几十毫秒，绝不能拿着 `STATE` 去画（CONVENTIONS #128/#139）。
                 let (col_extra, row_extra) =
