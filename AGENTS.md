@@ -220,6 +220,27 @@ cargo test
   - `docs/dev/CONVENTIONS.md`：新踩的坑，编号递增；
   - `docs/dev/HANDOFF.md`：末尾「接力说明」（状态 + 回归命令 + 下一步）。
 
+### 9.1 提交粒度与推送节奏（2026-12-19 起）
+
+用户不总在键盘前，**提交历史是他唯一能看见的"我改了什么"**。所以：
+
+- **一改动一提交**：单个 commit 控制在 ≤10 个文件、≤400 行 diff。超过就按"能独立验证的最小一步"拆开。历史事故 `32476ea`（36 文件 / +2973 行）把图片 GPU 直出、视频合成层、滚轮缩放压成一个提交，出 bug 时无法定位到具体一步。
+- **本地攒，发版才推**：每个小改动立刻在本地 commit；只在发版时 `git push origin main --tags` 一次带上全部 commit。**不许**为"历史好看"把多个 commit squash 成一个（会丢掉回溯能力），也不许长期攒着不提交（工作区长期脏 = 无法回滚）。
+- **推送前自检**：`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --workspace`、`scripts/verify-layers.ps1` 全绿才推、才打 tag。
+- **危险改动先声明**：改插件 ABI、crate 边界、删功能、加/换依赖，先给方案（影响面 + 回滚方式）等用户确认，不直接动手。
+
+### 9.2 每轮结束的交付汇报（必给）
+
+把改动交回用户时，正文必须包含这张表，缺项视为没交付：
+
+| 项 | 内容 |
+|---|---|
+| commit | `hash 摘要`，一个改动一行 |
+| 改了什么 | 涉及文件 + 行为变化，用非开发者能懂的话 |
+| 为什么 | 对应哪条反馈 / 哪个 bug |
+| 怎么回滚 | `git revert <hash>` 即可，或需额外步骤时写清 |
+| 验证 | 跑过的命令 + PASS/FAIL 数字 |
+
 ## 10. 版本与发布
 
 - 版本号**三处同步**：`Cargo.toml`（workspace `version`）、`crates/qlr-app/resources/qlrust.rc`（`FILEVERSION` / `PRODUCTVERSION` / 字符串四份）、`README.md`。
