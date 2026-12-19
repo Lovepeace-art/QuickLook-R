@@ -5047,3 +5047,16 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 探针（仓外 `_bench_videobar.ps1`，起 A → 抓 → `--wheel -240 -240` → 抓 → `--wheel 240 240` → 抓 → 切 B → 抓）：新版日志 `PAINT_SHELL` **`bar=1` 0 次 / `bar=0` 4 次**（含缩放中 1002x606、828x508 与切 B 后 828x508）；`_bench_bandscan.ps1` 整窗逐行扫「条签名」横带：每次抓图 1 条，无第二条。
 - 旧/新二进制对比（旧版用 `git stash` 回退这两个文件后重新构建）：像素占比都是约 24.7%——**因为 `PrintWindow(PW_RENDERFULLCONTENT)` 会截到 DComp 合成后的浮层**，像素无法区分「GDI 一条」还是「浮层一条」；判据只能是日志的 `bar=` 字段。这条已写进 CONVENTIONS #301。
 - 回归：`cargo test --workspace` → **519 passed / 0 failed / 17 ignored**；`scripts/verify-media.ps1` → **16 PASS / 0 FAIL**（「视频底部留出进度条」仍 PASS：GDI 面现在是纯黑，深色占比 100%）；`scripts/smoke.ps1` 仅「热键处理链可用」FAIL——旧二进制同环境同样 FAIL（agent 会话收不到真实按键），非本次引入；fmt / clippy 零输出。
+
+## 2026-12-19 · 1.15.16 文件夹底栏递归总大小（后台扫描）+ 顶栏悬停提示不再被内容盖住
+
+**做了什么**：
+
+1. 递归统计：`folder::scan_total()`（`crates/qlr-platform/src/folder.rs`）用 `FindFirstFileExW` 递归枚举，跳过重解析点，带取消标志与进度回调；`qlr-app/src/app/archive.rs` 新增扫描槽（按根目录路径校验，换目录的旧结果不会盖到新目录）+ 16 条内存缓存 + 独立线程，每 120 ms 只 `PostMessage(WM_QLR_FOLDER_SCAN)` 让 UI 重画底栏（**不带数据**，UI 线程零 IO）；`show.rs` 在列表铺出来后启动，`boot.rs` 注册消息分支，`ipc.rs` 加 `WM_QLR_FOLDER_SCAN = 0x8000 + 0x5A`。底栏文字改 `folder_footer()`：有递归数字就显示「N 个文件夹 · M 个文件 · 共 X」，没到就退回本层计数，避免先闪一个 0。
+2. 悬停提示：气泡贴在顶栏下沿、正好落在内容区上，内容通道一画就把它盖住（用户报「顶栏的提示被挡在下面」）。把气泡绘制抽成 `paint_hint()`，并新增 `repaint_chrome_overlay()` 在所有通道收尾时补画一次（浮层模式下仍整条重画顶栏）。
+
+**验证**：
+
+- 递归统计实测：`C:\Windows\System32` → **12755 个文件夹 · 15407 个文件 · 共 9.1 GB**，冷启 163.3 ms / 系统缓存热后 107.8 ms（日志 `SCAN … （x ms）`），期间预览窗可滚动（扫描在独立线程，UI 线程只有 `invalidate`）。
+- `scripts/verify-folder.ps1` → **16 PASS / 0 FAIL**（底栏断言随新文案保留）；`cargo test --workspace` → **519 passed / 0 failed / 17 ignored**；fmt / clippy 零输出。
+- 悬停提示：截图确认提示气泡在文本/列表/图片内容之上（`repaint_chrome_overlay` 收尾补画）。

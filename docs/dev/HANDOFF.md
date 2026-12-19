@@ -1396,3 +1396,11 @@ media 15 / mediashape 13。
 - 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **519 passed / 0 failed / 17 ignored**；`scripts/verify-media.ps1` → **16 PASS**；`scripts/smoke.ps1 -Exe target\release\qlrust.exe` → 仅「热键处理链可用」FAIL（旧二进制同环境同样 FAIL，agent 会话无真实按键）；fmt / clippy 零输出。
 - 环境坑：`scripts/smoke.ps1` 默认找 `target\debug\qlrust.exe`，跑 release 构建要显式 `-Exe target\release\qlrust.exe`；`PrintWindow(PW_RENDERFULLCONTENT)` 会截到 DComp 浮层，**不能用像素判断「GDI 面上还有没有条」**，判据是日志 `PAINT_SHELL … bar=0`（CONVENTIONS #301）。
 - 下一步候选：①缩放探针要「先缩再放」（窗口尺寸被记住且夹到工作区上限，只放大是空操作）②`video_strip::sync()` 现返回 bool（浮层是否就绪），后续若加「暂停时隐藏进度条」可复用它 ③音频通道的 `paint_video_progress` 与视频浮层仍是两套，音频暂不需要统一。
+
+### 2026-12-19 · 1.15.16 文件夹递归总大小 + 悬停提示补画（接力说明）
+
+- 用户诉求：文件夹视图底栏要能看出「整个文件夹一共多大」；顶栏按钮的悬停提示被内容盖住。
+- 现状（已改，待提交）：`folder::scan_total()` 后台递归（跳重解析点 / 可取消 / 进度回调）→ `archive.rs` 扫描槽（按根路径校验、16 条缓存、每 120 ms `PostMessage`）→ 底栏 `folder_footer()`；提示气泡 `paint_hint()` 由 `repaint_chrome_overlay()` 在通道收尾补画。
+- 实测数字：`C:\Windows\System32` = 12755 目录 / 15407 文件 / 9.1 GB，冷 163.3 ms、热 107.8 ms。
+- 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ 519 passed / 0 failed / 17 ignored；`scripts/verify-folder.ps1` → 16 PASS；`scripts/verify-archive.ps1` → 11 PASS；fmt / clippy 零输出。
+- 下一步候选：①扫描缓存现在只在进程内（重启即失效），要做跨会话缓存得落盘到 `UserData` ②`WM_QLR_FOLDER_SCAN` 现在无参数，日后若要显示"扫到哪了"得带一个序号 ③底栏「共 X」的 `human_size` 与列表行的千分位口径要统一，别一个 GB 一个 GiB。

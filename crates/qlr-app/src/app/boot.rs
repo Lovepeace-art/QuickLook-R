@@ -845,6 +845,12 @@ unsafe extern "system" fn wndproc_body(
                 quit();
                 LRESULT(0)
             }
+            ipc::WM_QLR_FOLDER_SCAN => {
+                // 文件夹总大小统计有进展（1.15.16）：数字在扫描槽里，这里只重画底栏。
+                // 120 ms 一次；别在这里做任何 IO —— UI 线程只负责上屏。
+                window::invalidate(hwnd);
+                LRESULT(0)
+            }
             WM_LBUTTONDOWN => {
                 // 1) 先看是不是按在窗口边缘（拖边改大小，1.0.10 加回来）。
                 let (x, y) = client_xy(lparam);

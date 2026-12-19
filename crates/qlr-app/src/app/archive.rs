@@ -63,6 +63,205 @@ pub(crate) fn archive_slot() -> &'static Mutex<Option<ArchiveView>> {
     ARCHIVE.get_or_init(|| Mutex::new(None))
 }
 
+/// 递归统计（1.15.16）：一次文件夹预览对应一个后台扫描任务。
+pub(crate) struct ScanState {
+    /// 扫的是哪个根目录。**校验用**：换了目录之后旧任务迟到的数字不许盖上来。
+    pub(crate) root: std::path::PathBuf,
+    /// 最近一次的累计值（worker 每 120 ms 写一次，UI 只读）。
+    pub(crate) totals: Mutex<qlr_platform::folder::Totals>,
+    /// 取消标记：换目录 / 关预览时置位，worker 立刻收工（不 join，让它自己退）。
+    pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// worker 已经收工，`totals` 是最终值。
+    pub(crate) done: bool,
+}
+
+pub(crate) static SCAN: OnceLock<Mutex<Option<ScanState>>> = OnceLock::new();
+
+/// 扫完的结果按根目录缓存：同一个文件夹再次预览直接出数字，不重扫。
+///
+/// 只留最近 [`SCAN_CACHE_CAP`] 个目录（顺序 LRU）：用户来回切两三个文件夹是常态，
+/// 缓存无上限又会让长时间挂着的实例白占内存。
+const SCAN_CACHE_CAP: usize = 16;
+static SCAN_CACHE: OnceLock<Mutex<Vec<(std::path::PathBuf, qlr_platform::folder::Totals)>>> =
+    OnceLock::new();
+
+fn scan_slot() -> &'static Mutex<Option<ScanState>> {
+    SCAN.get_or_init(|| Mutex::new(None))
+}
+
+fn scan_cache() -> &'static Mutex<Vec<(std::path::PathBuf, qlr_platform::folder::Totals)>> {
+    SCAN_CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 写一次进度；`root` 对不上（换目录了）或已经收工就丢弃，返回 `false`。
+fn store_scan_totals(
+    root: &Path,
+    totals: qlr_platform::folder::Totals,
+    final_totals: bool,
+) -> bool {
+    let Ok(mut slot) = scan_slot().lock() else {
+        return false;
+    };
+    let Some(state) = slot.as_mut() else {
+        return false;
+    };
+    if state.root != root || (state.done && !final_totals) {
+        return false;
+    }
+    if let Ok(mut t) = state.totals.lock() {
+        *t = totals;
+    }
+    if final_totals {
+        state.done = true;
+    }
+    true
+}
+
+/// 记住一个目录的最终统计（命中缓存后直接落库给下次用）。
+fn remember_scan(root: &Path, totals: qlr_platform::folder::Totals) {
+    if totals.cancelled {
+        return;
+    }
+    let Ok(mut cache) = scan_cache().lock() else {
+        return;
+    };
+    cache.retain(|(p, _)| p != root);
+    cache.insert(0, (root.to_path_buf(), totals));
+    cache.truncate(SCAN_CACHE_CAP);
+}
+
+/// 取消当前扫描（换文件 / 关预览时调）。不 join：worker 自己看到标记就退。
+pub(crate) fn cancel_scan() {
+    let Ok(mut slot) = scan_slot().lock() else {
+        return;
+    };
+    if let Some(state) = slot.take() {
+        state
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 开始统计 `root` 的总大小（1.15.16）。
+///
+/// 三条路：
+/// 1. 缓存命中 → 直接给数字，一条线程都不起；
+/// 2. 否则起一条后台线程跑 `qlr_platform::folder::scan_total`；
+/// 3. 每 120 ms 把进度写进扫描槽并 `PostMessage(WM_QLR_FOLDER_SCAN)` 唤醒 UI 重画底栏。
+///
+/// **不在 UI 线程做任何 IO**：用户翻一个 40 万文件的目录时预览窗照样能滚。
+pub(crate) fn start_scan(hwnd: HWND, root: &Path) {
+    cancel_scan();
+    let root_buf = root.to_path_buf();
+    // 缓存命中：直接标成"已完成"，仍然投一次消息让底栏立刻刷新。
+    let cached = scan_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.iter().find(|(p, _)| p == root).map(|(_, t)| *t));
+    if let Some(totals) = cached {
+        if let Ok(mut slot) = scan_slot().lock() {
+            *slot = Some(ScanState {
+                root: root_buf,
+                totals: Mutex::new(totals),
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                done: true,
+            });
+        }
+        log_debug!(
+            SCOPE,
+            "SCAN 命中缓存：{} 个文件夹 · {} 个文件 · {}",
+            totals.dirs,
+            totals.files,
+            human_size(totals.bytes)
+        );
+        window::invalidate(hwnd);
+        return;
+    }
+
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Ok(mut slot) = scan_slot().lock() {
+        *slot = Some(ScanState {
+            root: root_buf.clone(),
+            totals: Mutex::new(qlr_platform::folder::Totals::default()),
+            cancel: std::sync::Arc::clone(&cancel),
+            done: false,
+        });
+    }
+    // HWND 不是 Send：只把裸值搬进线程，在线程里重建（同 `update.rs` 的做法）。
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        let started = std::time::Instant::now();
+        let root = root_buf;
+        let totals = qlr_platform::folder::scan_total(&root, &cancel, |progress| {
+            if store_scan_totals(&root, *progress, false) {
+                window::post(hwnd, ipc::WM_QLR_FOLDER_SCAN);
+            }
+        });
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        if store_scan_totals(&root, totals, true) {
+            window::post(hwnd, ipc::WM_QLR_FOLDER_SCAN);
+        }
+        if totals.cancelled {
+            log_debug!(SCOPE, "SCAN 取消：{}", root.display());
+            return;
+        }
+        remember_scan(&root, totals);
+        log_info!(
+            SCOPE,
+            "SCAN {} -> {} 个文件夹 · {} 个文件 · 共 {}（{:.1} ms）",
+            root.display(),
+            totals.dirs,
+            totals.files,
+            human_size(totals.bytes),
+            ms
+        );
+    });
+}
+
+/// 底栏文字（文件夹视图）：有递归数字就用递归的，没有就退回"本层"数字。
+pub(crate) fn folder_footer(
+    kind: ListKind,
+    local_dirs: usize,
+    local_files: usize,
+    truncated: bool,
+) -> Option<String> {
+    if kind != ListKind::Folder {
+        return None;
+    }
+    let scan = scan_slot().lock().ok().and_then(|slot| {
+        slot.as_ref()
+            .map(|s| (s.totals.lock().map(|t| *t).unwrap_or_default(), s.done))
+    });
+    let mut text = match scan {
+        // 已经扫出东西来了：不管完没完都显示递归数字，扫完加"共"。
+        Some((t, done)) if t.files + t.dirs > 0 => {
+            if done {
+                format!(
+                    "{} 个文件夹，{} 个文件 · 共 {}",
+                    t.dirs,
+                    t.files,
+                    human_size(t.bytes)
+                )
+            } else {
+                format!(
+                    "{} 个文件夹，{} 个文件 · {} · 统计中…",
+                    t.dirs,
+                    t.files,
+                    human_size(t.bytes)
+                )
+            }
+        }
+        // 刚开始扫，还一条都没数到：先显示本层数字，别让底栏突然变空。
+        Some((_, false)) => format!("{local_dirs} 个文件夹，{local_files} 个文件 · 统计中…"),
+        None | Some((_, true)) => format!("{local_dirs} 个文件夹，{local_files} 个文件"),
+    };
+    if truncated {
+        text.push_str(" · 条目过多，已截断");
+    }
+    Some(text)
+}
+
 pub(crate) fn is_archive(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -386,6 +585,8 @@ pub(crate) fn flatten_archive(nodes: &[ArchiveNode], roots: &[usize]) -> Vec<(us
 }
 
 pub(crate) fn clear_archive_view() {
+    // 扫描任务跟着视图走：视图没了（换文件 / 关预览），后台还没数完的目录也没意义了。
+    cancel_scan();
     if let Ok(mut slot) = archive_slot().lock() {
         *slot = None;
     }
@@ -609,7 +810,7 @@ pub(crate) fn paint_archive(hwnd: HWND) {
     // 一次性把要用的字段拷出来、**立刻放锁**再往下走。
     // 铁律：`archive_rows()` 自己也要锁 `archive_slot`，在持有该锁时调用它 = 自锁死
     // （表现：窗口一片黑、界面卡住）。1.7.3 踩过，别再把读取塞回锁里。
-    let (title, selected, scroll, kind, footer) = {
+    let (title, selected, scroll, kind, local_dirs, local_files, truncated) = {
         let Ok(slot) = archive_slot().lock() else {
             return;
         };
@@ -631,18 +832,19 @@ pub(crate) fn paint_archive(hwnd: HWND) {
                 files += 1;
             }
         }
-        let footer = match view.kind {
-            ListKind::Folder => {
-                let mut text = format!("{dirs} 个文件夹，{files} 个文件");
-                if view.truncated {
-                    text.push_str(" · 条目过多，已截断");
-                }
-                Some(text)
-            }
-            ListKind::Zip => None,
-        };
-        (title, view.selected, view.scroll, view.kind, footer)
+        (
+            title,
+            view.selected,
+            view.scroll,
+            view.kind,
+            dirs,
+            files,
+            view.truncated,
+        )
     };
+    // 末尾这句必须**出了视图锁**再取：`folder_footer` 要锁扫描槽，别在持锁时跨模块自锁
+    // （1.15.15 的 #300 就是这么踩的）。
+    let footer = folder_footer(kind, local_dirs, local_files, truncated);
     // 顶栏的悬停/锁状态和文本通道共用一份（1.7.3）：列表视图的顶栏也是同一套按钮。
     let hover = with_state(|s| s.hover_button).flatten();
     let pinned = with_state(|s| s.pinned).unwrap_or(false);

@@ -51,6 +51,10 @@ pub const WM_QLR_SHELLFIT: u32 = 0x8000 + 0x58;
 /// 更新包已下载、校验并解压就绪：UI 线程收到后优雅退出，让外部更新器在本进程
 /// 结束后覆盖 exe/plugins 并重启。由后台下载线程 `PostMessage` 投递（**不携带数据**）。
 pub const WM_QLR_APPLY_UPDATE: u32 = 0x8000 + 0x59;
+/// 文件夹总大小统计有进展（1.15.16）：后台扫描线程每 120 ms 投一次，UI 线程收到后
+/// 重画底栏。**不携带数据** —— 数字在 `app::archive` 的扫描槽里，按根目录路径校验，
+/// 换了目录的旧扫描结果不会盖到新目录上。
+pub const WM_QLR_FOLDER_SCAN: u32 = 0x8000 + 0x5A;
 /// `COPYDATASTRUCT.dwData` 魔数，用来识别"这是我们自己的载荷"。
 pub const COPYDATA_MAGIC: usize = 0x514C_5253; // "QLRS"
 /// 载荷上限：路径最长 32K 字符的极端情况也够用，同时挡住异常大的数据。

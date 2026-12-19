@@ -811,6 +811,12 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
             s.last_show_at = Some(Instant::now());
         });
         window::invalidate(preview_hwnd.raw());
+        // 文件夹视图：后台递归统计总大小（1.15.16）。放在"列表已经铺出来"之后 ——
+        // 先让用户看到目录树，底栏数字晚 100 ms 到由 `WM_QLR_FOLDER_SCAN` 自己刷新。
+        // 后台线程里只做 `FindFirstFileExW` 枚举，UI 线程一行 IO 都不加。
+        if p.is_dir() {
+            super::archive::start_scan(preview_hwnd.raw(), p);
+        }
         log_info!(SCOPE, "SHOW archive {}", p.display());
         return;
     }
