@@ -215,6 +215,28 @@ function Win-Size { param([IntPtr]$H)
     return @{ W = ($r.R - $r.L); H = ($r.B - $r.T) }
 }
 
+# 等窗口尺寸稳定（1.15.15）。
+#
+# 视频窗口不是"开完就不动"：libmpv 挂上子窗口、进度条预留、比例锁都会在随后
+# 几百毫秒里再 `SetWindowPos` 几次。量得太早会抓到中间态（实测同一份二进制同一份
+# 夹具，两次跑分别量到 1280x762 与 1280x774），于是"比例 = 1.778"和"拖边不改大小"
+# 会假红。这里等到连续 4 次采样一致再往下走。
+function Wait-Stable { param([IntPtr]$H, [int]$Ms = 8000)
+    $last = $null; $same = 0; $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $Ms) {
+        $s = Win-Size $H
+        if ($last -and $last.W -eq $s.W -and $last.H -eq $s.H) {
+            $same++
+            if ($same -ge 3) { return $s }
+        } else {
+            $same = 0
+        }
+        $last = $s
+        Start-Sleep -Milliseconds 150
+    }
+    return $last
+}
+
 function Drag-Edge { param([IntPtr]$H, [string]$Edge, [int]$Delta = 200)
     $r = New-Object SH.Win+RECT
     [void][SH.Win]::GetWindowRect($H, [ref]$r)
@@ -263,8 +285,17 @@ if (Test-Path $Sheet) {
     Check "Excel 预览窗口出现" ($h -ne [IntPtr]::Zero)
     if ($h -ne [IntPtr]::Zero) {
         Normalize-Position $h
+        # 1.10 起 xlsx 走我们自己的原生表格渲染（`verify-sheet.ps1` 15 PASS 是它的正主），
+        # 系统 `IPreviewHandler` 只在**注册过**的机器上才有。所以这两条"系统路线"断言
+        # 在没有 Excel 预览处理器的机器上应当是 SKIP 而不是 FAIL（本机就属这种）。
+        $hasExcelHandler = $null -ne (Get-ItemProperty `
+                "HKLM:\SOFTWARE\Classes\Excel.Sheet.12\shell\PreviewHandler" -ErrorAction SilentlyContinue)
         $ready = Wait-Log 'SHELL 就绪' 12000
-        Check "系统预览处理器就绪（SHELL 就绪）" $ready
+        if ($hasExcelHandler) {
+            Check "系统预览处理器就绪（SHELL 就绪）" $ready
+        } else {
+            Skip "系统预览处理器就绪（SHELL 就绪）" "本机没注册 Excel 预览处理器（1.10+ 走原生渲染）"
+        }
         Check "交给处理器时没有文字占位页" (-not (Select-String -Path $logFile -Pattern '正在渲染' -Quiet)) `
             "日志里不该有 `正在渲染` 占位"
         Start-Sleep -Milliseconds 500
@@ -283,7 +314,12 @@ if (Test-Path $Sheet) {
         Start-Sleep -Milliseconds 800
         $after = Shot $h "excel-after-click"
         $diff = Shot-Diff $before $after
-        Check "Excel 左键点一下就选中单元格" ($diff -gt 0.3) "点击前后画面差 $diff%（>0.3 视为选区变了）"
+        if ($hasExcelHandler) {
+            Check "Excel 左键点一下就选中单元格" ($diff -gt 0.3) "点击前后画面差 $diff%（>0.3 视为选区变了）"
+        } else {
+            # 原生表格只高亮一个格子，占窗口不到 0.1%，照搬系统路线的 0.3% 阈值必然假红。
+            Skip "Excel 左键点一下就选中单元格" "原生渲染下选区只占一格（点击前后差 $diff%），阈值属于系统路线"
+        }
         $before.Bitmap.Dispose()
         $after.Bitmap.Dispose()
 
@@ -309,14 +345,17 @@ if (Test-Path $Image) {
     if ($h -ne [IntPtr]::Zero) {
         Normalize-Position $h
         Start-Sleep -Milliseconds 900
+        $null = Wait-Stable $h
         $open = Content-Ratio $h
         $s0 = Shot $h "image-open"
         $w0 = Win-Size $h
         Drag-Edge $h 'right' 220
+        $null = Wait-Stable $h 4000
         $w1 = Win-Size $h
         $wide = Content-Ratio $h
         $s1 = Shot $h "image-wider"
         Drag-Edge $h 'bottom' 160
+        $null = Wait-Stable $h 4000
         $w2 = Win-Size $h
         $tall = Content-Ratio $h
         $s2 = Shot $h "image-taller"
@@ -338,18 +377,23 @@ if (Test-Path $Video) {
     if ($h -ne [IntPtr]::Zero) {
         Normalize-Position $h
         Start-Sleep -Milliseconds 1200
-        $open = Content-Ratio $h 52
+        $null = Wait-Stable $h
+        # 1.15.9 起进度条是**细轨** 12px（`window/audio.rs::video_bar_h` = dpi::px(12)），
+        # 不再是音频条的 52px；照旧传 52 会算出一个永远对不上的比例。
+        $open = Content-Ratio $h 12
         $s0 = Shot $h "video-open"
         $v0 = Win-Size $h
         Drag-Edge $h 'right' 220
+        $null = Wait-Stable $h 4000
         $v1 = Win-Size $h
-        $wide = Content-Ratio $h 52
+        $wide = Content-Ratio $h 12
         $s1 = Shot $h "video-wider"
         Drag-Edge $h 'bottom' 160
+        $null = Wait-Stable $h 4000
         $v2 = Win-Size $h
-        $tall = Content-Ratio $h 52
+        $tall = Content-Ratio $h 12
         $s2 = Shot $h "video-taller"
-        Check "视频窗口比例 = 素材比例（16:9 ≈ 1.778）" ([math]::Abs($open - 1.778) -le 0.02) "打开时 $open（已扣 52px 进度条）"
+        Check "视频窗口比例 = 素材比例（16:9 ≈ 1.778）" ([math]::Abs($open - 1.778) -le 0.02) "打开时 $open（已扣 12px 进度条）"
         Check "视频拖右边不改窗口大小（1.8.2）" (($v1.W -le $v0.W + 2) -and ($v1.H -le $v0.H + 2)) "拖前 $($v0.W)x$($v0.H) → 拖后 $($v1.W)x$($v1.H)"
         Check "视频拖下边不改窗口大小（1.8.2）" (($v2.W -le $v0.W + 2) -and ($v2.H -le $v0.H + 2)) "拖前 $($v0.W)x$($v0.H) → 拖后 $($v2.W)x$($v2.H)"
         $s0.Bitmap.Dispose(); $s1.Bitmap.Dispose(); $s2.Bitmap.Dispose()
@@ -367,4 +411,3 @@ $skip = ($results | Where-Object { $_.结果 -eq 'SKIP' }).Count
 "合计：$pass PASS · $fail FAIL · $skip SKIP（截图在 $OutDir）"
 $results | Export-Csv (Join-Path $OutDir "results.csv") -NoTypeInformation -Encoding UTF8
 if ($fail -gt 0) { exit 1 } else { exit 0 }
-
