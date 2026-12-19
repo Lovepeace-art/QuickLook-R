@@ -517,17 +517,19 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
     // 1.15.13 test：上一张静态位图的 GPU 层不能留在下一张非静态位图下面。
     if !uses_gpu_bitmap_layer(kind) {
         qlr_platform::image_layer::hide();
-        // 视频浮层只认"预览窗句柄"：同一个窗口连着换文件时复用（重建要重开 D3D11 设备），
-        // 换成非视频再放掉。
-        if kind != format::Kind::Video {
-            super::video_strip::hide();
-        } else {
-            // 还是视频（换到另一个视频）：窗口几何与标题都会变，旧浮层必须先撤下来，
-            // 否则加载新文件的这几百毫秒里，旧顶栏 + 旧进度条会停在新窗口上
-            // （用户报的"切到另一个视频还会多出一条进度条"）。
-            super::video_strip::suspend();
-        }
         super::chrome::forget_gpu_chrome();
+    }
+    // 视频浮层只认"预览窗句柄"：同一个窗口连着换文件时复用（重建要重开 D3D11 设备），
+    // 换成非视频再放掉。**注意**：图片走 GPU 位图层时上面那个分支会被跳过，所以这两条
+    // 必须放在分支外面——否则"视频 → 图片"压根不会释放视频进度条，它就一直贴在图片上
+    // （用户报的"从视频切换到图片，视频的进度条会留在图片上"）。
+    if kind != format::Kind::Video {
+        super::video_strip::hide();
+    } else {
+        // 还是视频（换到另一个视频）：窗口几何与标题都会变，旧浮层必须先撤下来，
+        // 否则加载新文件的这几百毫秒里，旧顶栏 + 旧进度条会停在新窗口上
+        // （用户报的"切到另一个视频还会多出一条进度条"）。
+        super::video_strip::suspend();
     }
     // §7 后端契约：谁能接这个文件由 `backend::resolve` 一处给出（原生 > 压缩包 >
     // 系统处理器 > 插件）；自然尺寸、表面、渲染分发都问它。

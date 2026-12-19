@@ -4969,3 +4969,10 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 删除 `window/shadow.rs`（GPU 层直出后不需要窗口投影）。
 - 回归：`cargo test --workspace` 504 passed / 0 failed / 17 ignored（TEMP 指 `<仓库>\target\test-temp`）；`verify-media.ps1` 16 PASS / 0 FAIL；fmt / clippy 零输出。
 - 版本三处同步 1.15.14（`Cargo.toml` / `qlrust.rc` / `README.md`），打包 `scripts\pack.ps1 -Version 1.15.14`。
+
+**同日重发补丁（用户 1.15.14 实测反馈）**：「从视频切换到图片的时候，视频的进度条会留在图片上」。
+
+- 根因①：`crates/qlr-app/src/app/show.rs` 里"换文件先撤视频浮层"那段被写在 `if !uses_gpu_bitmap_layer(kind)` 分支**里面**；图片恰好走 GPU 位图层，整段被跳过 → `video_strip::hide()` 一次都没调到。
+- 根因②：`crates/qlr-platform/src/strip_layer.rs::hide()` 只 `*g = None` 丢句柄，已 `Commit` 过的 visual 仍在合成树里被 DWM 画。
+- 改法：`show.rs` 把 `video_strip::hide()/suspend()` 提到 `!uses_gpu_bitmap_layer` 分支外；`strip_layer.rs` 新增 `Layer::detach()`（两条 visual `SetContent(None::<&IUnknown>)` + `Commit`），`hide()` 先 detach 再释放。
+- 验证（`_bench\probe_video_to_image.ps1`，真进程）：视频 → 图片 后 `释放视频浮层` 1 条、其后 `strip_layer PRESENT` **0 条**；切回视频 `PRESENT` **23 条**。`cargo test --workspace` 504/0、`verify-media.ps1` 16 PASS、fmt/clippy 零输出。

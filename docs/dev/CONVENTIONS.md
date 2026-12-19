@@ -2629,3 +2629,14 @@ lo = min_window_w / base_w
 修法：`strip_layer` 加 `suspended` 状态——`suspend()` 把两条 visual 移到窗口外（`(w+1000, y)`）并 `Commit()`，`Layer::present_at` 在挂起期间直接返回（播放 tick 也贴不回去），交换链与设备保留；`show_preview` 遇到 `Kind::Video` 先 `suspend()`，新文件第一次 `sync()` 里 `resume()` 把新纹理连位置一起上屏。等价地，任何"复用视口/设备但换内容"的路径都要先摘再挂。
 
 数字：日志 `浮层挂起（换文件），两条已撤下` → 109 ms → `浮层解除挂起`；挂起窗口内 `PRESENT` 零条，旧几何（1248x1040 前）无上屏。
+
+
+## #297 丢掉 DComp 浮层不能只丢 Rust 句柄，且"换文件释放"不能嵌在别的 kind 判断里
+
+症状：从视频切到图片，视频的进度条（带蓝色进度）盖在图片上不走；关窗再开才消失。
+
+根因（两条，叠在一起才复现）：①`show_preview` 里那段"换文件先撤视频浮层"被写在 `if !uses_gpu_bitmap_layer(kind)` 里面，而图片正好走 GPU 位图层，整个分支被跳过——`video_strip::hide()` 一次都没调到；②即便调到，原来的 `strip_layer::hide()` 只是 `*g = None`，`IDCompositionVisual` 一旦 `Commit` 过就留在合成树里，DWM 继续画，句柄释放不会让它消失。
+
+修法：①把 `video_strip::hide()/suspend()` 提到 `!uses_gpu_bitmap_layer` 分支外面，和 `image_layer::hide()` 彻底解耦（撤不撤浮层只看新文件的 kind）；②`strip_layer::hide()` 先 `Layer::detach()`——两条 visual `SetContent(None::<&IUnknown>)` 然后 `dcomp.Commit()`，再释放设备/交换链。任何"按句柄释放 DComp 对象"的路径都要先解挂内容并提交。
+
+数字：`_bench\probe_video_to_image.ps1` 修后 视频→图片 `释放视频浮层` 1 条、其后 `PRESENT` 0 条；切回视频 `PRESENT` 23 条；修前 `PRESENT` 仍在涨（浮层从没释放）。

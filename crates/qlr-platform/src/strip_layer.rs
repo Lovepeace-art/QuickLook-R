@@ -57,7 +57,7 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGISurface, IDXGISwapChain1,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-use windows::core::{Interface, Result};
+use windows::core::{IUnknown, Interface, Result};
 use windows_numerics::Matrix3x2;
 
 /// 交换链宽度向上取整的步长：缩放连发时不必每档都 `ResizeBuffers`。
@@ -145,9 +145,17 @@ pub fn show(hwnd: HWND, top_h: i32, bottom_h: i32) -> bool {
 
 /// 丢掉整层（关窗 / 换文件时调用）。
 pub fn hide() {
-    if let Ok(mut g) = slot().lock() {
-        *g = None;
+    let mut g = match slot().lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    // 直接把 Rust 句柄丢掉是不够的：已经 Commit 过的 visual 仍然留在合成树里，
+    // DWM 会一直把它画在窗口上——"视频切图片，进度条留在图片上"就是这么来的。
+    // 必须显式解挂内容并 Commit 一次。
+    if let Some(layer) = g.as_ref() {
+        layer.detach();
     }
+    *g = None;
 }
 
 /// 换顶栏纹理（宽度变了才需要重做，`None` 表示顶栏收起）。
@@ -307,6 +315,19 @@ impl Layer {
     fn commit(&mut self) -> bool {
         // SAFETY: 只操作本层自己的 DComp 对象。
         unsafe { self.dcomp.Commit() }.is_ok()
+    }
+
+    /// 解挂两条 visual 的内容并提交：合成树里不再有这两条，窗口上立刻消失。
+    ///
+    /// 只在整层要被丢掉时用（关窗 / 换成非视频）。`SetContent(None)` 之后即使
+    /// Rust 侧句柄被释放，DWM 也没有可画的东西了。
+    fn detach(&self) {
+        // SAFETY: 只操作本层自己的两条 visual，随即 Commit 同一个 device。
+        unsafe {
+            let _ = self.top.visual.SetContent(None::<&IUnknown>);
+            let _ = self.bottom.visual.SetContent(None::<&IUnknown>);
+            let _ = self.dcomp.Commit();
+        }
     }
 
     fn present_at(&mut self, view: (i32, i32)) -> bool {

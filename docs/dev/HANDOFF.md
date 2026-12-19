@@ -1363,3 +1363,8 @@ media 15 / mediashape 13。
 - 本机工具链：git 用 GitHub Desktop 自带（`%LOCALAPPDATA%\GitHubDesktop\app-*\resources\app\git\cmd`），gh CLI 在 `C:\Program Files\GitHub CLI\gh.exe`，`gh auth` 已登录 Lovepeace-art。
 - 回归：cargo test 504 passed / 0 failed / 17 ignored；verify-media 16 PASS；fmt/clippy 零输出。
 - 下一步候选：①真机确认 1.15.14 自动更新链路（1.15.13 → 1.15.14）②视频浮层在 8K/多显示器 DPI 混用下的表现 ③图片 GPU 层在远程桌面/虚拟机的兼容性。
+
+### 2026-12-19 · 1.15.14 同日重发（修视频切图片残留进度条）
+
+- 用户实测反馈：「从视频切换到图片的时候，视频的进度条会留在图片上」。修：`show.rs` 把 `video_strip::hide()/suspend()` 移出 `!uses_gpu_bitmap_layer` 分支（图片走 GPU 位图层，之前整段被跳过）；`strip_layer::hide()` 改走 `Layer::detach()`（`SetContent(None)` + `Commit` 后再释放）。
+- 验证：`_bench\probe_video_to_image.ps1` → 切换后 `释放视频浮层` 1 条、`PRESENT` 0 条；切回视频 `PRESENT` 23 条。cargo test 504/0、verify-media 16 PASS、fmt/clippy 0。
