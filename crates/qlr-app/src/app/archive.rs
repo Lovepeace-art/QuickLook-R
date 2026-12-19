@@ -454,6 +454,22 @@ pub(crate) fn archive_row_index(content: RECT, scroll: usize, y: i32) -> Option<
     Some(scroll + ((y - top) / window::list_row_height()) as usize)
 }
 
+/// 底栏占的高度：只有文件夹视图有（压缩包保持老观感，0 = 没有底栏）。
+pub(crate) fn footer_height(kind: ListKind) -> i32 {
+    match kind {
+        ListKind::Folder => window::list_footer_height(),
+        ListKind::Zip => 0,
+    }
+}
+
+/// 真正给行用的区域：内容区减掉底栏。命中测试、一屏行数、绘制三处必须同口径。
+pub(crate) fn rows_area(content: RECT, kind: ListKind) -> RECT {
+    RECT {
+        bottom: content.bottom - footer_height(kind),
+        ..content
+    }
+}
+
 /// 压缩包列表的点击（1.7.3）：选中这一行；目录再翻转展开。
 ///
 /// 返回 `true` = 这次点击被列表吃掉了。不的话会落到 `on_drag_start`，
@@ -473,7 +489,12 @@ pub(crate) fn archive_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let Some(view) = slot.as_mut() else {
         return false;
     };
-    let Some(index) = archive_row_index(layout.content, view.scroll, y) else {
+    let rows = rows_area(layout.content, view.kind);
+    // 点在底栏上：吃掉，别落成"拖窗口"。
+    if y >= rows.bottom {
+        return true;
+    }
+    let Some(index) = archive_row_index(rows, view.scroll, y) else {
         return false;
     };
     let flat = flatten_archive(&view.nodes, &view.roots);
@@ -499,7 +520,7 @@ pub(crate) fn archive_click(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     // 折叠之后行数变少，滚动位置可能越界：按"一屏几行"重新夹一次。
     let total = flatten_archive(&view.nodes, &view.roots).len();
-    let per_screen = archive_rows_per_screen(layout.content);
+    let per_screen = archive_rows_per_screen_for(layout.content, view.kind);
     view.scroll = view.scroll.min(total.saturating_sub(per_screen));
     let (scroll, expanded) = (view.scroll, view.nodes[node].expanded);
     drop(slot);
@@ -568,7 +589,19 @@ pub(crate) fn has_archive_view() -> bool {
 
 /// 一屏能放下几行。绘制与滚轮/命中测试共用同一份口径，否则"看到的行"和"点到的行"会错位。
 pub(crate) fn archive_rows_per_screen(content: RECT) -> usize {
-    ((content.bottom - content.top) / window::list_row_height()).max(1) as usize
+    // 文件夹视图的底栏要从行区域里减掉，否则最后一行会被底栏压住。
+    let kind = archive_slot()
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(|v| v.kind))
+        .unwrap_or(ListKind::Zip);
+    archive_rows_per_screen_for(content, kind)
+}
+
+/// 同上，但 kind 由调用方给：**持锁时**调这个，别调上面那个（会自锁）。
+pub(crate) fn archive_rows_per_screen_for(content: RECT, kind: ListKind) -> usize {
+    let rows = rows_area(content, kind);
+    ((rows.bottom - rows.top) / window::list_row_height()).max(1) as usize
 }
 
 /// 画压缩包列表（1.7.3）。
@@ -576,7 +609,7 @@ pub(crate) fn paint_archive(hwnd: HWND) {
     // 一次性把要用的字段拷出来、**立刻放锁**再往下走。
     // 铁律：`archive_rows()` 自己也要锁 `archive_slot`，在持有该锁时调用它 = 自锁死
     // （表现：窗口一片黑、界面卡住）。1.7.3 踩过，别再把读取塞回锁里。
-    let (title, selected, scroll) = {
+    let (title, selected, scroll, kind, footer) = {
         let Ok(slot) = archive_slot().lock() else {
             return;
         };
@@ -588,7 +621,27 @@ pub(crate) fn paint_archive(hwnd: HWND) {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        (title, view.selected, view.scroll)
+        // 底栏只给文件夹视图（对齐原版 FolderViewer 的状态栏）；压缩包保持老观感。
+        let mut dirs = 0usize;
+        let mut files = 0usize;
+        for id in &view.roots {
+            if view.nodes.get(*id).is_some_and(|n| n.is_dir) {
+                dirs += 1;
+            } else {
+                files += 1;
+            }
+        }
+        let footer = match view.kind {
+            ListKind::Folder => {
+                let mut text = format!("{dirs} 个文件夹，{files} 个文件");
+                if view.truncated {
+                    text.push_str(" · 条目过多，已截断");
+                }
+                Some(text)
+            }
+            ListKind::Zip => None,
+        };
+        (title, view.selected, view.scroll, view.kind, footer)
     };
     // 顶栏的悬停/锁状态和文本通道共用一份（1.7.3）：列表视图的顶栏也是同一套按钮。
     let hover = with_state(|s| s.hover_button).flatten();
@@ -608,7 +661,7 @@ pub(crate) fn paint_archive(hwnd: HWND) {
     });
     let rows = archive_rows();
     let layout = frame(hwnd);
-    let rows_per_screen = archive_rows_per_screen(layout.content);
+    let rows_per_screen = archive_rows_per_screen_for(layout.content, kind);
     let path_name = title;
     let start = scroll.min(rows.len());
     let end = (start + rows_per_screen).min(rows.len());
@@ -647,11 +700,12 @@ pub(crate) fn paint_archive(hwnd: HWND) {
         }
         paint_overlays_dc(hdc, &layout, content);
     };
-    window::paint_list(
+    window::paint_list_with_footer(
         hwnd,
         Some(&chrome),
         Some(layout.content),
         &page,
+        footer.as_deref(),
         Some(&overlay),
     );
     window::paint_window_frame(hwnd);

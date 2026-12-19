@@ -1189,3 +1189,29 @@ fn folder_rows_do_not_append_slash() {
     assert_eq!(view.nodes[sub].name, "sub");
     assert_eq!(view.nodes[sub].size, 0, "文件夹不显示体积");
 }
+
+/// 文件夹视图底部留一条底栏：行区域要减掉它，底栏那一带不能映射成行。
+#[test]
+fn folder_view_reserves_footer_area_for_rows() {
+    let content = RECT {
+        left: 0,
+        top: 30,
+        right: 800,
+        bottom: 748,
+    };
+    // 压缩包没有底栏：行区域就是内容区。
+    assert_eq!(rows_area(content, ListKind::Zip).bottom, content.bottom);
+    let folder = rows_area(content, ListKind::Folder);
+    assert_eq!(
+        folder.bottom,
+        content.bottom - window::list_footer_height(),
+        "文件夹的行区域要减掉底栏高度"
+    );
+    // 点在底栏上时不该算成某一行（否则会选中一个看不见的行）。
+    assert!(archive_row_index(folder, 0, content.bottom - 4).is_none());
+    // 一屏行数也要少（或至少不多）——底栏吃掉的是一整行的高度。
+    assert!(
+        archive_rows_per_screen_for(content, ListKind::Folder)
+            <= archive_rows_per_screen_for(content, ListKind::Zip)
+    );
+}

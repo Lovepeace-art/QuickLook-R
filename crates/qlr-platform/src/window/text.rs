@@ -567,6 +567,14 @@ pub fn list_row_height() -> i32 {
     dpi::cpx(26)
 }
 
+/// 列表底栏高度（文件夹视图拿它显示「N 个文件夹，M 个文件」）。
+///
+/// 行区域要单独减掉这一条：`qlr-app` 的 `archive::rows_area` 用的就是这个数，
+/// 两边不一致会让最后一行被底栏压住、点不到。
+pub fn list_footer_height() -> i32 {
+    dpi::cpx(26)
+}
+
 /// 画一个文件列表（📁/📄 + 缩进 + 大小 + 时间），带双缓冲。
 ///
 /// 和 `paint_doc` 是两条不同的绘制通道：文本通道讲究"逐行等宽"，列表讲究"列对齐 +
@@ -576,6 +584,21 @@ pub fn paint_list(
     chrome: Option<&Chrome<'_>>,
     content: Option<RECT>,
     rows: &[ListRow<'_>],
+    overlay: Option<&dyn Fn(HDC, RECT)>,
+) {
+    paint_list_with_footer(hwnd, chrome, content, rows, None, overlay);
+}
+
+/// 同 [`paint_list`]，但可以在内容区底部画一条状态栏（文件夹视图用）。
+///
+/// `footer` 给 `None` 时与 `paint_list` 完全等价 —— 压缩包视图就走这条路，
+/// 老观感不动。
+pub fn paint_list_with_footer(
+    hwnd: HWND,
+    chrome: Option<&Chrome<'_>>,
+    content: Option<RECT>,
+    rows: &[ListRow<'_>],
+    footer: Option<&str>,
     overlay: Option<&dyn Fn(HDC, RECT)>,
 ) {
     unsafe {
@@ -685,6 +708,41 @@ pub fn paint_list(
             }
         });
 
+        // 底栏（文件夹视图）：一条发丝线 + 左对齐的统计文字。
+        // 画在行之后、叠加层之前，这样滚动条不会盖住它，底栏也压不到行。
+        if let Some(text) = footer {
+            let top = content.bottom - list_footer_height();
+            let rule = CreateSolidBrush(COLORREF(LIST_FOOTER_RULE_RGB));
+            let line = RECT {
+                left: content.left,
+                top,
+                right: content.right,
+                bottom: top + 1,
+            };
+            FillRect(hdc, &line, rule);
+            let _ = DeleteObject(rule.into());
+            FONTS.with(|cell| {
+                let mut set = cell.borrow_mut();
+                let font = set.get(TextStyle::LineNumber);
+                let old = SelectObject(hdc, font.into());
+                SetTextColor(hdc, COLORREF(TextStyle::LineNumber.color()));
+                let mut rect = RECT {
+                    left: content.left + 16,
+                    right: content.right - 8,
+                    top: top + 1,
+                    bottom: content.bottom,
+                };
+                let mut buf: Vec<u16> = text.encode_utf16().collect();
+                DrawTextW(
+                    hdc,
+                    &mut buf,
+                    &raw mut rect,
+                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                SelectObject(hdc, old);
+            });
+        }
+
         // 叠加层（滚动条）画进同一块内存 DC，整窗一次上屏（消侧栏频闪）。
         if let Some(draw) = overlay {
             draw(hdc, content);
@@ -715,6 +773,9 @@ pub fn paint_list(
 
 /// 列表选中行的底色。
 pub const LIST_HIGHLIGHT_RGB: u32 = 0x00E8F0F8;
+
+/// 列表底栏顶边发丝线的颜色（跟设置页卡片边框同一个灰）。
+pub const LIST_FOOTER_RULE_RGB: u32 = 0x00E4E7EC;
 
 pub fn paint_doc(
     hwnd: HWND,
