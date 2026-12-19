@@ -203,6 +203,7 @@ mod tests {
         let hidden = dir.join("desktop.ini");
         let f = std::fs::OpenOptions::new()
             .create(true)
+            .truncate(true)
             .write(true)
             .attributes(0x2) // FILE_ATTRIBUTE_HIDDEN
             .open(&hidden)
