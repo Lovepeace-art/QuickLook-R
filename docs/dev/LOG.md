@@ -5060,3 +5060,51 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 递归统计实测：`C:\Windows\System32` → **12755 个文件夹 · 15407 个文件 · 共 9.1 GB**，冷启 163.3 ms / 系统缓存热后 107.8 ms（日志 `SCAN … （x ms）`），期间预览窗可滚动（扫描在独立线程，UI 线程只有 `invalidate`）。
 - `scripts/verify-folder.ps1` → **16 PASS / 0 FAIL**（底栏断言随新文案保留）；`cargo test --workspace` → **519 passed / 0 failed / 17 ignored**；fmt / clippy 零输出。
 - 悬停提示：截图确认提示气泡在文本/列表/图片内容之上（`repaint_chrome_overlay` 收尾补画）。
+
+## 2026-12-19 · 1.15.16 拖边改大小的手感（文本/PDF 等"要滚动条"的预览）
+
+**用户反馈的原话**（三条并成一轮）：拖预览窗边缘改大小时「顶栏与侧边滚动条被重复渲染」、
+「右侧边缘拖不动、只有左/上/下能拖」、鼠标划到边缘「没有双向箭头提示」，以及改完大小
+「内容跳回第一行」。四条都是"改大小"这一条交互上的细节，一起改完互相也不再打架。
+
+**做了什么**：
+
+1. 同尺寸短路（`crates/qlr-app/src/app/input.rs::on_resize_move`）：窗口尺寸变了以后系统会在
+   新位置给窗口底下**再补发一条** `WM_MOUSEMOVE`，旧代码会对同一个矩形再 `SetWindowPos`
+   一次。改成先比 `window_rect(hwnd)` 与目标矩形，相同就直接返回。实测 20 步拖拽：
+   `RESIZE 880x758` 由"每步两条"变成每条一次，`WM_SIZE` 21 → 10 次、`WM_PAINT` 22 → 13 次。
+2. 滚动条让出"拖边车道"（`crates/qlr-platform/src/window/scroll.rs`）：预览窗没有
+   `WS_THICKFRAME`，右侧改大小全靠我们自己的 8 px 热区，而 12 px 滚动条正好贴着右沿，
+   且 `scrollbar_drag_at` 必须排在 `edges_at` 之前（#185）——于是整条右边缘归滚动条，
+   右边永远拖不宽。新增 `scrollbar_gutter()` = 6 px（DPI 缩放），轨道右移 6 px，
+   最外 6 px 只属于拖边，两条路各占各的像素。`layout.rs` 的 `content.right` 同步扣掉这一条
+   （`geometry_follows_dpi` 跟着改）。
+3. 边缘双向箭头（`input.rs::sync_edge_cursor` + `boot.rs`）：`WS_EX_NOACTIVATE` 的无边框窗
+   并不保证每次移动都收到 `WM_SETCURSOR`（实测整段流程只有 1 条），所以在 `WM_MOUSEMOVE`
+   里按「命中哪条边」补一次 `SetCursor`；`resize_edges` / `drag_from` 进行中不碰。
+   顺带给两条路径加"变了才记"的 `CURSOR …` 日志——这类问题只能靠现场日志取证。
+4. 改大小不再回顶（`session.rs` 新增 `keep_view`，`set_content` 取走即清）：`finish_resize` /
+   `start_zoom_anim` / `on_zoom_drag_end` 在发起重渲染前置 `true`，重渲染到达时**不**归零
+   `scroll/flow_y/pdf_page/toc_scroll/sheet_scroll`，`wrap_cache` 照样整本作废（折行依赖宽度）。
+   表格因为不再靠归零兜底，绘制端按当前滚动上限夹一次（`chrome.rs`），缩窗后右下不会露白。
+5. 改大小期间整窗标脏（`boot.rs` 的 `WM_SIZE`）：Windows 只把"新露出来那条"标脏，
+   顶栏右侧按钮与滚动条滑块在旧位置留了像素，观感就是"重画两遍"。非视频改大小时
+   `window::invalidate(hwnd)` 一次，`paint_doc_impl` 本来就整窗 `BitBlt`，一次全落地。
+
+**验证**（本机，2026-12-19）：
+
+- `cargo test --workspace`（TEMP/TMP 指 `<仓库>\target\test-temp`）→ **519 passed / 0 failed /
+  18 ignored**；`cargo fmt --all -- --check` 零输出；`cargo clippy --all-targets -- -D warnings` 零告警。
+- `scripts/verify-layers.ps1` → **14 PASS**；`scripts/verify-sheet.ps1` → **15 PASS / 0 FAIL**；
+  `scripts/verify-pdf.ps1 -Pdf <夹具>\pdf_8page.pdf` → **PASS**（页面 631x924，角落留白 32,32,32）。
+- `scripts/verify-mediashape.ps1` → **11 PASS / 2 SKIP / 0 FAIL**。这一版顺带修了脚本自身两处过期
+  断言：视频进度条自 1.15.9 起是 12 px 细轨（脚本还按音频条 52 px 扣，比例永远对不上），
+  以及系统 `IPreviewHandler` 那两条（1.10+ xlsx 走原生渲染，本机没注册 Excel 处理器 → SKIP）。
+  另外加了 `Wait-Stable`：视频窗口在 libmpv 挂上后还会再 `SetWindowPos` 几次，量早了会抓到
+  中间态（实测同一份二进制两次分别量到 1280x762 与 1280x774）→ 假红。
+- `scripts/smoke.ps1 -Exe target\release\qlrust.exe` → **16 PASS / 1 FAIL**（17 项），FAIL 是
+  「热键处理链可用」；`git stash` 回退本次改动重构建后**同环境同样 FAIL**（agent 会话收不到
+  真实按键），不是本次引入。
+- 实机观感：`_probe\resize-probe6.ps1`（20 步拖左边，逐帧打印 `WM_SIZE`/`WM_PAINT`/`RESIZE`）
+  与 `resize-probe7.ps1`（先 `--wheel -1200` 滚到中段再拖边）——后者日志出现 1 条
+  `KEEP-VIEW 重渲染保留视图位置（不归零）`，截图里仍是「第 13–39 行 / 共 500 行」。

@@ -1404,3 +1404,12 @@ media 15 / mediashape 13。
 - 实测数字：`C:\Windows\System32` = 12755 目录 / 15407 文件 / 9.1 GB，冷 163.3 ms、热 107.8 ms。
 - 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ 519 passed / 0 failed / 17 ignored；`scripts/verify-folder.ps1` → 16 PASS；`scripts/verify-archive.ps1` → 11 PASS；fmt / clippy 零输出。
 - 下一步候选：①扫描缓存现在只在进程内（重启即失效），要做跨会话缓存得落盘到 `UserData` ②`WM_QLR_FOLDER_SCAN` 现在无参数，日后若要显示"扫到哪了"得带一个序号 ③底栏「共 X」的 `human_size` 与列表行的千分位口径要统一，别一个 GB 一个 GiB。
+
+### 2026-12-19 · 1.15.16 拖边改大小的手感（接力说明）
+
+- 用户诉求（四条一起改）：拖边缘改大小时「顶栏与侧边滚动条被重复渲染」、「右侧边缘拖不动」、「边缘没有双向箭头」、「改完大小内容跳回第一行」。
+- 现状（已改，待提交）：①`input.rs::on_resize_move` 同尺寸短路；②`window::scrollbar_gutter()`=6 px 让出拖边车道（`scrollbar_rect` 与 `layout.content` 同步）；③`input.rs::sync_edge_cursor` 在 `WM_MOUSEMOVE` 补光标 + `CURSOR …` 日志；④`State::keep_view` + 表格按上限夹 `sheet_scroll`；⑤非视频改大小 `WM_SIZE` 里 `window::invalidate` 整窗一次。
+- 实测：20 步拖左边 `WM_SIZE` 21→10、`WM_PAINT` 22→13；`--wheel -1200` 再拖边，日志 `KEEP-VIEW …`，视图停在「第 13–39 行 / 共 500 行」。
+- 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **519 passed / 0 failed / 18 ignored**；`scripts/verify-layers.ps1` 14 PASS；`scripts/verify-sheet.ps1` 15 PASS；`scripts/verify-pdf.ps1 -Pdf <夹具>\pdf_8page.pdf` PASS；`scripts/verify-mediashape.ps1` **11 PASS / 2 SKIP**；`scripts/smoke.ps1 -Exe target\release\qlrust.exe` **16 PASS / 1 FAIL**（「热键处理链」旧二进制同环境同样 FAIL）；fmt / clippy 零输出。
+- 环境坑：`CARGO_TARGET_DIR=D:\Ruanjian\cargo-target\qlrust` 与仓内 `target\` 是**同一个目录**（从后者往前者 `Copy-Item` 会报"无法用自身覆盖项"，构建产物本来就在位）；`verify-mediashape.ps1` 依赖 `<桌面>\qlrust-dev\compare\` 的 `big-sheet.xlsx` / `img-photo.jpg` / `video-demo.mp4`。
+- 下一步候选：①拖边期间仍是整窗重绘，"只重画受影响区"要等离屏合成改成分块拷贝（`PaintBuffer` 分块 + `BitBlt` 只拷脏矩形）②边缘光标目前只在 `WM_MOUSEMOVE` 里兜，若日后接真 `WS_THICKFRAME` 风格，可退回只依赖 `WM_SETCURSOR` ③`scrollbar_gutter()` 的 6 px 是拍出来的值（热区 8 px − 2 px 安全边），若要更宽的车道记得同步 `layout.rs` 的 `content.right` 与 `geometry_follows_dpi` 单测。

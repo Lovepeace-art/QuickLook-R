@@ -1,5 +1,6 @@
 # 进度（STATUS）
 
+> 更新时间：2026-12-19 · **本地未提交（1.15.16）：拖边改大小的手感（文本/PDF 等带滚动条的预览）**——①同尺寸短路（系统会在新位置补发一条 `WM_MOUSEMOVE`，旧代码对同一矩形再 `SetWindowPos` 一次）→ 20 步拖拽 `WM_SIZE` 21→10、`WM_PAINT` 22→13；②滚动条让出 6 px「拖边车道」（`scrollbar_gutter()`）→ 右边缘也能拖宽，不再被 12 px 滑条整条吃掉；③`WS_EX_NOACTIVATE` 窗的 `WM_SETCURSOR` 不可靠（实测整段 1 条）→ 在 `WM_MOUSEMOVE` 里补 `SetCursor`，边缘有双向箭头；④改大小/缩放重渲染保留视图位置（`keep_view`，表格按上限夹一次）→ 不再跳回第一行；⑤改大小期间整窗标脏 → 顶栏与滚动条不再"重画两遍"。回归：cargo test **519/0/18 ignored**、verify-layers **14 PASS**、verify-sheet **15 PASS**、verify-pdf **PASS**、verify-mediashape **11 PASS / 2 SKIP / 0 FAIL**、smoke **16 PASS / 1 FAIL**（「热键处理链」旧二进制同环境同样 FAIL）、fmt/clippy 零输出。详见文末 §「2026-12-19 · 1.15.16 拖边改大小的手感」。
 > 更新时间：2026-12-19 · **本地未提交（1.15.16）：文件夹底栏显示递归总大小 + 顶栏悬停提示不再被内容盖住**——`folder::scan_total()` 后台线程递归枚举（跳重解析点、可取消、进度回调），`archive.rs` 扫描槽按根目录校验 + 16 条缓存 + 每 120 ms 只 `PostMessage(WM_QLR_FOLDER_SCAN)` 重画底栏，UI 线程零 IO；提示气泡抽成 `paint_hint()` 并由 `repaint_chrome_overlay()` 在所有通道收尾补画。实测 `C:\Windows\System32` → 12755 目录 / 15407 文件 / 9.1 GB，冷 163.3 ms、热 107.8 ms；verify-folder **16 PASS**、cargo test **519/0**、fmt/clippy 零输出。详见文末 §「2026-12-19 · 1.15.16 文件夹底栏递归总大小」。
 > 更新时间：2026-12-19 · **本地未提交（1.15.15 追加）：视频进度条单源——缩放过 A 再切 B 不再出现重复进度条**——原来 GDI `paint_video_shell()` 与 DComp 浮层各画一条，`chrome.rs` 的「首帧未到」兜底分支还只画 GDI 不同步浮层；几何一拍不同步（缩放、换文件重建窗口）就同屏两条。改法：`paint_video_shell(..., draw_bar)` 加参数，`chrome.rs` 两处调用点先 `video_strip::sync()` 再按 `!overlay` 决定 GDI 要不要画条。实测（新旧二进制 + 先缩后放探针）：`PAINT_SHELL` 日志 `bar=1` **0 次 / `bar=0` 4 次**，整窗扫带每次 1 条。回归：cargo test **519/0**、verify-media **16 PASS**、smoke 仅「热键处理链」FAIL（旧二进制同环境同样 FAIL）、fmt/clippy 零输出。详见文末 §「2026-12-19 · 1.15.15 视频进度条单源」与 CONVENTIONS #301。
 > 更新时间：2026-12-19 · **本地未发布（1.15.15）：文件夹预览**——选中文件夹按空格就能用列表视图看「这一层有什么」（目录树 + 每行系统图标 + 底部「N 个文件夹，M 个文件」），子目录点开才读盘；盘符根不接管（和原版 FolderViewer 一致）。新增 `Kind::Folder`、`qlr-platform::folder`（单层读盘）、`qlr-platform::shellicon`（按扩展名缓存图标）、`window::paint_list_with_footer`。验证：`cargo test --workspace` **515 passed / 0 failed / 17 ignored**、`scripts/verify-folder.ps1` **16 PASS / 0 FAIL**、`scripts/verify-archive.ps1` **11 PASS**（zip 换带图标布局后的回归）、fmt / clippy 零输出。详见文末 §「2026-12-19 · 1.15.15 文件夹预览」。
@@ -1681,3 +1682,17 @@ PDF 每次预览把全文件读 3 遍、md/html 全文排版、锁中毒三套�
 - **实测**：`scripts/verify-folder.ps1`（新增）**16 PASS / 0 FAIL**——顶层 9 行、点目录 9 → 10 行、隐藏文件被过滤、滚轮滚动、`SHOW 拒绝 kind=folder`、三列/行图标/底栏像素断言全过；截图 `_bench\folder\01-tree.png` 上能看到文件夹黄图标 + 每类文件各自己的图标 + 底栏文字。
 - **回归**：`cargo test --workspace` **515 passed / 0 failed / 17 ignored**；`verify-archive.ps1` **11 PASS**（zip 也换成带图标布局，原有断言不变）；fmt / clippy 零输出。
 - **已知未做**：①递归统计「整个文件夹总大小」（原版也不显示；要做应放后台线程，别在 `open_folder_view` 里同步走）②双击文件夹行在预览窗内"进入"（现在只能展开/收起）③行图标是「按扩展名」的通用图标，不是缩略图。
+
+
+## 2026-12-19 · 1.15.16 拖边改大小的手感（同尺寸短路 / 拖边车道 / 边缘箭头 / 不回顶 / 不重画两遍）
+
+- **诉求**（用户逐条提的）：拖预览窗边缘改大小时①顶栏与右侧滚动条被重复渲染、②右边缘拖不动（只有左/上/下能拖）、③鼠标到边缘没有双向箭头、④改完大小内容跳回第一行。
+- **四条各自的根因**：
+  1. 窗口尺寸一变，系统会在**新位置**给窗口底下补发一条 `WM_MOUSEMOVE`；旧 `on_resize_move` 拿它又对同一个矩形 `SetWindowPos` 一次，于是每移动一格做两遍"重排 + 整窗重绘"。
+  2. 预览窗没有 `WS_THICKFRAME`，右边缘改大小靠自绘 8 px 热区；而 12 px 滚动条贴着右沿且 `scrollbar_drag_at` 必须优先（#185）→ 整条右边缘归滚动条。
+  3. `WS_EX_NOACTIVATE` 的无边框窗不保证每次移动都收到 `WM_SETCURSOR`（实测整段流程只有 1 条），原来只在 `WM_SETCURSOR` 里设形状。
+  4. `set_content` 是"换文件"和"重渲染"共用的入口，它一律把 `scroll/flow_y/pdf_page/toc_scroll/sheet_scroll` 归零。
+- **改法**：①`input.rs::on_resize_move` 先比当前 `window_rect` 与目标矩形，相同直接返回；②`window::scrollbar_gutter()` = 6 px（DPI 缩放），`scrollbar_rect` 与 `layout.content` 同步让出，最外 6 px 只归拖边；③新增 `input.rs::sync_edge_cursor`，在 `WM_MOUSEMOVE` 里按命中边补 `SetCursor`（拖边/拖窗进行中不碰），并加"变了才记"的 `CURSOR …` 日志；④`State::keep_view`（取走即清）由 `finish_resize` / `start_zoom_anim` / `on_zoom_drag_end` 置位，`set_content` 见到就不归零、但照旧作废 `wrap_cache`，表格绘制端按当前上限夹 `sheet_scroll`；⑤非视频改大小时 `WM_SIZE` 里 `window::invalidate` 整窗一次（`paint_doc_impl` 本就整窗 `BitBlt`）。
+- **实测**：20 步拖左边 → `WM_SIZE` 21→10、`WM_PAINT` 22→13，`RESIZE 880x758` 从"每步两条"变成一条；`--wheel -1200` 滚到中段再拖边，日志 1 条 `KEEP-VIEW …`，截图仍是「第 13–39 行 / 共 500 行」。
+- **回归**：`cargo test --workspace` **519 passed / 0 failed / 18 ignored**；`verify-layers` **14 PASS**、`verify-sheet` **15 PASS**、`verify-pdf -Pdf <夹具>\pdf_8page.pdf` **PASS**、`verify-mediashape` **11 PASS / 2 SKIP**（顺带修了脚本两处过期断言：视频进度条 52→12 px、系统 `IPreviewHandler` 那两条改 SKIP；并新增 `Wait-Stable` 防抓到窗口中间态）、`smoke` **16 PASS / 1 FAIL**（「热键处理链」旧二进制同环境同样 FAIL）；fmt / clippy 零输出。
+- **已知未做**：①边缘光标只能靠 `CURSOR …` 日志 + 用户实机确认（agent 会话拿不到 `GetCursor` 的真实形状）②拖边期间仍是整窗重绘，"只重画受影响区"要等离屏合成改成分块拷贝。

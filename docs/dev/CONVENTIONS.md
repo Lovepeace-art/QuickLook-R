@@ -2689,3 +2689,55 @@ lo = min_window_w / base_w
 数字：旧 / 新二进制各跑一遍探针（起 A → 抓 → `--wheel -240 -240` → 抓 → `--wheel 240 240` → 抓 → 切 B 抓）：新版日志 `PAINT_SHELL` 里 **`bar=1` 0 次、`bar=0` 4 次**（含缩放中的 1002x606 / 828x508 与切到 B 后的 828x508），整窗扫带每次抓图只有 1 条横带。
 
 附带坑两条：① `PrintWindow(PW_RENDERFULLCONTENT)` 在 Win10/11 **也会截到 DComp 合成后的浮层**，所以「GDI 面上还有没有条」用像素判断不可靠，要读日志；② 缩放探针必须「先缩再放」——窗口尺寸会被 `remember_size` 记住且常已夹到工作区上限，只放大往往是 `nw == cw` 的空操作，测不出任何变化。
+
+## #302 窗口尺寸一变，系统会在新位置补发一条 `WM_MOUSEMOVE`：拖边改大小别对同一矩形再 `SetWindowPos`
+
+症状：拖预览窗边缘改大小时，顶栏与右侧滚动条看起来"被重画两遍"（有时还能看到一闪的旧滑块位置）；滚动条滑块在拖动过程中发虚。
+
+根因：`on_resize_move` 里 `SetWindowPos` 之后，鼠标相对**新**窗口的客户区坐标变了，Windows 会给窗口底下补发一条 `WM_MOUSEMOVE`，带着和新窗口一致的坐标再来一次；旧代码不判重，于是对**同一个矩形**再 `SetWindowPos` 一遍 → 每移动一格做两次"重排 + 整窗重绘"。
+
+修法：改之前先取 `window::window_rect(hwnd)`，与算出来的目标矩形四边都相等就直接 `return`（`crates/qlr-app/src/app/input.rs::on_resize_move`）。
+
+数字（`_probe\resize-probe6.ps1`，20 步拖左边，release）：`WM_SIZE` **21 → 10** 次、`WM_PAINT` **22 → 13** 次，日志里 `RESIZE 880x758` 从"每步两条"变成一条。
+
+## #303 贴在右沿的滚动条会把"右边缘拖宽"整条吃掉：给它让一条 `scrollbar_gutter()`
+
+症状：文本/PDF/表格预览窗只有左、上、下（和左下/左上角）能拖大，右边缘怎么拖都没反应。
+
+根因：预览窗没有 `WS_THICKFRAME`，边缘热区是我们自己画的 8 px；而 `scrollbar_rect` 的右边界正好等于内容区右边界、宽 12 px，且 `scrollbar_drag_at` 必须排在 `edges_at` 之前（否则滑条拖不动，#185）。两条叠加 → 右沿 12 px 全归滚动条，8 px 拖边热区被完全覆盖。
+
+修法：`crates/qlr-platform/src/window/scroll.rs` 加 `scrollbar_gutter()` = `dpi::px(6)`，`scrollbar_rect` 的左右边界同时减 6 px；`layout.rs` 的 `content.right` 扣掉 `scrollbar_w() + scrollbar_gutter()`（`geometry_follows_dpi` 单测同步改）。最外 6 px 只归拖边，剩下 2 px 热区落在轨道外侧空白上，也判拖边。
+
+注意：`scrollbar_gutter()` 与 `scrollbar_w()` 都必须走 `dpi::px`，否则 200% 下"车道"会缩成 3 px，边缘又拖不动了。
+
+## #304 `WS_EX_NOACTIVATE` 的无边框窗收不到稳定的 `WM_SETCURSOR`：光标要在 `WM_MOUSEMOVE` 里兜一次
+
+症状：鼠标划到预览窗边缘，系统光标一直是普通箭头，用户完全看不出"这里能拖"。
+
+根因：只在 `WM_SETCURSOR` 里 `SetCursor` 不够——实测（真进程 + `SetCursorPos` 逐个位置探）整段流程只收到 **1** 条 `WM_SETCURSOR`。这类无激活窗口的光标更新并不保证每次移动都发生。
+
+修法：新增 `input.rs::sync_edge_cursor(hwnd, lparam)`，在 `WM_MOUSEMOVE` 里按 `edges_at(...).cursor()` 补一次 `SetCursor`；`resize_edges` / `drag_from` 进行中直接返回（那两个手势自己有形状）。两条路径都只在**形状变化**时记一行 `CURSOR …` 日志。
+
+坑：`resize_margin()` 内部会进 `STATE` 锁，**必须**在 `with_state(|s| …)` 闭包外先取值，否则自等死锁（#128 家族）。
+
+取证限制：agent 会话里 `GetCursorInfo` 永远拿到 `other(0x10007)` / appstarting 状态，`SendMessage(WM_MOUSEMOVE)` 注入也只产生 1 条日志 —— 光标形状只能靠日志 + 用户实机确认，别指望探针拍下箭头。
+
+## #305 改大小/缩放会走"重渲染"同一个入口：`set_content` 一律归零视图位置，于是拖边就跳回第一行
+
+症状：文本/PDF/Markdown 预览滚到中段，拖一次边改大小（或滚轮缩放），内容跳回第一行/第一页。
+
+根因：`session::set_content` 同时服务"换文件"和"改大小重渲染"，它无条件把 `scroll` / `flow_y` / `pdf_page` / `toc_scroll` / `sheet_scroll` 归零。
+
+修法：`State::keep_view`（一次性，`std::mem::replace` 取走即清）由 `finish_resize` / `start_zoom_anim` / `on_zoom_drag_end` 在发起 `request_render` 前置 `true`；`set_content` 见到就跳过归零，但 `wrap_cache` 仍要整本作废（折行结果依赖宽度）。表格因为不再靠归零兜底，绘制端要按**当前**滚动上限夹一次 `sheet_scroll`，否则缩窗后右下露白。
+
+数字（`_probe\resize-probe7.ps1`：`--wheel -1200` 滚到中段再拖左边 8 步）：日志 1 条 `KEEP-VIEW 重渲染保留视图位置（不归零）`，全程 `WRAP 原文 500 行 从 12 起`，截图仍是「第 13–39 行 / 共 500 行」。
+
+## #306 verify 脚本量窗口尺寸要等稳定：视频窗口在 libmpv 挂上后还会再 `SetWindowPos` 几次
+
+症状：同一份二进制、同一份夹具，`verify-mediashape.ps1` 两次跑分别量到视频窗 `1280x762` 与 `1280x774`，于是「比例 = 1.778」和「拖边不改大小」随机假红。
+
+根因：视频窗不是"开完就不动"——libmpv 挂子窗口、进度条预留、`media_window_size` 比例锁都会在随后几百毫秒里再调几次 `SetWindowPos`。脚本 `Start-Sleep 1200` 之后立刻量，可能抓到中间态。
+
+修法：脚本加 `Wait-Stable`（连续 4 次采样同尺寸才算稳定，最多等 8 s），开窗前与每次 `Drag-Edge` 之后都调一次。
+
+顺带修掉的两处过期断言：① 视频进度条自 1.15.9 起是 12 px 细轨（`window/audio.rs::video_bar_h`），脚本还按音频条的 52 px 扣，算出的比例永远差 6%；② 系统 `IPreviewHandler` 那两条（`SHELL 就绪` / 点选单元格）属于 1.10 之前的系统路线，xlsx 现在走原生渲染——本机没注册 Excel 处理器时应 SKIP 而不是 FAIL（原生表格只高亮一格，占窗口不到 0.1%，照搬 0.3% 阈值必然假红）。
