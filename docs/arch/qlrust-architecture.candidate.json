@@ -1,0 +1,166 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "QLRust 1.15.14 运行时架构：一个 exe、12 个 crate、四条渲染通道",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": "quicklook-rs/docs/arch/qlrust-architecture.html",
+    "repository": {
+      "url": "https://github.com/Lovepeace-art/QuickLook-R.git",
+      "provider": "github",
+      "revision": "9a3cbef50d7acd54acf80a086eb9f5f93cfb49b6"
+    }
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    {
+      "id": "shell",
+      "type": "external",
+      "label": "资源管理器 / 桌面",
+      "sublabel": "用户选中文件 → 空格",
+      "icon": "person"
+    },
+    {
+      "id": "hotkey",
+      "type": "backend",
+      "label": "qlr-platform::hotkey",
+      "sublabel": "全局钩子 · 只做 PostMessage",
+      "sources": [{ "path": "crates/qlr-platform/src/hotkey.rs", "line": 640, "end_line": 660 }]
+    },
+    {
+      "id": "pump",
+      "type": "frontend",
+      "label": "qlr-app 消息泵",
+      "sublabel": "wndproc · 单线程 Win32 循环",
+      "sources": [{ "path": "crates/qlr-app/src/app/boot.rs", "line": 740, "end_line": 760 }]
+    },
+    {
+      "id": "showpreview",
+      "type": "backend",
+      "label": "show_preview 选后端",
+      "sublabel": "Kind → 后端 → 表面 → 开窗",
+      "sources": [
+        { "path": "crates/qlr-app/src/app/show.rs", "line": 479, "end_line": 548 },
+        { "path": "crates/qlr-app/src/app/backend.rs", "line": 349 }
+      ]
+    },
+    {
+      "id": "core",
+      "type": "backend",
+      "label": "qlr-core 纯逻辑",
+      "sublabel": "Kind 表 · 配置 · 日志 · 插件清单",
+      "sources": [
+        { "path": "crates/qlr-core/src/format.rs", "line": 324 },
+        { "path": "crates/qlr-core/src/plugins.rs", "line": 453 }
+      ]
+    },
+    {
+      "id": "render",
+      "type": "backend",
+      "label": "qlr-render 解码排版",
+      "sublabel": "线程 qlr-render → Canvas",
+      "sources": [
+        { "path": "crates/qlr-app/src/app/render.rs", "line": 303, "end_line": 312 },
+        { "path": "crates/qlr-render/src/image_view.rs", "line": 33 }
+      ]
+    },
+    {
+      "id": "window",
+      "type": "frontend",
+      "label": "qlr-platform::window",
+      "sublabel": "绘制原语 · 预览窗输出",
+      "sources": [
+        { "path": "crates/qlr-app/src/app/chrome.rs", "line": 1018 },
+        { "path": "crates/qlr-platform/src/window/mod.rs", "line": 509 }
+      ]
+    },
+    {
+      "id": "prevhost",
+      "type": "external",
+      "label": "prevhost.exe 系统处理器",
+      "sublabel": "IPreviewHandler（Office 保真）",
+      "sources": [{ "path": "crates/qlr-platform/src/shellpreview.rs", "line": 59 }]
+    },
+    {
+      "id": "plugins",
+      "type": "backend",
+      "label": "插件宿主",
+      "sublabel": "qlr_plugin_*.dll · C ABI v1",
+      "sources": [
+        { "path": "crates/qlr-core/src/plugins.rs", "line": 377, "end_line": 393 },
+        { "path": "crates/qlr-plugin-api/src/lib.rs", "line": 1, "end_line": 40 }
+      ]
+    },
+    {
+      "id": "mpv",
+      "type": "backend",
+      "label": "libmpv 子窗口 + MCI",
+      "sublabel": "libmpv-2.dll 运行时加载",
+      "sources": [
+        { "path": "crates/qlr-platform/src/mpv.rs", "line": 87, "end_line": 97 },
+        { "path": "crates/qlr-platform/src/audio.rs", "line": 237 }
+      ]
+    },
+    {
+      "id": "disk",
+      "type": "database",
+      "label": "UserData 目录",
+      "sublabel": "config.json · logs/app.log",
+      "sources": [
+        { "path": "crates/qlr-core/src/paths.rs", "line": 27, "end_line": 46 },
+        { "path": "crates/qlr-core/src/log.rs", "line": 7 }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "qlrust.exe 单进程（cargo workspace：12 个 crate）",
+      "wraps": ["hotkey", "pump", "showpreview", "core", "render", "window", "plugins", "mpv"]
+    }
+  ],
+  "connections": [
+    { "from": "shell", "to": "hotkey", "label": "空格 + 选中路径" },
+    { "from": "hotkey", "to": "pump", "label": "PostMessage 唤醒" },
+    { "from": "pump", "to": "showpreview", "label": "show_preview(path)" },
+    { "from": "showpreview", "to": "core", "label": "kind_for_path" },
+    { "from": "showpreview", "to": "render", "label": "RenderJob 入队" },
+    { "from": "render", "to": "window", "label": "Canvas" },
+    { "from": "pump", "to": "window", "label": "repaint(Surface)" },
+    { "from": "showpreview", "to": "prevhost", "label": "SetRect + DoPreview" },
+    { "from": "showpreview", "to": "plugins", "label": "未知扩展名兜底" },
+    { "from": "showpreview", "to": "mpv", "label": "音频 / 视频" },
+    { "from": "core", "to": "disk", "label": "读配置 · 写日志" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "这张图是控制项目结构的抓手",
+      "items": [
+        "一个框 = 一个 crate 边界。跨框的箭头只有 11 条，改动越界一眼就能看出来。",
+        "新代码落哪由虚线区域和箭头决定：要句柄 → qlr-platform；只出像素 → qlr-render；不碰 Win32 → qlr-core。",
+        "箭头上的字就是调用契约；想改行为，先看这条箭头该不该变。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "加一个新格式只该动这几处",
+      "items": [
+        "qlr-core/format.rs：Kind 变体 + 扩展名表 + kind_for_path 单测。",
+        "qlr-render：新增 render_* 返回 Canvas，不接触窗口句柄。",
+        "qlr-app/show.rs 与 chrome.rs：后端选择、开窗尺寸、repaint 通道。",
+        "scripts/verify-*.ps1 加一条自动断言；README 支持表同步。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "基线数字（AGENTS.md 记录，改动前后对比用）",
+      "items": [
+        "cargo test --workspace：500 passed / 0 failed / 17 ignored。",
+        "fmt 与 clippy --all-targets -D warnings 零输出。",
+        "冷启动 8–15 ms；4K JPEG 12–35 ms；PDF 2–3 ms。"
+      ]
+    }
+  ]
+}
