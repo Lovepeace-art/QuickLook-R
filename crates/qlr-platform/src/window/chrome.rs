@@ -365,42 +365,9 @@ pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
         }
     }
 
-    // 悬停提示：贴在按钮下方，压在内容区上。自己做是因为原生 tooltip 要额外的
-    // TOOLTIPS_CLASS 窗口与消息转发，而我们窗口本来就不激活（tooltip 也不一定弹得出来）。
-    if let (Some(button), Some(hint)) = (chrome.hover, chrome.hint) {
-        let anchor = match button {
-            ChromeButton::External => rects.external,
-            ChromeButton::Close => rects.close,
-            ChromeButton::Pin => rects.pin,
-            ChromeButton::ZoomIn | ChromeButton::ZoomOut => {
-                let (zoom_out, zoom_in) = chrome_zoom_rects(rc, chrome.page.is_some());
-                if button == ChromeButton::ZoomIn {
-                    zoom_in
-                } else {
-                    zoom_out
-                }
-            }
-        };
-        let text_w = measure_line(hdc, hint, TextStyle::Normal);
-        let width = text_w + 18;
-        let left = (anchor.right - width).max(rc.left + 4);
-        let bubble = RECT {
-            left,
-            top: rc.top + chrome_height() + 4,
-            right: left + width,
-            bottom: rc.top + chrome_height() + 26,
-        };
-        fill_solid(hdc, bubble, CHROME_HINT_RGB);
-        frame_solid(hdc, bubble, CHROME_BOX_BORDER_RGB);
-        draw_line(
-            hdc,
-            bubble,
-            hint,
-            TextStyle::Normal,
-            CHROME_FG_RGB,
-            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-        );
-    }
+    // 悬停提示：见 [`paint_hint`]。这里先画一次（单通道调用方直接就有提示），
+    // 多通道（列表/文本/位图）在内容画完之后还会再补一次，保证它压在最上层。
+    paint_hint(hdc, rc, chrome);
 
     // 一次性提示（1.7.4）：画在顶栏右侧、贴着"锁"左边的气泡，1.2s 后由壳层清掉。
     // 为什么不复用上面那个悬停气泡：那个贴在按钮下方、会压在内容上；翻页提示
@@ -447,7 +414,56 @@ pub fn paint_chrome(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) -> RECT {
 pub fn repaint_chrome_overlay(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) {
     if chrome.overlay && !chrome.compact {
         paint_chrome(hdc, rc, chrome);
+        return;
     }
+    // 非浮层模式：顶栏在内容之前就画过了，而悬停提示的气泡贴在顶栏下沿、正好落在
+    // **内容区**上——内容一画就把气泡盖住（用户报「顶栏的提示被挡在下面」）。
+    // 提示必须是画面最上层的东西，所以所有通道（列表/文本/位图/PDF/表格）在收尾时
+    // 都调这个函数，这里补画一次气泡即可。
+    paint_hint(hdc, rc, chrome);
+}
+
+/// 只画顶栏的**悬停提示气泡**（贴在按钮下方、压在内容区上）。
+///
+/// 自己做而不是用原生 tooltip：`TOOLTIPS_CLASS` 要额外窗口与消息转发，而预览窗本来
+/// 就不激活（tooltip 也不一定弹得出来）。
+fn paint_hint(hdc: HDC, rc: RECT, chrome: &Chrome<'_>) {
+    let (Some(button), Some(hint)) = (chrome.hover, chrome.hint) else {
+        return;
+    };
+    let rects = chrome_rects(rc);
+    let anchor = match button {
+        ChromeButton::External => rects.external,
+        ChromeButton::Close => rects.close,
+        ChromeButton::Pin => rects.pin,
+        ChromeButton::ZoomIn | ChromeButton::ZoomOut => {
+            let (zoom_out, zoom_in) = chrome_zoom_rects(rc, chrome.page.is_some());
+            if button == ChromeButton::ZoomIn {
+                zoom_in
+            } else {
+                zoom_out
+            }
+        }
+    };
+    let text_w = measure_line(hdc, hint, TextStyle::Normal);
+    let width = text_w + 18;
+    let left = (anchor.right - width).max(rc.left + 4);
+    let bubble = RECT {
+        left,
+        top: rc.top + chrome_height() + 4,
+        right: left + width,
+        bottom: rc.top + chrome_height() + 26,
+    };
+    fill_solid(hdc, bubble, CHROME_HINT_RGB);
+    frame_solid(hdc, bubble, CHROME_BOX_BORDER_RGB);
+    draw_line(
+        hdc,
+        bubble,
+        hint,
+        TextStyle::Normal,
+        CHROME_FG_RGB,
+        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
 }
 
 /// 画"阻止关闭/锁定"按钮上的**锁形图标**（矢量，替代原来的汉字"锁"）。
