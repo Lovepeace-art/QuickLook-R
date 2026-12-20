@@ -1130,6 +1130,10 @@ fn folder_view_lists_one_layer_and_loads_on_demand() {
         scroll: 0,
         selected: None,
         truncated: false,
+        dirs: 1,
+        files: 1,
+        unpacked: 0,
+        packed: 0,
     };
     let sub = view.roots[0];
     assert!(!view.nodes[sub].loaded, "顶层目录打开时都还没加载");
@@ -1182,6 +1186,10 @@ fn folder_rows_do_not_append_slash() {
         scroll: 0,
         selected: None,
         truncated: false,
+        dirs: 1,
+        files: 1,
+        unpacked: 0,
+        packed: 0,
     };
     // 直接用 `archive_rows` 的口径不安全（它读全局槽），这里按同一规则断言节点名。
     let sub = view.roots[0];
@@ -1190,7 +1198,7 @@ fn folder_rows_do_not_append_slash() {
     assert_eq!(view.nodes[sub].size, 0, "文件夹不显示体积");
 }
 
-/// 文件夹视图底部留一条底栏：行区域要减掉它，底栏那一带不能映射成行。
+/// 文件夹 / 压缩包视图底部都留一条底栏：行区域要减掉它，底栏那一带不能映射成行。
 #[test]
 fn folder_view_reserves_footer_area_for_rows() {
     let content = RECT {
@@ -1199,8 +1207,10 @@ fn folder_view_reserves_footer_area_for_rows() {
         right: 800,
         bottom: 748,
     };
-    // 压缩包没有底栏：行区域就是内容区。
-    assert_eq!(rows_area(content, ListKind::Zip).bottom, content.bottom);
+    // 1.15.16：压缩包也加了底栏（显示包体/解压后大小），两条底栏同样高。
+    let zip = rows_area(content, ListKind::Zip);
+    assert_eq!(zip.bottom, content.bottom - window::list_footer_height());
+    assert!(archive_row_index(zip, 0, content.bottom - 4).is_none());
     let folder = rows_area(content, ListKind::Folder);
     assert_eq!(
         folder.bottom,
@@ -1212,6 +1222,27 @@ fn folder_view_reserves_footer_area_for_rows() {
     // 一屏行数也要少（或至少不多）——底栏吃掉的是一整行的高度。
     assert!(
         archive_rows_per_screen_for(content, ListKind::Folder)
-            <= archive_rows_per_screen_for(content, ListKind::Zip)
+            == archive_rows_per_screen_for(content, ListKind::Zip)
+    );
+}
+
+/// 压缩包底栏：条目数 + 解压后大小 + 包体大小；没条目时不出底栏。
+#[test]
+fn zip_footer_shows_unpacked_and_packed_sizes() {
+    let text = zip_footer(3, 12, 5 * 1024 * 1024, 2 * 1024 * 1024, false);
+    assert!(text.contains("3 个文件夹"), "{text}");
+    assert!(text.contains("12 个文件"), "{text}");
+    assert!(text.contains("解压后 5.0 MB"), "{text}");
+    assert!(text.contains("包体 2.0 MB"), "{text}");
+    // 包体大小读不到（0）时不画那半截，别显示"包体 0 B"。
+    let no_packed = zip_footer(1, 1, 1024, 0, false);
+    assert!(!no_packed.contains("包体"), "{no_packed}");
+    assert!(!zip_footer(1, 1, 1024, 0, true).is_empty(), "截断要带提示");
+    // 空包：不来一条"0 个文件夹，0 个文件"的空底栏。
+    assert!(archive_footer(ListKind::Zip, 0, 0, false, 0, 0).is_none());
+    assert!(
+        archive_footer(ListKind::Zip, 1, 2, false, 100, 80)
+            .is_some_and(|t| t.contains("解压后 100 B")),
+        "压缩包底栏要走 zip 分支"
     );
 }

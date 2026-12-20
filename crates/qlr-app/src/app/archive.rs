@@ -55,6 +55,13 @@ pub(crate) struct ArchiveView {
     pub(crate) selected: Option<usize>,
     /// 本层被截断过（单层条目超过 `folder::MAX_ENTRIES`），底栏要能说清"这里没显示全"。
     pub(crate) truncated: bool,
+    /// 整个视图的文件夹/文件数（压缩包 = 全树；文件夹 = 本层）。底栏显示用。
+    pub(crate) dirs: usize,
+    pub(crate) files: usize,
+    /// 解压后总大小（压缩包 = 中央目录 ui_size 之和；文件夹 = 本层字节数）。
+    pub(crate) unpacked: u64,
+    /// 包体大小（只对压缩包有意义；文件夹恒 0）。
+    pub(crate) packed: u64,
 }
 
 pub(crate) static ARCHIVE: OnceLock<Mutex<Option<ArchiveView>>> = OnceLock::new();
@@ -262,6 +269,51 @@ pub(crate) fn folder_footer(
     Some(text)
 }
 
+/// 底栏文字（压缩包视图，1.15.16）：条目数 + 解压后大小 + 包体大小。
+///
+/// 用户要求"和文件夹预览一样在下面显示大小"。压缩包没有递归扫描这个环节，
+/// 数字在打开时就从中央目录一次算好了（`parsed.uncompressed` + 磁盘上的分节字节数），
+/// 所以这里不需要"统计中…"这种中间态。
+pub(crate) fn zip_footer(
+    dirs: usize,
+    files: usize,
+    unpacked: u64,
+    packed: u64,
+    truncated: bool,
+) -> String {
+    let mut text = format!(
+        "{} 个文件夹，{} 个文件 · 解压后 {}",
+        dirs,
+        files,
+        human_size(unpacked)
+    );
+    if packed > 0 {
+        text.push_str(&format!(" · 包体 {}", human_size(packed)));
+    }
+    if truncated {
+        text.push_str(" · 条目过多，已截断");
+    }
+    text
+}
+
+/// 底栏文字总入口：按视图类型分派（文件夹走递归扫描，压缩包走中央目录）。
+pub(crate) fn archive_footer(
+    kind: ListKind,
+    dirs: usize,
+    files: usize,
+    truncated: bool,
+    unpacked: u64,
+    packed: u64,
+) -> Option<String> {
+    match kind {
+        ListKind::Folder => folder_footer(kind, dirs, files, truncated),
+        ListKind::Zip if dirs + files > 0 => {
+            Some(zip_footer(dirs, files, unpacked, packed, truncated))
+        }
+        ListKind::Zip => None,
+    }
+}
+
 pub(crate) fn is_archive(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -300,6 +352,15 @@ pub(crate) fn open_archive_view(path: &Path) -> bool {
         nodes.len()
     );
     if let Ok(mut slot) = archive_slot().lock() {
+        let mut dirs = 0usize;
+        let mut files = 0usize;
+        for node in &nodes {
+            if node.is_dir {
+                dirs += 1;
+            } else {
+                files += 1;
+            }
+        }
         *slot = Some(ArchiveView {
             path: path.to_path_buf(),
             kind: ListKind::Zip,
@@ -308,6 +369,11 @@ pub(crate) fn open_archive_view(path: &Path) -> bool {
             scroll: 0,
             selected: None,
             truncated: false,
+            dirs,
+            files,
+            unpacked: parsed.uncompressed,
+            // 包体大小取磁盘上的真实字节数（比中央目录累加更直观，也含压缩包自身的元数据开销）。
+            packed: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
         });
     }
     true
@@ -334,6 +400,15 @@ fn open_folder_view(path: &Path) -> bool {
         }
     );
     if let Ok(mut slot) = archive_slot().lock() {
+        let mut dirs = 0usize;
+        let mut files = 0usize;
+        for node in &nodes {
+            if node.is_dir {
+                dirs += 1;
+            } else {
+                files += 1;
+            }
+        }
         *slot = Some(ArchiveView {
             path: path.to_path_buf(),
             kind: ListKind::Folder,
@@ -342,6 +417,10 @@ fn open_folder_view(path: &Path) -> bool {
             scroll: 0,
             selected: None,
             truncated: listing.truncated,
+            dirs,
+            files,
+            unpacked: listing.bytes,
+            packed: 0,
         });
     }
     true
@@ -658,8 +737,9 @@ pub(crate) fn archive_row_index(content: RECT, scroll: usize, y: i32) -> Option<
 /// 底栏占的高度：只有文件夹视图有（压缩包保持老观感，0 = 没有底栏）。
 pub(crate) fn footer_height(kind: ListKind) -> i32 {
     match kind {
-        ListKind::Folder => window::list_footer_height(),
-        ListKind::Zip => 0,
+        // 1.15.16：压缩包也加一条（用户要求"压缩包预览最下方显示压缩包大小"），
+        // 两条底栏高度一致，行区域、命中测试、一屏行数三处继续共用同一个数。
+        ListKind::Folder | ListKind::Zip => window::list_footer_height(),
     }
 }
 
@@ -810,7 +890,7 @@ pub(crate) fn paint_archive(hwnd: HWND) {
     // 一次性把要用的字段拷出来、**立刻放锁**再往下走。
     // 铁律：`archive_rows()` 自己也要锁 `archive_slot`，在持有该锁时调用它 = 自锁死
     // （表现：窗口一片黑、界面卡住）。1.7.3 踩过，别再把读取塞回锁里。
-    let (title, selected, scroll, kind, local_dirs, local_files, truncated) = {
+    let (title, selected, scroll, kind, local_dirs, local_files, truncated, unpacked, packed) = {
         let Ok(slot) = archive_slot().lock() else {
             return;
         };
@@ -822,29 +902,23 @@ pub(crate) fn paint_archive(hwnd: HWND) {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        // 底栏只给文件夹视图（对齐原版 FolderViewer 的状态栏）；压缩包保持老观感。
-        let mut dirs = 0usize;
-        let mut files = 0usize;
-        for id in &view.roots {
-            if view.nodes.get(*id).is_some_and(|n| n.is_dir) {
-                dirs += 1;
-            } else {
-                files += 1;
-            }
-        }
+        // 条目数与大小在打开时就记在视图里（1.15.16）：压缩包的底栏要显示全树口径，
+        // 不能像以前那样只数第一层。
         (
             title,
             view.selected,
             view.scroll,
             view.kind,
-            dirs,
-            files,
+            view.dirs,
+            view.files,
             view.truncated,
+            view.unpacked,
+            view.packed,
         )
     };
     // 末尾这句必须**出了视图锁**再取：`folder_footer` 要锁扫描槽，别在持锁时跨模块自锁
     // （1.15.15 的 #300 就是这么踩的）。
-    let footer = folder_footer(kind, local_dirs, local_files, truncated);
+    let footer = archive_footer(kind, local_dirs, local_files, truncated, unpacked, packed);
     // 顶栏的悬停/锁状态和文本通道共用一份（1.7.3）：列表视图的顶栏也是同一套按钮。
     let hover = with_state(|s| s.hover_button).flatten();
     let pinned = with_state(|s| s.pinned).unwrap_or(false);
