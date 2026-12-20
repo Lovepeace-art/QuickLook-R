@@ -21,6 +21,8 @@ param(
     [string]$Exe = "target\release\qlrust.exe",
     [string]$OutDir = "..\_bench\multiwin",
     [string]$Fixtures = "",
+    [string]$ImageA = "",
+    [string]$ImageB = "",
     [switch]$NoGui
 )
 
@@ -204,6 +206,66 @@ if (-not (Start-Host)) {
     Check "至少两次出帧（A+B 各自渲染）" ($renderCount -ge 2) ("renders={0}" -f $renderCount)
     Check "GUI 无 panic" (-not ($full -match 'panic'))
     Check "预览进程仍在" (@(Get-Process qlrust -ErrorAction SilentlyContinue).Count -gt 0)
+
+    # ---- 4) GPU 图片层的多窗口回归（1.15.16 续五）----
+    # 1.15.13 的 GPU 图片层是全进程单例：锁住一张图片后，新驱动窗再打开一张图片，
+    # 全局 show() 会把锁定窗的 DComposition visual 拆走 -> 锁定窗黑屏。
+    # 接着上面的状态（A=docx 已锁，B=驱动窗 docx）：驱动窗换成图片 -> 再点锁 ->
+    # 新驱动窗打开另一张图片，断言被锁的图片窗仍非空白，且两个图片窗各有一个层。
+    if (-not $ImageA) {
+        $ImageA = if ($env:QLRUST_IMAGE_FIXTURES) { Join-Path $env:QLRUST_IMAGE_FIXTURES "img-photo.jpg" } else { Join-Path (Split-Path (Split-Path $root -Parent) -Parent) "qlrust-dev\compare\img-photo.jpg" }
+    }
+    if (-not $ImageB) {
+        $ImageB = if ($env:QLRUST_IMAGE_FIXTURES) { Join-Path $env:QLRUST_IMAGE_FIXTURES "img-huge.png" } else { Join-Path (Split-Path (Split-Path $root -Parent) -Parent) "qlrust-dev\compare\img-huge.png" }
+    }
+    if ((Test-Path $ImageA) -and (Test-Path $ImageB)) {
+        $hwndB = $wins | Where-Object { $_ -ne $hwndA } | Select-Object -First 1
+        $before3 = (Get-Log).Count
+        [void](Send-Req @($ImageA))
+        $deadline = (Get-Date).AddSeconds(15)
+        $imgFrame1 = $false
+        while ((Get-Date) -lt $deadline) {
+            if (((Get-Log | Select-Object -Skip $before3) -join "`n") -match 'RENDER gen=\d+ bitmap') { $imgFrame1 = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        Start-Sleep -Milliseconds 300
+        Check "驱动窗切到图片 A 并出帧（RENDER … bitmap）" $imgFrame1
+        $inkImg1 = Get-InkRatio $hwndB (Join-Path $OutDir "multiwin-img-a.png")
+        Check "图片 A 的 GPU 层出图非空白" ($inkImg1 -gt 0.02) ("ink={0:N3}" -f $inkImg1)
+
+        [void](Send-Req @('--pin'))
+        Start-Sleep -Milliseconds 500
+        $winsPin2 = @(EnumPreviews)
+        $bKept = $false
+        foreach ($h in $winsPin2) { if ($h -eq $hwndB) { $bKept = $true } }
+        Check "再次点锁：图片窗 B 仍在同一句柄（冻结）" $bKept ("windows={0}" -f $winsPin2.Count)
+
+        $before4 = (Get-Log).Count
+        [void](Send-Req @($ImageB))
+        $deadline = (Get-Date).AddSeconds(20)
+        $imgFrame2 = $false
+        while ((Get-Date) -lt $deadline) {
+            if (((Get-Log | Select-Object -Skip $before4) -join "`n") -match 'RENDER gen=\d+ bitmap') { $imgFrame2 = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        Start-Sleep -Milliseconds 500
+        Check "新驱动窗显示图片 B 并出帧（RENDER … bitmap）" $imgFrame2
+
+        $wins3 = @(EnumPreviews)
+        Check "图片场景：三个预览窗同时存在" ($wins3.Count -ge 3) ("windows={0}" -f $wins3.Count)
+        $inkLocked = Get-InkRatio $hwndB (Join-Path $OutDir "multiwin-img-locked.png")
+        Check "锁定图片窗在另一张图片的 GPU 层创建后仍非空白（原 bug 会黑屏）" ($inkLocked -gt 0.02) ("ink={0:N3}" -f $inkLocked)
+        $others = @($wins3 | Where-Object { $_ -ne $hwndA -and $_ -ne $hwndB })
+        $inkOther = if ($others.Count -ge 1) { Get-InkRatio $others[0] (Join-Path $OutDir "multiwin-img-new.png") } else { 0.0 }
+        Check "新图片窗也非空白" ($inkOther -gt 0.02) ("ink={0:N3}" -f $inkOther)
+
+        $imgLog = (Get-Log | Select-Object -Skip $before3) -join "`n"
+        $newLayers = ([regex]::Matches($imgLog, '新建 GPU 图片层')).Count
+        Check "两个图片窗各建了一层（新建 GPU 图片层 >=2）" ($newLayers -ge 2) ("new_layers={0}" -f $newLayers)
+        Check "图片锁场景后进程仍在" (@(Get-Process qlrust -ErrorAction SilentlyContinue).Count -gt 0)
+    } else {
+        Skip "图片锁定 GPU 层回归" "缺图片夹具（img-photo.jpg / img-huge.png）"
+    }
 
     [void](Send-Req @('--quit'))
 }

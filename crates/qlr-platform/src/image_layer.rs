@@ -4,6 +4,7 @@
 //! 也不再用 GDI `StretchDIBits`。画面交给 DirectComposition visual 上的 DXGI swap chain：
 //! 位图只上传一次，缩放只改 D2D `DrawBitmap` 的目标矩形，整帧原子提交，没有窗口擦除。
 
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::sync::{Mutex, OnceLock};
 
@@ -66,22 +67,33 @@ struct Layer {
 // 用 Mutex 只是给静态容器一个合法形态，绝不在别的线程碰这些接口。
 unsafe impl Send for Layer {}
 
-static LAYER: OnceLock<Mutex<Option<Layer>>> = OnceLock::new();
+// 1.12.0 的锁定/多窗口模式下，两个预览窗会同时存在。这里原来是一个全局单例
+// `Option<Layer>`——B 的 `show` 会把 A 的 DComp visual 拆走（A 黑屏），之后
+// 全局的 `set_image`/`present_*` 又把 A 的帧塞进 B 的层。现在按 HWND 每个窗口
+// 各持一份（`Layer.hwnd` 仍记自己的窗口，`client_size` 用它）。
+static LAYERS: OnceLock<Mutex<HashMap<isize, Layer>>> = OnceLock::new();
 
-fn slot() -> &'static Mutex<Option<Layer>> {
-    LAYER.get_or_init(|| Mutex::new(None))
+fn layers() -> &'static Mutex<HashMap<isize, Layer>> {
+    LAYERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 当前 preview 是否正在走无窗口 GPU 图片层。
-pub fn is_active() -> bool {
-    slot().lock().map(|g| g.is_some()).unwrap_or(false)
+fn key(hwnd: HWND) -> isize {
+    hwnd.0 as isize
 }
 
-/// 顶栏纹理是否已经有一份。没有的时候 present 出来是纯白，得让 `WM_PAINT` 补一次。
-pub fn has_chrome() -> bool {
-    slot()
+/// 这个窗口当前是否正在走无窗口 GPU 图片层。
+pub fn is_active(hwnd: HWND) -> bool {
+    layers()
         .lock()
-        .map(|g| g.as_ref().is_some_and(|l| l.chrome.is_some()))
+        .map(|g| g.contains_key(&key(hwnd)))
+        .unwrap_or(false)
+}
+
+/// 这个窗口的顶栏纹理是否已经有一份。没有的时候 present 出来是纯白，得让 `WM_PAINT` 补一次。
+pub fn has_chrome(hwnd: HWND) -> bool {
+    layers()
+        .lock()
+        .map(|g| g.get(&key(hwnd)).is_some_and(|l| l.chrome.is_some()))
         .unwrap_or(false)
 }
 
@@ -92,7 +104,8 @@ pub fn has_chrome() -> bool {
 pub fn show(hwnd: HWND, work: RECT) -> bool {
     let w = (work.right - work.left).max(1);
     let h = (work.bottom - work.top).max(1);
-    let mut g = slot().lock().unwrap();
+    let slot_key = key(hwnd);
+    let mut g = layers().lock().unwrap();
     // 同一个预览窗连着换文件：复用现有的层，只清一遍画面。
     //
     // 以前这里无条件 `*g = None` 再 `Layer::new`：重开要 `D3D11CreateDevice` +
@@ -100,7 +113,7 @@ pub fn show(hwnd: HWND, work: RECT) -> bool {
     // 在合成树上，窗口露出来的是 GDI 后备表面——里面还留着上一次视频 `PAINT_SHELL`
     // 画的顶栏 + 12px 进度条。用户报的「图片 A 切图片 B 时闪过重复进度条」就是这个
     // 空档：切视频那次没有可视化残留（视频本来就画在 GDI 上），切图片那次才露馅。
-    if let Some(layer) = g.as_mut()
+    if let Some(layer) = g.get_mut(&slot_key)
         && layer.hwnd == hwnd
     {
         // 换文件了：上一个文件的标题栏纹理不能留着（宽度缓存由调用方
@@ -112,7 +125,8 @@ pub fn show(hwnd: HWND, work: RECT) -> bool {
         qlr_core::log_debug!("image_layer", "复用 GPU 图片层（换文件不重建 D3D/DComp）");
         return true;
     }
-    *g = None;
+    // 只替换/丢弃本窗口自己的旧层，别动别的窗口（多窗口各持一份）。
+    g.remove(&slot_key);
     let started = std::time::Instant::now();
     match Layer::new(hwnd, w, h) {
         Ok(layer) => {
@@ -121,11 +135,11 @@ pub fn show(hwnd: HWND, work: RECT) -> bool {
                 "新建 GPU 图片层 {w}x{h} 耗时 {}ms",
                 started.elapsed().as_millis()
             );
-            *g = Some(layer);
+            g.insert(slot_key, layer);
             // 第一帧空画面也要提交一次，之后 set_image 才看得到。
-            let ok = clear(g.as_mut().unwrap());
+            let ok = clear(g.get_mut(&slot_key).unwrap());
             if !ok {
-                *g = None;
+                g.remove(&slot_key);
             }
             ok
         }
@@ -136,20 +150,21 @@ pub fn show(hwnd: HWND, work: RECT) -> bool {
     }
 }
 
-/// 隐藏：丢掉整层（下次 show 重新建）。调用方先 window::hide。
-pub fn hide() {
-    if let Ok(mut g) = slot().lock() {
-        *g = None;
+/// 隐藏：丢掉这个窗口的层（下次 show 重新建）。调用方先 window::hide。
+/// 绝不动别的窗口的层（1.12.0 锁定窗共存的场景）。
+pub fn hide(hwnd: HWND) {
+    if let Ok(mut g) = layers().lock() {
+        g.remove(&key(hwnd));
     }
 }
 
 /// 上传新位图（只有渲染完成回调调用）。`bgra` 是 `Canvas::Bitmap` 的 BGRA 缓冲。
-pub fn set_image(width: u32, height: u32, bgra: &[u8]) -> bool {
-    let mut g = match slot().lock() {
+pub fn set_image(hwnd: HWND, width: u32, height: u32, bgra: &[u8]) -> bool {
+    let mut g = match layers().lock() {
         Ok(g) => g,
         Err(_) => return false,
     };
-    let Some(layer) = g.as_mut() else {
+    let Some(layer) = g.get_mut(&key(hwnd)) else {
         return false;
     };
     match layer.upload(width, height, bgra) {
@@ -164,12 +179,12 @@ pub fn set_image(width: u32, height: u32, bgra: &[u8]) -> bool {
 /// 上传顶栏的 BGRA 位图（由 `window::chrome_to_bgra` 离屏 GDI 画好）。
 /// DComp visual 在 HWND 的 GDI 内容之上，普通 `paint_chrome_strip` 会被它盖住；
 /// 所以 GPU 图片模式把顶栏也当纹理，和当前帧在同一次 D2D 提交里画。
-pub fn set_chrome(width: u32, height: u32, bgra: &[u8]) -> bool {
-    let mut g = match slot().lock() {
+pub fn set_chrome(hwnd: HWND, width: u32, height: u32, bgra: &[u8]) -> bool {
+    let mut g = match layers().lock() {
         Ok(g) => g,
         Err(_) => return false,
     };
-    let Some(layer) = g.as_mut() else {
+    let Some(layer) = g.get_mut(&key(hwnd)) else {
         return false;
     };
     match layer.upload_chrome(width, height, bgra) {
@@ -182,12 +197,12 @@ pub fn set_chrome(width: u32, height: u32, bgra: &[u8]) -> bool {
 }
 
 /// 顶栏收起（自动隐藏）时把旧的顶栏纹理丢掉，避免它残留在画面上。
-pub fn clear_chrome() -> bool {
-    let mut g = match slot().lock() {
+pub fn clear_chrome(hwnd: HWND) -> bool {
+    let mut g = match layers().lock() {
         Ok(g) => g,
         Err(_) => return false,
     };
-    let Some(layer) = g.as_mut() else {
+    let Some(layer) = g.get_mut(&key(hwnd)) else {
         return false;
     };
     layer.chrome = None;
@@ -201,8 +216,8 @@ pub fn clear_chrome() -> bool {
 /// 视口每次现读客户区（不再由调用方 `set_view` 同步）：窗口刚被 `SetWindowPos` 改过的
 /// 这一拍就按新几何上屏。缓存视口会晚一帧——窗口先变大、内容后到，新长出来的那条
 /// 就是上一帧的黑底，用户看到"放大时露出黑色/半截"（1.15.19 修）。
-pub fn present(zoom: f32, base_w: u32, base_h: u32, top_inset: i32) -> bool {
-    present_offset(zoom, base_w, base_h, top_inset, 0, 0)
+pub fn present(hwnd: HWND, zoom: f32, base_w: u32, base_h: u32, top_inset: i32) -> bool {
+    present_offset(hwnd, zoom, base_w, base_h, top_inset, 0, 0)
 }
 
 /// 同 [`present`]，另外把图从居中位置平移 `(dx, dy)` 像素。
@@ -210,6 +225,7 @@ pub fn present(zoom: f32, base_w: u32, base_h: u32, top_inset: i32) -> bool {
 /// 1.15.16 起缩放时窗口不变大，放大后的图会超出视口——方向键 `pan_by` 改的就是
 /// 这里的偏移。偏移由调用方夹在 `[-(dw-vw)/2, (dw-vw)/2]`（y 同理，扣顶栏）。
 pub fn present_offset(
+    hwnd: HWND,
     zoom: f32,
     base_w: u32,
     base_h: u32,
@@ -217,11 +233,11 @@ pub fn present_offset(
     dx: i32,
     dy: i32,
 ) -> bool {
-    let mut g = match slot().lock() {
+    let mut g = match layers().lock() {
         Ok(g) => g,
         Err(_) => return false,
     };
-    let Some(layer) = g.as_mut() else {
+    let Some(layer) = g.get_mut(&key(hwnd)) else {
         return false;
     };
     let view = layer.client_size();
@@ -233,7 +249,10 @@ pub fn present_offset(
 /// 用途：缩放时先按"目标视口"把整帧铺好、再 `SetWindowPos`（见 `set_zoom_to`）。
 /// 顺序反过来会有一拍空档：窗口已经变大、DComp visual 还只有旧尺寸，多出来的那条
 /// 就是窗口底色（白）——用户看到"缩放过程中顶栏下面/右边有白边闪过"。
+// hwnd 是为多窗口隔离新增的入口参数，其余形状沿用 `Layer::present_at`。
+#[allow(clippy::too_many_arguments)]
 pub fn present_at(
+    hwnd: HWND,
     view: (i32, i32),
     zoom: f32,
     base_w: u32,
@@ -242,11 +261,11 @@ pub fn present_at(
     dx: i32,
     dy: i32,
 ) -> bool {
-    let mut g = match slot().lock() {
+    let mut g = match layers().lock() {
         Ok(g) => g,
         Err(_) => return false,
     };
-    let Some(layer) = g.as_mut() else {
+    let Some(layer) = g.get_mut(&key(hwnd)) else {
         return false;
     };
     layer.present_at(view, zoom, base_w, base_h, top_inset, dx, dy)

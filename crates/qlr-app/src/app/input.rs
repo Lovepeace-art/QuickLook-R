@@ -109,7 +109,7 @@ pub(crate) fn set_zoom_to(new: f32, old: f32, render: bool) {
     textsel::clear();
     // 有开窗基准尺寸：窗口跟着缩放走（1.0.2），位图按"基准 × zoom"渲染。
     // 窗口塞不进工作区时会被夹住，此时位图比窗口大 → 用户可以平移看局部。
-    let gpu = qlr_platform::image_layer::is_active() && base.is_some();
+    let gpu = qlr_platform::image_layer::is_active(preview.raw()) && base.is_some();
     let (width, height) = match base {
         Some((bw, bh)) => {
             // 渲染尺寸（位图像素）= `base × zoom`，**不被窗口上限影响**：窗口最多铺满工作区，
@@ -135,6 +135,7 @@ pub(crate) fn set_zoom_to(new: f32, old: f32, render: bool) {
                 // visual 还只有旧尺寸，多出来那条露的是窗口底色（白）。`Present(0)` 只是
                 // 不等垂直同步，挡不住这一拍。
                 let _ = qlr_platform::image_layer::present_at(
+                    preview.raw(),
                     (win_w.max(1), win_h.max(1)),
                     new,
                     bw,
@@ -146,7 +147,7 @@ pub(crate) fn set_zoom_to(new: f32, old: f32, render: bool) {
                 window::resize_around_center(preview.raw(), win_w.max(1), win_h.max(1));
                 // 窗口可能被工作区夹过（`clamp_into` 只挪不缩，但几何仍以实际为准），
                 // 改完再按真客户区补一帧，保证这一拍就是最终像素。
-                let _ = qlr_platform::image_layer::present(new, bw, bh, reserve);
+                let _ = qlr_platform::image_layer::present(preview.raw(), new, bw, bh, reserve);
                 // 顶栏纹理宽度跟着客户区走：不重建就只能横向拉伸，按钮图标会变形
                 // （用户报「缩放后顶栏按钮全变形」）。`force=false` → 宽度没变就不重画。
                 super::chrome::gpu_chrome_present(preview.raw(), false);
@@ -1034,7 +1035,7 @@ pub(crate) fn wheel_zoom(notches: isize) {
     // `Present(0)` 提交整帧，终点尺寸的清晰帧由渲染线程预渲染好一路跟着补间走。
     if with_state(|s| s.config.zoom_animation).unwrap_or(false)
         && current_kind() == Some(format::Kind::Image)
-        && qlr_platform::image_layer::is_active()
+        && preview_raw().is_some_and(qlr_platform::image_layer::is_active)
     {
         let mut target = with_state(|s| s.zoom).unwrap_or(1.0);
         for _ in 0..notches.abs() {
@@ -1865,7 +1866,7 @@ pub(crate) fn pan_by(dx: i32, dy: i32) {
     let (cw, ch) = ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1));
     // 每一步挪 1/12 屏，和缩放倍数无关（用户按的是"屏"的直觉，不是像素）。
     let (step_x, step_y) = ((cw / 12).max(8), (ch / 12).max(8));
-    if qlr_platform::image_layer::is_active() {
+    if qlr_platform::image_layer::is_active(preview.raw()) {
         // 1.15.16：GPU 图片缩放时窗口不变大，`present_offset` 的偏移是**相对居中**的：
         // 0 = 居中，±(放大后的图 − 视口)/2 = 贴两边。旧的 0..bw−cw 语义只适合 GDI 的
         // “从左上角裁”，这里要允许向上/向左移。

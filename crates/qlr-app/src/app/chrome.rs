@@ -990,17 +990,34 @@ pub(crate) fn update_hover(hwnd: HWND, lparam: LPARAM) -> bool {
 
 // ---------------------------------------------------------------- 压缩包列表视图（1.7.3）
 
-/// 顶栏纹理上一次重建时的客户区宽度（0 = 还没建过）。
+/// 顶栏纹理上一次重建时的客户区宽度（0 = 还没建过），按预览窗分开缓存。
 ///
 /// 顶栏纹理是**离屏位图**，宽度必须等于当前客户区宽；否则 `image_layer` 只能横向拉伸
 /// 贴上去，按钮图标就变形（用户报「缩放后顶栏按钮全变形」）。缩放每一档都重建一次太
 /// 贵（GDI 画一条 + D2D 上传一张），所以宽度没变就只重新提交、不重画。
-static LAST_CHROME_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static LAST_CHROME_W: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<isize, i32>>> =
+    std::sync::OnceLock::new();
+
+fn last_chrome_w() -> &'static std::sync::Mutex<std::collections::HashMap<isize, i32>> {
+    LAST_CHROME_W.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn chrome_width_key(hwnd: HWND) -> isize {
+    hwnd.0 as isize
+}
+
+fn remember_chrome_w(hwnd: HWND, w: i32) {
+    if let Ok(mut g) = last_chrome_w().lock() {
+        g.insert(chrome_width_key(hwnd), w);
+    }
+}
 
 /// GPU 层被拆掉（关预览 / 换文件重建）时作废宽度缓存：下一帧必须重画顶栏，
 /// 否则新文件标题会沿用上一张纹理。
-pub(crate) fn forget_gpu_chrome() {
-    LAST_CHROME_W.store(0, std::sync::atomic::Ordering::Relaxed);
+pub(crate) fn forget_gpu_chrome(hwnd: HWND) {
+    if let Ok(mut g) = last_chrome_w().lock() {
+        g.remove(&chrome_width_key(hwnd));
+    }
 }
 
 /// 按当前状态重建顶栏纹理（`force` 或客户区宽度变了才重画），再和当前内容帧一起提交。
@@ -1012,7 +1029,12 @@ pub(crate) fn forget_gpu_chrome() {
 pub(crate) fn gpu_chrome_present(hwnd: HWND, force: bool) {
     let rc = window::client_rect(hwnd);
     let cw = (rc.right - rc.left).max(0);
-    let stale_width = LAST_CHROME_W.load(std::sync::atomic::Ordering::Relaxed) != cw;
+    let last_w = last_chrome_w()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&chrome_width_key(hwnd)).copied())
+        .unwrap_or(0);
+    let stale_width = last_w != cw;
     if force || (stale_width && cw > 0) {
         let title = file_title();
         let (page_now, page_total, editing) =
@@ -1043,14 +1065,14 @@ pub(crate) fn gpu_chrome_present(hwnd: HWND, force: bool) {
             overlay: chrome_overlay(),
         };
         if chrome.compact {
-            let _ = qlr_platform::image_layer::clear_chrome();
-            LAST_CHROME_W.store(cw, std::sync::atomic::Ordering::Relaxed);
+            let _ = qlr_platform::image_layer::clear_chrome(hwnd);
+            remember_chrome_w(hwnd, cw);
         } else if let Some((w, h, bgra)) = window::chrome_to_bgra(hwnd, &chrome) {
-            if qlr_platform::image_layer::set_chrome(w, h, &bgra) {
-                LAST_CHROME_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
+            if qlr_platform::image_layer::set_chrome(hwnd, w, h, &bgra) {
+                remember_chrome_w(hwnd, w as i32);
             }
         } else {
-            let _ = qlr_platform::image_layer::clear_chrome();
+            let _ = qlr_platform::image_layer::clear_chrome(hwnd);
         }
     }
     if let Some((bw, bh)) = with_state(|s| s.base).unwrap_or(None) {
@@ -1058,7 +1080,7 @@ pub(crate) fn gpu_chrome_present(hwnd: HWND, force: bool) {
         let zoom = with_state(|s| s.zoom).unwrap_or(1.0);
         let pan = with_state(|s| s.pan).unwrap_or((0, 0));
         let inset = chrome_inset();
-        let _ = qlr_platform::image_layer::present_offset(zoom, bw, bh, inset, pan.0, pan.1);
+        let _ = qlr_platform::image_layer::present_offset(hwnd, zoom, bw, bh, inset, pan.0, pan.1);
     }
 }
 
@@ -1067,7 +1089,7 @@ pub(crate) fn repaint(hwnd: HWND) {
     // 但 DComp visual 在 HWND 的 GDI 内容之上：普通 paint_chrome_strip 会被它整条盖住
     // （用户反馈「顶栏按钮看不到但能点」）。这里把顶栏也画成一张离屏 BGRA 位图，
     // 交给 image_layer 和当前帧同一次 D2D 提交；GDI 的 WM_PAINT 只负责把无效区吃掉。
-    if qlr_platform::image_layer::is_active() {
+    if qlr_platform::image_layer::is_active(hwnd) {
         gpu_chrome_present(hwnd, true);
         window::clear_paint(hwnd);
         return;

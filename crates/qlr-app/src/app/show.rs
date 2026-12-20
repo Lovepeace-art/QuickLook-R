@@ -521,8 +521,8 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
         .unwrap_or(format::Kind::Unsupported);
     // 1.15.13 test：上一张静态位图的 GPU 层不能留在下一张非静态位图下面。
     if !uses_gpu_bitmap_layer(kind) {
-        qlr_platform::image_layer::hide();
-        super::chrome::forget_gpu_chrome();
+        qlr_platform::image_layer::hide(preview_hwnd.raw());
+        super::chrome::forget_gpu_chrome(preview_hwnd.raw());
     }
     // 视频浮层只认"预览窗句柄"：同一个窗口连着换文件时复用（重建要重开 D3D11 设备），
     // 换成非视频再放掉。**注意**：图片走 GPU 位图层时上面那个分支会被跳过，所以这两条
@@ -718,14 +718,14 @@ pub(crate) fn show_preview(path: Option<PathBuf>) {
             // 视觉不在合成树上，窗口露出来的是 GDI 后备表面——从视频切过来时那上面还
             // 是视频画的顶栏 + 12px 进度条（用户报「切图片时又冒出重复进度条」）。
             // 先把表面刷成底色：闪也只会闪一下白，跟普通窗口一致。
-            if !qlr_platform::image_layer::is_active() {
+            if !qlr_platform::image_layer::is_active(preview_hwnd.raw()) {
                 window::blank_surface(preview_hwnd.raw());
             }
             qlr_platform::image_layer::show(preview_hwnd.raw(), work)
         }
     {
         // 复用层时上一个文件的标题纹理已被丢掉：作废宽度缓存，逼下一帧按新标题重建。
-        super::chrome::forget_gpu_chrome();
+        super::chrome::forget_gpu_chrome(preview_hwnd.raw());
         clear_archive_view();
         drop_stale_shell_preview();
         stop_audio();
@@ -1204,10 +1204,12 @@ pub(crate) fn place_at(rect: &mut RECT, wanted: Option<(i32, i32)>, work: RECT) 
 
 pub(crate) fn hide_preview() {
     // 1.15.13 test：无窗口图片层在同一个 HWND 上，窗口隐藏前把 visual 一起放下。
-    qlr_platform::image_layer::hide();
+    if let Some(hwnd) = preview_raw() {
+        qlr_platform::image_layer::hide(hwnd);
+        super::chrome::forget_gpu_chrome(hwnd);
+    }
     // 视频浮层同理：目标绑在预览窗句柄上，窗口要没了就先放掉。
     super::video_strip::hide();
-    super::chrome::forget_gpu_chrome();
     // 压缩包视图只在"当前这次预览"里有效（1.7.3）：收起就放掉，几千条目的树不该常驻。
     clear_archive_view();
     // 音频（1.7.9）：收起必须停声。`AudioPlayer` 的 drop 会 `MCI_CLOSE`，

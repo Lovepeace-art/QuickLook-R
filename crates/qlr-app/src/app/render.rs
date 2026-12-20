@@ -769,15 +769,22 @@ pub(crate) fn on_render_done() {
             // 1.15.13 test：GPU 图片层吃的是渲染完成的 BGRA；上传一次，之后缩放只改显示矩形。
             // 1.15.19：上传完直接提交一帧（顶栏纹理已经在的话），省掉紧跟其后那次
             // `WM_PAINT → chrome::repaint → present`（同一帧画两遍，还多一次 GDI 画顶栏）。
-            if qlr_platform::image_layer::is_active()
+            let gpu_hwnd = preview.raw();
+            if qlr_platform::image_layer::is_active(gpu_hwnd)
                 && let Canvas::Bitmap(bitmap) = canvas.as_ref()
-                && qlr_platform::image_layer::set_image(bitmap.width, bitmap.height, &bitmap.bgra)
-                && qlr_platform::image_layer::has_chrome()
+                && qlr_platform::image_layer::set_image(
+                    gpu_hwnd,
+                    bitmap.width,
+                    bitmap.height,
+                    &bitmap.bgra,
+                )
+                && qlr_platform::image_layer::has_chrome(gpu_hwnd)
             {
                 let (zoom, base, pan) =
                     with_state(|s| (s.zoom, s.base, s.pan)).unwrap_or((1.0, None, (0, 0)));
                 if let Some((bw, bh)) = base {
                     gpu_shown = qlr_platform::image_layer::present_offset(
+                        gpu_hwnd,
                         zoom,
                         bw,
                         bh,
