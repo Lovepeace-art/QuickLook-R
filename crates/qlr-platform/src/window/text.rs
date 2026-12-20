@@ -406,13 +406,10 @@ impl Drop for FontSet {
     }
 }
 
-/// 丢掉本线程的字体缓存。**这是 `dpi::set_change_hook` 的回调**：DPI 一变就调，
-/// 下次绘制按新字号重建。
-pub fn fonts_invalidate() {
-    // 正常情况下一个窗口生命周期里只会调 1–2 次（跨屏拖动、改缩放）。
-    // 如果在同一次预览里反复看到这行，说明线程 DPI 在**来回跳**——那是设计问题，
-    // 不是正常路径（每跳一次就要重建 14 个 HFONT，绘制会明显变慢）。
-    qlr_core::log_debug!("window", "字体缓存失效（DPI 变化）");
+/// 丢掉本线程的全部字体缓存（text 两种 + docx + pptx）——收起预览时也要放。
+///
+/// HFONT 是 GDI 对象：不删不但句柄计数（GDI/USER）不回落，字号也按旧 DPI 算。
+pub fn clear_font_caches() {
     FONTS.with(|cell| cell.borrow_mut().clear());
     clear_rich_fonts();
     // docx 有自己的"按文件字号"字体缓存（见 `window::docx`），DPI 变了同样要丢，
@@ -420,6 +417,16 @@ pub fn fonts_invalidate() {
     super::docx::clear_font_cache();
     // pptx 同理（见 `window::pptx`），DPI 变化也要丢。
     super::pptx::clear_font_cache();
+}
+
+/// 丢掉本线程的字体缓存。**这是 `dpi::set_change_hook` 的回调**：DPI 一变就调，
+/// 下次绘制按新字号重建。
+pub fn fonts_invalidate() {
+    // 正常情况下一个窗口生命周期里只会调 1–2 次（跨屏拖动、改缩放）。
+    // 如果在同一次预览里反复看到这行，说明线程 DPI 在**来回跳**——那是设计问题，
+    // 不是正常路径（每跳一次就要重建 14 个 HFONT，绘制会明显变慢）。
+    qlr_core::log_debug!("window", "字体缓存失效（DPI 变化）");
+    clear_font_caches();
 }
 
 /// 装上"DPI 变了 → 重建字体"的钩子。宿主启动时调一次即可。

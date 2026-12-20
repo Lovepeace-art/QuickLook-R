@@ -233,6 +233,11 @@ pub(crate) fn ui_tick() -> &'static Mutex<Instant> {
 }
 
 pub(crate) fn on_follow_timer() {
+    // 1.15.17：上一帧缓存的滑动 TTL 清扫。放在最前面——窗口收着时这里也会每 400ms 转。
+    let expired = expire_last_frames(Instant::now());
+    if expired > 0 {
+        log_info!(SCOPE, "LASTFRAME 过期丢弃 {expired} 帧");
+    }
     if let Ok(mut last) = ui_tick().lock() {
         let gap = last.elapsed().as_millis();
         if gap > 700 {
@@ -1266,6 +1271,19 @@ pub(crate) fn hide_preview() {
     // §6-7：收起后不再需要整窗离屏缓冲，主动释放，避免藏起来仍占一块位图。
     window::drop_paint_buffer();
     window::drop_dbuf_buffer();
+    // 1.15.17 收起就放：Office 三类的整窗离屏缓冲、四份字体缓存、PDF 的两级缓存
+    // （页缓存 / 源图缓存 / 文档槽）与表格自适应结果，都不是「重开同文件秒开」的一部分
+    // （那部分是 LAST_FRAMES，按 TTL 单独过期）。不放进 reset_for_hide：那些是
+    // 平台层的 GDI 对象/静态缓存，不属于 State。
+    window::drop_docx_buffer();
+    window::drop_pptx_buffer();
+    window::drop_sheet_buffer();
+    window::clear_font_caches();
+    pagecache::clear();
+    qlr_render::source_cache::clear();
+    qlr_render::pdf::drop_document_slot();
+    clear_sheet_fit_cache();
+    drop_content();
     // GDI/USER 计数：现场报障「每预览一个文件 GDI +1 且收起不释放」，这两行是二分的地基。
     // 正常应该每次回到同一个值；连续 10 次稳定 +1 就是泄漏。
     let (gdi, user) = window::gui_resources();

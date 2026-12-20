@@ -96,6 +96,16 @@ fn cache() -> &'static Mutex<Cache> {
     })
 }
 
+/// 清空整张源图缓存（预览收起时调用）。
+///
+/// 条目里的 `_permit` 随 `Entry` 一并 drop，预算额度会自动归还。
+pub fn clear() {
+    if let Ok(mut c) = cache().lock() {
+        c.entries.clear();
+        c.bytes = 0;
+    }
+}
+
 /// 文件的 (修改时间, 长度)；读不到就没有身份，也就不缓存。
 fn identity(path: &Path) -> Option<(SystemTime, u64)> {
     let md = std::fs::metadata(path).ok()?;

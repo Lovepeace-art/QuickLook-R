@@ -496,6 +496,13 @@ fn release_sheet_buffer(buf: Option<SheetBuffer>) {
     }
 }
 
+/// 收起预览时丢掉复用的整窗离屏缓冲（同 `text.rs::drop_paint_buffer`）。
+pub fn drop_sheet_buffer() {
+    SHEET_BUFFER.with(|slot| {
+        let _ = slot.borrow_mut().take();
+    });
+}
+
 // ---------------------------------------------------------------------------
 // 异常数据检查（每张表只做一次）
 // ---------------------------------------------------------------------------

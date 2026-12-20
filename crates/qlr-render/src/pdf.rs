@@ -398,6 +398,22 @@ fn with_document<T>(
     f(api, raw, pages)
 }
 
+/// 放掉 PDF 文档槽（预览收起时调用），把整份文件与 pdfium 的解析结构还回去。
+///
+/// 只清理已经加载过 pdfium 的进程（没加载过就别为了清理去加载它）。
+/// 锁序与 [`with_document`] 相同：先 `api()` 的锁，再文档槽的锁。
+pub fn drop_document_slot() {
+    let Some(Ok(api)) = API.get() else {
+        return;
+    };
+    let Ok(_api_guard) = api.lock() else {
+        return;
+    };
+    if let Ok(mut held) = slot().lock() {
+        *held = None;
+    }
+}
+
 struct PageHandle<'a> {
     api: &'a Api,
     raw: *mut c_void,

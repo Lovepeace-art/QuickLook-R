@@ -868,12 +868,38 @@ pub(crate) const LAST_FRAME_CAP: usize = 3;
 ///   `len() > 1` 仍然保留最近 1 帧——"同一文件重开秒开"这条最大收益不能整条扔掉。
 pub(crate) const LAST_FRAME_MAX_BYTES: usize = 24 * 1024 * 1024;
 
+/// 上一帧缓存默认的滑动过期时间：从**最后一次使用**起算 3 分钟。
+///
+/// 「同一文件重开秒开」的收益不能无限常驻——用户上一次预览早过去了，那几 MB
+/// 还挂着的唯一作用就是等人回来重开。TTL 内命中就刷新时间；过了就悄悄丢掉。
+pub(crate) const LAST_FRAME_TTL: Duration = Duration::from_secs(3 * 60);
+
+/// 测试/排障用的 TTL 覆盖（毫秒）；不设就用 [`LAST_FRAME_TTL`]。
+pub(crate) const LAST_FRAME_TTL_ENV: &str = "QLRUST_LAST_FRAME_TTL_MS";
+
+/// 上一帧缓存里的一帧：key + 画面 + 最后一次使用时刻（滑动 TTL 用）。
+pub(crate) struct LastFrameEntry {
+    pub(crate) key: FrameKey,
+    pub(crate) canvas: Arc<Canvas>,
+    pub(crate) last_used: Instant,
+}
+
 /// 上一帧们的 LRU：头是最久没用到，尾是刚用过。
-pub(crate) type LastFrames = std::collections::VecDeque<(FrameKey, Arc<Canvas>)>;
+pub(crate) type LastFrames = std::collections::VecDeque<LastFrameEntry>;
 pub(crate) static LAST_FRAMES: OnceLock<Mutex<LastFrames>> = OnceLock::new();
 
 pub(crate) fn last_frame_slot() -> &'static Mutex<LastFrames> {
     LAST_FRAMES.get_or_init(|| Mutex::new(std::collections::VecDeque::new()))
+}
+
+/// 上一帧缓存的 TTL（默认 3 分钟；`QLRUST_LAST_FRAME_TTL_MS` 可临时覆盖）。
+pub(crate) fn last_frame_ttl() -> Duration {
+    std::env::var(LAST_FRAME_TTL_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(LAST_FRAME_TTL)
 }
 
 /// 取文件戳（mtime 秒 + 字节数）。拿不到就是 (0, 0)，此时缓存按"永不过期"处理。
@@ -926,10 +952,13 @@ pub(crate) fn frame_key(
 /// 上一帧还在吗（且就是这个 key）？命中就把整帧交出去，调用方直接上屏、不用再渲染。
 pub(crate) fn take_last_frame(key: &FrameKey) -> Option<Arc<Canvas>> {
     let mut guard = last_frame_slot().lock().ok()?;
-    let pos = guard.iter().position(|(stored, _)| stored == key)?;
+    let now = Instant::now();
+    expire_last_frames_locked(&mut guard, now, last_frame_ttl());
+    let pos = guard.iter().position(|entry| &entry.key == key)?;
     // 命中就挪到队尾（最近使用），这样"在 A/B 之间来回看"不会把 A 挤掉。
-    let entry = guard.remove(pos)?;
-    let canvas = entry.1.clone();
+    let mut entry = guard.remove(pos)?;
+    entry.last_used = now;
+    let canvas = entry.canvas.clone();
     guard.push_back(entry);
     Some(canvas)
 }
@@ -938,11 +967,17 @@ pub(crate) fn remember_last_frame(key: FrameKey, canvas: Arc<Canvas>) {
     let Ok(mut guard) = last_frame_slot().lock() else {
         return;
     };
+    let now = Instant::now();
+    expire_last_frames_locked(&mut guard, now, last_frame_ttl());
     // 同一个 key 再来一次就替换（内容以新的为准），并挪到队尾。
-    if let Some(pos) = guard.iter().position(|(stored, _)| stored == &key) {
+    if let Some(pos) = guard.iter().position(|entry| entry.key == key) {
         guard.remove(pos);
     }
-    guard.push_back((key, canvas));
+    guard.push_back(LastFrameEntry {
+        key,
+        canvas,
+        last_used: now,
+    });
     trim_last_frames(&mut guard);
 }
 
@@ -978,13 +1013,32 @@ pub(crate) fn trim_last_frames(frames: &mut LastFrames) {
     while frames.len() > LAST_FRAME_CAP {
         frames.pop_front();
     }
-    let mut total: usize = frames.iter().map(|(_, canvas)| canvas_bytes(canvas)).sum();
+    let mut total: usize = frames.iter().map(|entry| canvas_bytes(&entry.canvas)).sum();
     while total > LAST_FRAME_MAX_BYTES && frames.len() > 1 {
-        let Some((_, evicted)) = frames.pop_front() else {
+        let Some(evicted) = frames.pop_front() else {
             break;
         };
-        total = total.saturating_sub(canvas_bytes(&evicted));
+        total = total.saturating_sub(canvas_bytes(&evicted.canvas));
     }
+}
+
+/// 丢掉 `now - last_used >= ttl` 的上一帧；返回丢了几帧（调用方已持锁）。
+pub(crate) fn expire_last_frames_locked(
+    frames: &mut LastFrames,
+    now: Instant,
+    ttl: Duration,
+) -> usize {
+    let before = frames.len();
+    frames.retain(|entry| now.saturating_duration_since(entry.last_used) < ttl);
+    before - frames.len()
+}
+
+/// 给 400ms 的 `on_follow_timer` 调：把过期的上一帧都丢出去。
+pub(crate) fn expire_last_frames(now: Instant) -> usize {
+    let Ok(mut guard) = last_frame_slot().lock() else {
+        return 0;
+    };
+    expire_last_frames_locked(&mut guard, now, last_frame_ttl())
 }
 
 /// 只有超过这个像素数的图片才给"两段式首帧"（与 `source_cache::CACHE_MAX_PIXELS` 对齐）。
@@ -1129,6 +1183,13 @@ const SHEET_FIT_CACHE_CAP: usize = 8;
 
 fn sheet_fit_cache() -> &'static Mutex<std::collections::VecDeque<FitEntry>> {
     SHEET_FIT_CACHE.get_or_init(|| Mutex::new(std::collections::VecDeque::new()))
+}
+
+/// 收起预览时丢掉表格自适应结果缓存（大表的 `FitEntry` 有几千个二元组）。
+pub(crate) fn clear_sheet_fit_cache() {
+    if let Ok(mut guard) = sheet_fit_cache().lock() {
+        guard.clear();
+    }
 }
 
 fn fnv1a(h: &mut u64, bytes: &[u8]) {

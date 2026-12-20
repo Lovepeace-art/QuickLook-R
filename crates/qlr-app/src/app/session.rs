@@ -1033,6 +1033,17 @@ pub(crate) fn get_content() -> Option<Arc<Canvas>> {
     resolve().and_then(|session| session.content.lock().ok().and_then(|guard| guard.clone()))
 }
 
+/// 收起预览时放下当前内容帧：只清 `content` 这一个槽，不走 `set_content` 的换内容重活。
+///
+/// `LAST_FRAMES` 还留着的帧是另一份引用，由 TTL 管；这里放掉的只是「当前显示」这份。
+pub(crate) fn drop_content() {
+    if let Some(session) = resolve()
+        && let Ok(mut guard) = session.content.lock()
+    {
+        *guard = None;
+    }
+}
+
 /// 当前内容是不是**连续纵向滚动**视图（vs 整页翻转）。
 ///
 /// docx/pptx 恒为 flow；PDF（#1）在多页、未缩放、非缩放预览时也按 flow 处理。

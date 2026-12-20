@@ -1021,6 +1021,14 @@ fn fake_key(n: usize) -> FrameKey {
     }
 }
 
+fn frame_entry(i: usize, mb: usize) -> LastFrameEntry {
+    LastFrameEntry {
+        key: fake_key(i),
+        canvas: fake_frame(mb, i as u8),
+        last_used: Instant::now(),
+    }
+}
+
 /// 1.8.3：上一帧缓存同时受"帧数 ≤ 3"和"总字节 ≤ 24 MB"两条上限约束，
 /// 且单帧就超预算时仍保留最近 1 帧（"同一文件重开秒开"这条收益不能被限额吃掉）。
 #[test]
@@ -1028,36 +1036,65 @@ fn last_frame_cache_respects_byte_budget() {
     // 3 帧 × 10 MB = 30 MB > 24 MB → 只能留 2 帧，且被淘汰的必须是最旧那帧。
     let mut frames: LastFrames = std::collections::VecDeque::new();
     for i in 0..3 {
-        frames.push_back((fake_key(i), fake_frame(10, i as u8)));
+        frames.push_back(frame_entry(i, 10));
     }
     trim_last_frames(&mut frames);
     assert_eq!(frames.len(), 2, "24 MB 预算下 10 MB 的帧最多留 2 帧");
     assert_eq!(
-        frames.back().expect("至少要留一帧").0.path,
+        frames.back().expect("至少要留一帧").key.path,
         PathBuf::from("f2.png"),
         "最新的那帧不许被淘汰"
     );
 
     // 单帧 30 MB 已超预算：留 1 帧；再来一帧 30 MB 时淘汰旧的，仍留 1 帧。
     let mut frames: LastFrames = std::collections::VecDeque::new();
-    frames.push_back((fake_key(0), fake_frame(30, 0)));
+    frames.push_back(frame_entry(0, 30));
     trim_last_frames(&mut frames);
     assert_eq!(frames.len(), 1, "单帧超预算也要保住最近 1 帧");
-    frames.push_back((fake_key(1), fake_frame(30, 1)));
+    frames.push_back(frame_entry(1, 30));
     trim_last_frames(&mut frames);
     assert_eq!(frames.len(), 1);
     assert_eq!(
-        frames.back().expect("至少要留一帧").0.path,
+        frames.back().expect("至少要留一帧").key.path,
         PathBuf::from("f1.png")
     );
 
     // 小帧照旧受"最多 3 帧"约束（1 MB × 5 → 3）。
     let mut frames: LastFrames = std::collections::VecDeque::new();
     for i in 0..5 {
-        frames.push_back((fake_key(i), fake_frame(1, i as u8)));
+        frames.push_back(frame_entry(i, 1));
     }
     trim_last_frames(&mut frames);
     assert_eq!(frames.len(), LAST_FRAME_CAP);
+}
+
+/// 1.15.17：上一帧的滑动 TTL 是 3 分钟——最后一次使用起算；到点就整帧丢掉。
+#[test]
+fn last_frame_ttl_is_three_minutes_sliding() {
+    let now = Instant::now();
+    let mut frames: LastFrames = std::collections::VecDeque::new();
+    frames.push_back(LastFrameEntry {
+        key: fake_key(0),
+        canvas: fake_frame(1, 0),
+        last_used: now,
+    });
+    assert_eq!(LAST_FRAME_TTL, Duration::from_secs(180));
+    // 差 1 秒到期：还在。
+    assert_eq!(
+        expire_last_frames_locked(&mut frames, now + Duration::from_secs(179), LAST_FRAME_TTL),
+        0
+    );
+    // 命中就刷新到 now+120s（模拟滑动）：now+299s 时还没到期，now+300s 时到期。
+    frames[0].last_used = now + Duration::from_secs(120);
+    assert_eq!(
+        expire_last_frames_locked(&mut frames, now + Duration::from_secs(299), LAST_FRAME_TTL),
+        0
+    );
+    assert_eq!(
+        expire_last_frames_locked(&mut frames, now + Duration::from_secs(300), LAST_FRAME_TTL),
+        1
+    );
+    assert!(frames.is_empty());
 }
 
 /// 视频帧在 `State` 里存 `Arc<Frame>`（结构评审 §7-1）：锁内只加引用计数，
