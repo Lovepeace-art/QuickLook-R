@@ -59,6 +59,13 @@ pub(crate) const CHROME_HOVER_MS: u32 = 100;
 /// "别让用户在 Settings 里刚关掉置顶又被拉回来"的折中。
 pub(crate) const TIMER_RETOPMOST: usize = 0x7C;
 pub(crate) const RETOPMOST_DELAY_MS: u32 = 300;
+/// 打开外部程序后的**第二次**补置顶（1.15.17）。
+///
+/// 外部程序落地时间差得远：Explorer 几乎立刻，照片/Electron 类要 1 s 以上才抢到前台，
+/// 300 ms 那一枪经常补早（补完它才上来）。所以再来一次 1.5 s 的，成本只是一次
+/// `SetWindowPos`，用户看不见；关掉置顶的人两条都会被 `wanted` 判断挡回去。
+pub(crate) const TIMER_RETOPMOST_LATE: usize = 0x7F;
+pub(crate) const RETOPMOST_LATE_MS: u32 = 1500;
 /// 表格 Ctrl+C 轮询定时器（1.9.4）。
 ///
 /// 为什么不靠全局键盘钩子：预览窗是 `WS_EX_NOACTIVATE`，前台永远不是我们，

@@ -737,6 +737,28 @@ pub(crate) fn on_settings_saved() {
     log_info!(SCOPE, "配置已热更新：{}", config.summary());
 }
 
+/// 把"打开外部程序后被打掉的置顶"补回来（1.15.17）。
+///
+/// 判据只看 `config.topmost`（+ 视频强制置顶），不看窗口此刻的样式：用户反馈的现象
+/// 就是"外部程序上来之后置顶没了"，这时候 `is_topmost` 已经是 `false`——拿它当条件
+/// 等于在最该修的时刻跳过。日志里把"补之前确实丢了"单独记一条 `log_info!`，用户的机器
+/// 上如果还复现，看日志就能一眼分辨是"又被清掉了"还是"根本没进这条路径"。
+fn retopmost_after_open(hwnd: HWND, stage: &str) {
+    let wanted =
+        with_state(|s| s.config.topmost || s.video.is_some() || s.mpv.is_some()).unwrap_or(false);
+    if !wanted {
+        return;
+    }
+    if window::is_topmost(hwnd) {
+        // 还顶着：外部窗只是抢了前台，再压一次就够，不必打扰日志默认级别。
+        window::set_topmost(hwnd, true);
+        log_debug!(SCOPE, "在其他应用打开后重新置顶（{stage}）");
+    } else {
+        window::set_topmost(hwnd, true);
+        log_info!(SCOPE, "置顶被外部程序清除，已在 {stage} 后补回");
+    }
+}
+
 /// 窗口过程入口：先进入"本窗口"的会话上下文（对比模式多窗口的关键），再跑真正的过程体。
 /// 用守卫包裹，`ShowWindow` 等同步派发的重入消息能正确恢复上一层 CURRENT。
 pub(crate) unsafe extern "system" fn wndproc(
@@ -1028,14 +1050,21 @@ unsafe extern "system" fn wndproc_body(
                 super::chrome::on_chrome_hover_tick(hwnd);
                 LRESULT(0)
             }
-            // 「在其他应用打开」后补置顶（1.15.10）：外部窗可能是置顶窗，
-            // 会压到本窗前面；这里再补一次覆盖慢启动的程序。
+            // 「在其他应用打开」后补置顶（1.15.10 / 1.15.17）：
+            // 外部窗可能是置顶窗，会压到本窗前面；这里再补一次覆盖慢启动的程序。
+            //
+            // 1.15.17：**不再拿"此刻是否已置顶"当条件**。外部程序抢 Z 序时可能顺手把
+            // 我们的 `WS_EX_TOPMOST` 清掉（用户反馈"用其他应用打开后预览窗被它盖住"），
+            // 而原来那条守卫恰好在这种时候什么都不做——等于只修好了本来就没坏的情况。
             WM_TIMER if wparam.0 == TIMER_RETOPMOST => {
                 window::stop_timer(hwnd, TIMER_RETOPMOST);
-                if window::is_topmost(hwnd) {
-                    window::set_topmost(hwnd, true);
-                    log_debug!(SCOPE, "在其他应用打开后重新置顶");
-                }
+                retopmost_after_open(hwnd, "300ms");
+                window::start_timer(hwnd, TIMER_RETOPMOST_LATE, RETOPMOST_LATE_MS);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TIMER_RETOPMOST_LATE => {
+                window::stop_timer(hwnd, TIMER_RETOPMOST_LATE);
+                retopmost_after_open(hwnd, "1.5s");
                 LRESULT(0)
             }
             // 表格 Ctrl+C 轮询（1.9.4）：预览窗拿不到焦点、键盘钩子在这类环境
@@ -1339,6 +1368,15 @@ unsafe extern "system" fn wndproc_body(
                 } else {
                     // 失活（用户切到别的窗口）：悬停卡片立刻收，别让它挂在别人的窗口下面。
                     super::archive::thumb_hide(hwnd);
+                    // 1.15.17：置顶窗失活后必须仍然盖在别人上面。外部程序（照片/播放器/
+                    // Electron 应用）抢前台时偶尔会把我们的 `WS_EX_TOPMOST` 一起清掉；
+                    // 而"失活"是每次切走都会来的确定时机，比一次性定时器可靠得多。
+                    // 关了置顶（且不是视频）的人不受影响：判据还是 config.topmost。
+                    if with_state(|s| s.config.topmost || s.video.is_some() || s.mpv.is_some())
+                        .unwrap_or(false)
+                    {
+                        retopmost_after_open(hwnd, "失活");
+                    }
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
