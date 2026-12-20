@@ -1255,11 +1255,11 @@ pub(crate) fn thumb_repaint_if_armed(hwnd: HWND) {
 
 /// 画卡片（在 `paint_archive` 的 overlay 里、列表画完之后调）。
 ///
-/// 三种情况：
-/// - 缩略图**还没到**（在飞/刚下单）→ **什么都不画**。半成品空卡比不画更难看，
-///   而且会闪一下再变；
-/// - 已缓存 `Ready` → 缩略图版；
-/// - 已缓存 `Failed`（Shell 明确没有）或目标是目录 → 大图标版（图标 + 文件名 + 大小）。
+/// **只有一种情况会画**：内容像素已经在缓存里（`Status::Ready`）。其余一律什么都不画：
+/// - 还在取（`Missing` / `Pending`）：半成品空卡比不画更难看，会闪一下再变；
+/// - 拿不到（`Failed`），或者目标是目录：1.15.17 起不再退回「大图标 + 文件名 + 大小」
+///   那套版式——用户要的是「能出缩略的才出现，不能出的就不要出现」。卡片上也不再
+///   写文件名和大小，只留内容本身。
 pub(crate) fn paint_thumb_card_dc(hdc: HDC, bounds: RECT) {
     let Some(hover) = with_state(|s| s.thumb_hover).flatten() else {
         return;
@@ -1270,55 +1270,34 @@ pub(crate) fn paint_thumb_card_dc(hdc: HDC, bounds: RECT) {
     let Some((path, is_dir)) = thumb_target(hover.node) else {
         return;
     };
-    // 文件名/大小现查（锁内只拷字符串，放锁再画）。
-    let (name, size_text) = {
-        let Ok(slot) = archive_slot().lock() else {
-            return;
-        };
-        let Some(view) = slot.as_ref() else {
-            return;
-        };
-        let Some(node) = view.nodes.get(hover.node) else {
-            return;
-        };
-        (node.name.clone(), human_size(node.size))
-    };
+    // 目录没有"内容"可预览：Shell 只会给一个图标，而图标不算内容。
+    if is_dir {
+        return;
+    }
     let size = window::thumb_card_size();
+    let thumb = match qlr_platform::thumbnail::status(&path, size.0) {
+        qlr_platform::thumbnail::Status::Ready(t) => t,
+        // 还没到：补一次请求（幂等），这次先不画。
+        qlr_platform::thumbnail::Status::Missing => {
+            qlr_platform::thumbnail::request(&path, size.0);
+            return;
+        }
+        qlr_platform::thumbnail::Status::Pending | qlr_platform::thumbnail::Status::Failed => {
+            return;
+        }
+    };
     let rect = card_rect(
         hover.cursor,
         size,
         (bounds.left, bounds.top, bounds.right, bounds.bottom),
     );
-    let rect = RECT {
-        left: rect.0,
-        top: rect.1,
-        right: rect.2,
-        bottom: rect.3,
-    };
-    let thumb = if is_dir {
-        None
-    } else {
-        match qlr_platform::thumbnail::status(&path, size.0) {
-            qlr_platform::thumbnail::Status::Ready(t) => Some(t),
-            qlr_platform::thumbnail::Status::Failed => None,
-            // 还没到：补一次请求（幂等），这次先不画。
-            qlr_platform::thumbnail::Status::Missing => {
-                qlr_platform::thumbnail::request(&path, size.0);
-                return;
-            }
-            qlr_platform::thumbnail::Status::Pending => return,
-        }
-    };
-    let detail = if is_dir {
-        "文件夹".to_string()
-    } else {
-        size_text
-    };
     let card = window::ThumbCard {
-        rect,
-        name: &name,
-        detail: &detail,
-        is_dir,
+        rect: RECT {
+            left: rect.0,
+            top: rect.1,
+            right: rect.2,
+            bottom: rect.3,
+        },
         thumb,
     };
     window::paint_thumb_card(hdc, &card);

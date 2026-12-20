@@ -215,6 +215,10 @@ pub fn run() -> ExitCode {
     };
     // 悬停缩略图（1.16.x）：后台线程取到图后要能投回这个窗口。
     qlr_platform::thumbnail::attach_window(preview);
+    // 卡片内容的"自渲染"实现（1.15.17）：文本/代码/MD/HTML/PDF/SVG/表格由我们
+    // 自己画一张小图，Shell 给不出缩略图的格式也能弹卡片。只登记函数指针，
+    // 真正的渲染发生在 `thumbnail` 的后台线程里，UI 线程不碰。
+    qlr_platform::thumbnail::set_card_shot(super::cardshot::card_shot);
     // Win11 才有 DWM 圆角/backdrop（Win10 上这两个属性不存在，调用静默失败）。
     // 圆角/backdrop 都走 DWM（Win11 才有 backdrop，Win10 自动降级为无效果）。
     // Win11 走官方 DWM 属性。两者都取不到时退回纯色背景。

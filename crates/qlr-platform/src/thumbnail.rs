@@ -201,6 +201,39 @@ impl Thumb {
             bgra: t.bgra,
         }
     }
+
+    /// 从"我们自己的渲染器"产出的像素建一张（1.15.17）。
+    ///
+    /// 尺寸必须与像素缓冲自洽，否则 [`draw`] 里的 `StretchDIBits` 会按位图信息越界读；
+    /// 这里显式兜住——宁可返回 `None`（就不出卡片），也不把坏数据塞进缓存。
+    pub fn from_bgra(w: i32, h: i32, bgra: Vec<u8>) -> Option<Self> {
+        if w <= 0 || h <= 0 || bgra.len() < (w as usize) * (h as usize) * 4 {
+            return None;
+        }
+        Some(Self { w, h, bgra })
+    }
+}
+
+/// 自定义取图钩子（1.15.17）：让上层用**我们自己的渲染器**给卡片画内容。
+///
+/// 为什么做成钩子而不是在这里直接调渲染器：`qlr-platform` 不依赖 `qlr-render`
+/// （AGENTS 第 3 节的分层约定），而"这个格式该用哪个渲染器、怎么把 `TextDoc`
+/// 摊平成像素"只有 `qlr-app` 知道。注册函数是进程级一次性的，线程里只读。
+pub type CardShot = fn(&Path, i32) -> Option<Thumb>;
+
+static CARD_SHOT: Mutex<Option<CardShot>> = Mutex::new(None);
+
+/// 注册卡片取图实现（进程内只登记一次；重复调用以后来的为准，测试可换实现）。
+pub fn set_card_shot(f: CardShot) {
+    if let Ok(mut slot) = CARD_SHOT.lock() {
+        *slot = Some(f);
+    }
+}
+
+/// 调一次注册的钩子（没注册就是 `None`，走原来的 Shell 缩略图）。
+fn custom_shot(path: &Path, size: i32) -> Option<Thumb> {
+    let f = CARD_SHOT.lock().ok().and_then(|slot| *slot)?;
+    f(path, size)
 }
 
 /// 一条缓存的三种落地状态。卡片绘制靠它区分"再等等"和"Shell 就是不给"：
@@ -388,11 +421,15 @@ fn fetch_thumb(path: &Path, size: i32) -> Option<Thumb> {
     if !ok {
         qlr_core::log_warn!(SCOPE, "THUMB CoInitializeEx 失败：0x{:08X}", hr.0);
     }
-    let got = if ok {
-        fetch_image_thumbnail_only(path, size)
-    } else {
-        None
-    };
+    // 先问我们自己的渲染器（文本/代码/Markdown/HTML/PDF/SVG/表格现画一张，
+    // 比 Shell 的"没有缩略图"可靠得多）；它说不会画，再回落到 Shell 缩略图。
+    let got = custom_shot(path, size).or_else(|| {
+        if ok {
+            fetch_image_thumbnail_only(path, size)
+        } else {
+            None
+        }
+    });
     if ok {
         unsafe { CoUninitialize() };
     }

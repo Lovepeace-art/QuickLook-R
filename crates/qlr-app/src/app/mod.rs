@@ -40,6 +40,7 @@ pub(crate) use windows::Win32::UI::WindowsAndMessaging::{
 mod archive;
 pub(crate) mod backend;
 mod boot;
+mod cardshot;
 mod chrome;
 mod input;
 mod media;

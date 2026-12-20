@@ -1629,6 +1629,7 @@ mod scroll;
 mod settings;
 mod sheet;
 mod sheet_tabs;
+pub mod snapshot;
 mod text;
 mod thumb_card;
 mod toc;
