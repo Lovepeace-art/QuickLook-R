@@ -949,6 +949,12 @@ pub(crate) fn paint_archive(hwnd: HWND) {
         (
             title,
             view.selected,
+            // 「在其他应用打开」按钮的提示要看选中项：选的是文件就开文件，
+            // 否则开资源管理器（1.15.16）。
+            view.selected
+                .and_then(|n| view.nodes.get(n))
+                .map(|n| !n.is_dir)
+                .unwrap_or(false),
             view.scroll,
             view.kind,
             view.dirs,
@@ -1025,6 +1031,8 @@ pub(crate) fn paint_archive(hwnd: HWND) {
             window::paint_scrollbar_dc(hdc, layout.below_chrome, info, false);
         }
         paint_overlays_dc(hdc, &layout, content);
+        // 悬停缩略图卡片（1.16.x）：**最后**画，盖在滚动条与提示之上。
+        paint_thumb_card_dc(hdc, layout.content);
     };
     window::paint_list_with_footer(
         hwnd,
@@ -1035,4 +1043,283 @@ pub(crate) fn paint_archive(hwnd: HWND) {
         Some(&overlay),
     );
     window::paint_window_frame(hwnd);
+}
+
+// ---------------------------------------------------------------------------
+// 悬停缩略图卡片（1.16.x）
+// ---------------------------------------------------------------------------
+//
+// 交互只有一条：鼠标在**文件夹视图**的某一行上停 400 ms，右下角弹一张卡片
+// （缩略图 + 文件名 + 大小）；离开行、滚动、改大小、换文件、失活、销毁立刻收。
+//
+// 为什么状态机放这儿而不是 `boot.rs`：
+// - "这一行是哪个文件"是列表自己的知识（`rows_area` / `archive_row_index` /
+//   `node_path` 全在这里），放 `boot.rs` 就得把三个私有口径再暴露一遍；
+// - `boot.rs` 只留"消息到事件"的一行转发，符合它"只分派、不判断"的定位。
+//
+// 铁律：
+// - **状态里只存数据**（节点下标 + 光标位置 + 是否到点），路径/像素都现查现取，
+//   换目录之后迟到的旧状态不会画到新目录上；
+// - 持锁时只读字段，`SetTimer`/`InvalidateRect`/起线程一律**放锁之后**（#128）。
+
+/// 悬停多久才弹卡片（ms）。太短会变成"鼠标扫过就闪一片"，太长用户以为没功能。
+pub(crate) const THUMB_HOVER_MS: u32 = 400;
+
+/// 卡片离光标的间距（DIP）：贴太近会挡着用户正在看的那一行。
+const CARD_GAP_DIP: i32 = 12;
+
+/// 当前悬停的卡片状态。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ThumbHover {
+    /// 悬停的树节点下标（不是行号：折叠/展开后行号会变，节点不会）。
+    pub(crate) node: usize,
+    /// 光标位置（**客户区**坐标）。弹卡时记一次，之后卡片不再跟着鼠标动
+    /// ——跟着动会晃，也没人想一边读一边躲。
+    pub(crate) cursor: (i32, i32),
+    /// 计时器是否已经到点（到点才允许画卡片；没到点只算"预约"）。
+    pub(crate) armed: bool,
+}
+
+/// 卡片该放在哪：光标右下 12 px；放不下就翻到左侧/上方；窗口比卡片还小就夹进去。
+///
+/// 纯函数（不读全局/不碰窗口），四种翻边各写一条单测钉住 —— 这类几何在
+/// 100%/150% 两档 DPI 下都不容易用肉眼看出"少翻了 2 px"。
+///
+/// `bounds` = `(left, top, right, bottom)`，一般传列表内容区（别盖住顶栏/底栏）。
+pub(crate) fn card_rect(
+    cursor: (i32, i32),
+    size: (i32, i32),
+    bounds: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let gap = qlr_platform::dpi::px(CARD_GAP_DIP);
+    let (cw, ch) = size;
+    let (bl, bt, br, bb) = bounds;
+    // 默认右下。
+    let mut left = cursor.0 + gap;
+    let mut top = cursor.1 + gap;
+    // 右边放不下 → 翻到光标左侧（不是"贴右边界"，那样卡片会盖住光标）；
+    // 下边放不下 → 翻到光标上方。两轴独立翻，不搞"右下都翻才翻"。
+    if left + cw > br {
+        left = cursor.0 - gap - cw;
+    }
+    if top + ch > bb {
+        top = cursor.1 - gap - ch;
+    }
+    // 两侧都放不下（窗口比卡片还窄/矮）：夹回可见范围，宁可盖住光标也别画到窗口外。
+    let max_left = (br - cw).max(bl);
+    let max_top = (bb - ch).max(bt);
+    left = left.clamp(bl, max_left);
+    top = top.clamp(bt, max_top);
+    (left, top, left + cw, top + ch)
+}
+
+/// `lparam` 落在文件夹列表的哪一行上（返回**节点下标**）。
+///
+/// 压缩包视图不参与（卡片只给真实文件系统里的文件用：压缩包条目没有自己的路径，
+/// 也拿不到 Shell 缩略图）。
+fn thumb_node_at(hwnd: HWND, lparam: LPARAM) -> Option<usize> {
+    let (scroll, kind) = {
+        let slot = archive_slot().lock().ok()?;
+        let view = slot.as_ref()?;
+        (view.scroll, view.kind)
+    };
+    if kind != ListKind::Folder {
+        return None;
+    }
+    let layout = frame(hwnd);
+    let (x, y) = client_xy(lparam);
+    // 顶栏/底栏/内容区外都不算悬停（否则在底栏上也会弹卡）。
+    if !point_in(x, y, layout.content) {
+        return None;
+    }
+    let rows = rows_area(layout.content, kind);
+    let index = archive_row_index(rows, scroll, y)?;
+    // `archive_rows()` 自己要锁视图槽：上面那把锁必须已经放了（否则自锁）。
+    archive_rows().get(index).map(|r| r.node)
+}
+
+/// 悬停目标：节点 → （绝对路径, 是否目录）。
+fn thumb_target(node: usize) -> Option<(std::path::PathBuf, bool)> {
+    let slot = archive_slot().lock().ok()?;
+    let view = slot.as_ref()?;
+    let n = view.nodes.get(node)?;
+    Some((node_path(view, node)?, n.is_dir))
+}
+
+/// `WM_MOUSEMOVE`：命中某行就（重新）起 400 ms 计时器；移到别的行/行外就收卡片。
+///
+/// 同一个节点上继续移动**不重启**计时器：不然用户手一抖就永远弹不出来。
+pub(crate) fn thumb_hover_move(hwnd: HWND, lparam: LPARAM) {
+    let (x, y) = client_xy(lparam);
+    let node = thumb_node_at(hwnd, lparam);
+    let current = with_state(|s| s.thumb_hover.map(|h| h.node)).flatten();
+    let (hide, arm) = hover_step(current, node);
+    if hide {
+        // 换行/出界：旧卡片先收掉，再按新行重新计时（滚动中也走这条路径）。
+        thumb_hide(hwnd);
+    }
+    if arm && let Some(node) = node {
+        with_state(|s| {
+            s.thumb_hover = Some(ThumbHover {
+                node,
+                cursor: (x, y),
+                armed: false,
+            })
+        });
+        // `SetTimer` 在锁外（#128）：同一个 id 再设一次就是"重置到期时间"。
+        window::start_timer(hwnd, TIMER_THUMB, THUMB_HOVER_MS);
+    }
+}
+
+/// 悬停状态机的一次迁移（**纯函数**，单测直接喂输入）：
+/// 返回 `(要不要收卡片, 要不要重新计时)`。
+///
+/// 四种迁移各管一件事，写错任意一条的表现都是"卡片该出不出 / 该收不收"：
+/// - 同一行继续动：**既收也不重计时**（重计时 = 手一抖就永远弹不出来）；
+/// - 换一行：先收旧卡，再给新行重新计时；
+/// - 移到行外/底栏/内容区外：只收；
+/// - 从来没命中过、这次也没命中：什么都不做。
+pub(crate) fn hover_step(current: Option<usize>, hit: Option<usize>) -> (bool, bool) {
+    match (current, hit) {
+        (Some(a), Some(b)) if a == b => (false, false),
+        (_, None) => (current.is_some(), false),
+        (_, Some(_)) => (current.is_some(), true),
+    }
+}
+
+/// 400 ms 到点：把状态标成"可以画了"，并请求缩略图。
+///
+/// 请求本身是异步的（`thumbnail::request` 只起线程），所以这里不会卡 UI；
+/// 拿到之后 `WM_QLR_THUMB` 会让我们再重画一次。
+pub(crate) fn thumb_hover_due(hwnd: HWND) {
+    window::stop_timer(hwnd, TIMER_THUMB);
+    let Some(hover) = with_state(|s| s.thumb_hover).flatten() else {
+        return;
+    };
+    // 到点时再确认一次"光标还在窗口里"：鼠标一路甩到别的窗口时，我们只会收到
+    // 最后一个**窗口内**的位置，没有这条就会在窗外留下一张僵尸卡片。
+    if !cursor_over(hwnd) {
+        thumb_hide(hwnd);
+        return;
+    }
+    with_state(|s| {
+        if let Some(h) = s.thumb_hover.as_mut() {
+            h.armed = true;
+        }
+    });
+    // 取图放锁后：起线程 + COM 都在后台线程里，UI 线程只负责"下单"。
+    if let Some((path, is_dir)) = thumb_target(hover.node)
+        && !is_dir
+    {
+        qlr_platform::thumbnail::request(&path, window::thumb_card_size().0);
+    }
+    window::invalidate(hwnd);
+}
+
+/// 光标此刻是否还在这个窗口里（屏幕坐标直接比 `window_rect`，两套坐标系一致）。
+fn cursor_over(hwnd: HWND) -> bool {
+    let Some((cx, cy)) = window::cursor_pos() else {
+        return false;
+    };
+    let rc = window::window_rect(hwnd);
+    cx >= rc.left && cx < rc.right && cy >= rc.top && cy < rc.bottom
+}
+
+/// 立刻收卡片（并停计时器）。重复调用无害。
+pub(crate) fn thumb_hide(hwnd: HWND) {
+    window::stop_timer(hwnd, TIMER_THUMB);
+    let had = with_state(|s| s.thumb_hover.take().is_some()).unwrap_or(false);
+    if had {
+        // 卡片是画在内容上的，收掉必须重画一次，否则原地留一张白框。
+        window::invalidate(hwnd);
+    }
+}
+
+/// 内容换了（换文件/重渲染）：只清状态、不重画（调用方马上会整窗重画）。
+pub(crate) fn thumb_reset() {
+    let hwnd = with_state(|s| s.thumb_hover.take().map(|_| s.preview.raw())).flatten();
+    if let Some(hwnd) = hwnd {
+        window::stop_timer(hwnd, TIMER_THUMB);
+    }
+}
+
+/// 缩略图到货（`WM_QLR_THUMB`）：只有在等卡片时才值得重画。
+pub(crate) fn thumb_repaint_if_armed(hwnd: HWND) {
+    let armed = with_state(|s| s.thumb_hover.map(|h| h.armed))
+        .flatten()
+        .unwrap_or(false);
+    if armed {
+        window::invalidate(hwnd);
+    }
+}
+
+/// 画卡片（在 `paint_archive` 的 overlay 里、列表画完之后调）。
+///
+/// 三种情况：
+/// - 缩略图**还没到**（在飞/刚下单）→ **什么都不画**。半成品空卡比不画更难看，
+///   而且会闪一下再变；
+/// - 已缓存 `Ready` → 缩略图版；
+/// - 已缓存 `Failed`（Shell 明确没有）或目标是目录 → 大图标版（图标 + 文件名 + 大小）。
+pub(crate) fn paint_thumb_card_dc(hdc: HDC, bounds: RECT) {
+    let Some(hover) = with_state(|s| s.thumb_hover).flatten() else {
+        return;
+    };
+    if !hover.armed {
+        return;
+    }
+    let Some((path, is_dir)) = thumb_target(hover.node) else {
+        return;
+    };
+    // 文件名/大小现查（锁内只拷字符串，放锁再画）。
+    let (name, size_text) = {
+        let Ok(slot) = archive_slot().lock() else {
+            return;
+        };
+        let Some(view) = slot.as_ref() else {
+            return;
+        };
+        let Some(node) = view.nodes.get(hover.node) else {
+            return;
+        };
+        (node.name.clone(), human_size(node.size))
+    };
+    let size = window::thumb_card_size();
+    let rect = card_rect(
+        hover.cursor,
+        size,
+        (bounds.left, bounds.top, bounds.right, bounds.bottom),
+    );
+    let rect = RECT {
+        left: rect.0,
+        top: rect.1,
+        right: rect.2,
+        bottom: rect.3,
+    };
+    let thumb = if is_dir {
+        None
+    } else {
+        match qlr_platform::thumbnail::status(&path, size.0) {
+            qlr_platform::thumbnail::Status::Ready(t) => Some(t),
+            qlr_platform::thumbnail::Status::Failed => None,
+            // 还没到：补一次请求（幂等），这次先不画。
+            qlr_platform::thumbnail::Status::Missing => {
+                qlr_platform::thumbnail::request(&path, size.0);
+                return;
+            }
+            qlr_platform::thumbnail::Status::Pending => return,
+        }
+    };
+    let detail = if is_dir {
+        "文件夹".to_string()
+    } else {
+        size_text
+    };
+    let card = window::ThumbCard {
+        rect,
+        name: &name,
+        detail: &detail,
+        is_dir,
+        thumb,
+    };
+    window::paint_thumb_card(hdc, &card);
 }

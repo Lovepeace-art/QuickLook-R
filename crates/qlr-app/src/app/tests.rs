@@ -1246,3 +1246,169 @@ fn zip_footer_shows_unpacked_and_packed_sizes() {
         "压缩包底栏要走 zip 分支"
     );
 }
+
+/// 「在其他应用打开」在文件夹视图里打开谁（1.15.16）：选中文件 → 文件；
+/// 选中目录 → 目录；没选中 → 正在预览的这个文件夹；压缩包 → 交给调用方兜底。
+#[test]
+fn open_external_target_follows_the_selected_row() {
+    let root = std::path::PathBuf::from(r"C:\fixtures\qlrust-open-ext");
+    let mut view = ArchiveView {
+        path: root.clone(),
+        kind: ListKind::Folder,
+        nodes: vec![
+            ArchiveNode {
+                name: "a.txt".into(),
+                is_dir: false,
+                size: 3,
+                time: String::new(),
+                expanded: false,
+                loaded: false,
+                parent: None,
+                children: Vec::new(),
+            },
+            ArchiveNode {
+                name: "sub".into(),
+                is_dir: true,
+                size: 0,
+                time: String::new(),
+                expanded: false,
+                loaded: false,
+                parent: None,
+                children: Vec::new(),
+            },
+        ],
+        roots: vec![1, 0],
+        scroll: 0,
+        selected: None,
+        truncated: false,
+        dirs: 1,
+        files: 1,
+        unpacked: 0,
+        packed: 0,
+    };
+
+    // 没选中：打开资源管理器，定位到正在预览的文件夹。
+    assert_eq!(
+        open_external_target_of(&view),
+        Some((root.clone(), true)),
+        "没选中任何文件时应该打开文件夹本身（资源管理器）"
+    );
+
+    // 选中文件：打开那个文件（交给它的默认程序），不是文件夹。
+    view.selected = Some(0);
+    assert_eq!(
+        open_external_target_of(&view),
+        Some((root.join("a.txt"), false))
+    );
+
+    // 选中子目录：在资源管理器里打开那个子目录。
+    view.selected = Some(1);
+    assert_eq!(
+        open_external_target_of(&view),
+        Some((root.join("sub"), true))
+    );
+
+    // 压缩包视图（节点在包内、磁盘上没有对应路径）：不接管，交给调用方打开包文件。
+    view.kind = ListKind::Zip;
+    view.selected = Some(0);
+    assert_eq!(open_external_target_of(&view), None);
+}
+
+// ---------------------------------------------------------------------------
+// 悬停缩略图卡片（1.16.x）
+// ---------------------------------------------------------------------------
+
+/// 卡片默认摆在光标**右下** 12 px（DIP 12，96 DPI 下就是 12 px）。
+#[test]
+fn card_rect_sits_below_right_of_cursor() {
+    qlr_platform::dpi::seed_thread(96);
+    let (l, t, r, b) = card_rect((100, 100), (220, 160), (0, 0, 800, 600));
+    assert_eq!((l, t), (112, 112), "右下各让 12 px，别盖住光标本身");
+    assert_eq!((r - l, b - t), (220, 160), "尺寸不许被改");
+}
+
+/// 右边放不下 → 翻到光标**左侧**（不是贴着右边界放，那样卡片会盖住光标）。
+#[test]
+fn card_rect_flips_left_at_right_edge() {
+    qlr_platform::dpi::seed_thread(96);
+    // 光标离右边界只剩 100 px，卡片 220 宽：右下放不下。
+    let (l, t, r, _b) = card_rect((700, 100), (220, 160), (0, 0, 800, 600));
+    assert_eq!(r, 700 - 12, "右边缘应该落在光标左侧 12 px");
+    assert_eq!(l, r - 220);
+    assert_eq!(t, 112, "只在水平方向翻，纵向不动");
+}
+
+/// 下边放不下 → 翻到光标**上方**。
+#[test]
+fn card_rect_flips_up_at_bottom_edge() {
+    qlr_platform::dpi::seed_thread(96);
+    let (l, t, _r, b) = card_rect((100, 520), (220, 160), (0, 0, 800, 600));
+    assert_eq!(b, 520 - 12, "下边缘应该落在光标上方 12 px");
+    assert_eq!(t, b - 160);
+    assert_eq!(l, 112, "只在垂直方向翻，水平不动");
+}
+
+/// 右下角：两轴**各自独立**翻，于是卡片落在光标左上。
+#[test]
+fn card_rect_flips_both_at_corner() {
+    qlr_platform::dpi::seed_thread(96);
+    let (l, t, r, b) = card_rect((780, 580), (220, 160), (0, 0, 800, 600));
+    assert_eq!((r, b), (768, 568), "两轴都翻");
+    assert_eq!((l, t), (548, 408));
+}
+
+/// 窗口比卡片还小：两侧都翻不下时夹回可见范围，绝不画到窗口外。
+#[test]
+fn card_rect_clamps_into_small_window() {
+    qlr_platform::dpi::seed_thread(96);
+    let (l, t, r, b) = card_rect((30, 20), (220, 160), (0, 0, 120, 100));
+    assert_eq!((l, t), (0, 0), "左上夹回原点");
+    assert_eq!((r, b), (220, 160), "尺寸保持，不缩");
+    // 扫一遍窗口内所有光标位置：卡片永远有交集，且左上角不被推出边界。
+    for cx in (0..120).step_by(7) {
+        for cy in (0..100).step_by(5) {
+            let (l, t, _r, _b) = card_rect((cx, cy), (220, 160), (0, 0, 120, 100));
+            assert!(l >= 0 && t >= 0, "原点不许被推出边界（cursor=({cx},{cy})）");
+        }
+    }
+}
+
+/// 正常窗口里扫一遍：卡片**永远完整落在 bounds 内**（这是"不越窗口"的硬约束）。
+#[test]
+fn card_rect_stays_inside_bounds_for_any_cursor() {
+    qlr_platform::dpi::seed_thread(96);
+    let bounds = (0, 0, 800, 600);
+    for cx in (0..800).step_by(23) {
+        for cy in (0..600).step_by(17) {
+            let (l, t, r, b) = card_rect((cx, cy), (220, 160), bounds);
+            assert!(
+                l >= bounds.0 && t >= bounds.1,
+                "cursor=({cx},{cy}) 越左/上界"
+            );
+            assert!(
+                r <= bounds.2 && b <= bounds.3,
+                "cursor=({cx},{cy}) 越右/下界"
+            );
+            assert_eq!((r - l, b - t), (220, 160), "尺寸不许被改");
+        }
+    }
+}
+
+/// 悬停状态机的四种迁移：同一行不重计时、换行先收再计时、出界只收、一直没命中不动。
+#[test]
+fn hover_step_transitions() {
+    // （当前行, 命中行）→（收卡片, 重新计时）
+    assert_eq!(hover_step(None, None), (false, false), "从没命中过");
+    assert_eq!(hover_step(None, Some(3)), (false, true), "第一次命中某行");
+    assert_eq!(
+        hover_step(Some(3), Some(3)),
+        (false, false),
+        "同一行：计时器继续跑"
+    );
+    assert_eq!(
+        hover_step(Some(3), Some(4)),
+        (true, true),
+        "换行：先收旧卡再计时"
+    );
+    assert_eq!(hover_step(Some(3), None), (true, false), "移到行外：只收");
+}

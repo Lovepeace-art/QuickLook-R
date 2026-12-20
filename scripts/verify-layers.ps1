@@ -1,4 +1,4 @@
-# 分层断言（结构评审 §6-10）——**不需要可执行体，也不用起窗口**
+﻿# 分层断言（结构评审 §6-10）——**不需要可执行体，也不用起窗口**
 #
 # 断言的是 ARCH.md 第 1 节写的那套依赖方向，而不是"我们希望的方向"：
 #   qlr-app ──► qlr-platform ──► qlr-core
@@ -209,6 +209,22 @@ $edgeSideOk = (($inputText -match "edges_at\(rc, x \+ rc\.left, y \+ rc\.top,") 
                ($bootText -match "edges_at\(rc, cx, cy,") -and
                ($bootText -notmatch "cx - rc\.left"))
 Check "光标命中边用屏幕坐标" $edgeSideOk "WM_SETCURSOR 用 (cx,cy)，WM_MOUSEMOVE 用客户区+rc 原点"
+
+# ---- 6. app 不许直接调 GDI 绘制原语（1.16.x，悬停缩略图卡片引出）----
+# 铁律 AGENTS.md 5.3：每一帧的绘制都走 `qlr_platform::window` 的 `paint_*` 原语。
+# 卡片是"叠加层"，很容易被顺手写成 `GetDC` + `FillRect` + `DrawTextW`：那样会绕开
+# 离屏合成，出现频闪/残影，而且 DPI 与配色各写一套。这里钉成静态断言。
+$appFiles = Get-ChildItem (Join-Path $Root "crates\qlr-app\src") -Recurse -Filter *.rs -File
+$gdiHits = @()
+foreach ($f in $appFiles) {
+    # 只抓**调用**（名字后面直接跟括号），注释里提到 API 名不算违规。
+    $hits = Select-String -Path $f.FullName -Encoding utf8 `
+        -Pattern '\b(GetDC|ReleaseDC|BitBlt|StretchDIBits|DrawTextW|FillRect|FrameRect|CreateCompatibleDC)\s*\('
+    foreach ($h in $hits) { $gdiHits += "$(RelName $f.FullName):$($h.LineNumber)" }
+}
+Check "app 不直接调 GDI 绘制原语" ($gdiHits.Count -eq 0) (
+    $(if ($gdiHits.Count -eq 0) { "绘制只走 qlr_platform::window::paint_*" } else { $gdiHits -join "; " })
+)
 
 # ---- 汇总 ----
 $failed = ($script:results | Where-Object { $_.结果 -eq "FAIL" }).Count

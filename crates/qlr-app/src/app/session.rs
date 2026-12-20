@@ -86,6 +86,10 @@ pub(crate) const TIMER_MPV: usize = 0x7a;
 /// 走 winmm `timeSetEvent` 的**一次性**事件（`video::start_zoom_pacer`），回调只
 /// `PostMessage(WM_TIMER)`；2ms 的粒度 `SetTimer` 给不了（实测被系统卡成 20–31ms）。
 pub(crate) const TIMER_ZOOM_ANIM: usize = 0x7d;
+/// 文件夹列表的悬停缩略图卡片（1.16.x）：每小时悬停满 400 ms 到点一次，
+/// 到点才允许画卡片、才去问 Shell 要缩略图（`app::archive::THUMB_HOVER_MS`）。
+/// 用一次性的：到点在 `thumb_hover_due` 里自己 `stop_timer`。
+pub(crate) const TIMER_THUMB: usize = 0x7e;
 /// 补间总时长（毫秒）。480ms 是 1.15.13 试出来的手感：再短像跳、再长像拖。
 pub(crate) const ZOOM_ANIM_MS: u32 = 480;
 /// 补间每帧间隔（毫秒）。一次一约，上一帧落完再约下一帧，不积压。
@@ -313,6 +317,12 @@ pub(crate) struct State {
     pub(crate) hover_toc: bool,
     /// 是否正在拖右侧滚动条。
     pub(crate) scroll_drag: bool,
+    /// 文件夹列表的悬停缩略图卡片（1.16.x）。`Some` 分两段：
+    /// `armed=false` = 已在某行停住、等 400 ms 计时器；`armed=true` = 卡片该显示了。
+    ///
+    /// 只放数据（节点下标 + 光标位置）：路径、像素都现查现取，换目录之后
+    /// 迟到的旧状态不会画到新目录上。
+    pub(crate) thumb_hover: Option<super::archive::ThumbHover>,
     /// 当前内容的目录（Markdown 才有）：`(级别, 标题, 显示行下标)`。
     ///
     /// 只保留这三样而不是整棵 AST：目录只需要"显示什么"和"跳到哪里"。
@@ -490,6 +500,7 @@ impl State {
             toc_scroll: 0,
             hover_toc: false,
             scroll_drag: false,
+            thumb_hover: None,
             toc: Vec::new(),
             toc_active: None,
             pdf_outline: Vec::new(),
@@ -928,6 +939,9 @@ pub(crate) fn get_lines() -> Vec<String> {
 pub(crate) fn set_content(content: Option<Arc<Canvas>>) {
     // 换内容了，上一份文本的选区/几何全部作废（1.1.0）。
     textsel::clear();
+    // 悬停缩略图卡片（1.16.x）：内容一换，卡片指的那一行已经不存在了，立刻收掉。
+    // 只清状态、不重画 —— 这条路径下面马上就要整窗重画。
+    super::archive::thumb_reset();
     // 目录要在**换内容时**算一次：Markdown 可能有十几万行，每次重绘都抽一遍太浪费。
     let mut toc = match content.as_deref() {
         Some(Canvas::Text(doc)) => match &doc.styles {

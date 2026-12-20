@@ -213,6 +213,8 @@ pub fn run() -> ExitCode {
             return ExitCode::from(5);
         }
     };
+    // 悬停缩略图（1.16.x）：后台线程取到图后要能投回这个窗口。
+    qlr_platform::thumbnail::attach_window(preview);
     // Win11 才有 DWM 圆角/backdrop（Win10 上这两个属性不存在，调用静默失败）。
     // 圆角/backdrop 都走 DWM（Win11 才有 backdrop，Win10 自动降级为无效果）。
     // Win11 走官方 DWM 属性。两者都取不到时退回纯色背景。
@@ -802,6 +804,8 @@ unsafe extern "system" fn wndproc_body(
                 // 高 16 位是带符号的增量（一格 ±120），和钩子投来的 WM_QLR_WHEEL 等价。
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 log_debug!(SCOPE, "WHEEL 直投 delta={delta}");
+                // 悬停卡片立刻收（1.16.x）：滚完之后行已经换了一批，卡片指的行不对了。
+                super::archive::thumb_hide(hwnd);
                 on_wheel(delta);
                 LRESULT(0)
             }
@@ -817,7 +821,13 @@ unsafe extern "system" fn wndproc_body(
                 // wparam 里是 i16 的滚轮增量（一格 ±120）
                 let delta = (wparam.0 as i32) as i16 as i32;
                 // 走总入口：文本滚、图片/PDF 缩（1.0.1 前这里直连 wheel_zoom 是错的）。
+                super::archive::thumb_hide(hwnd);
                 on_wheel(delta);
+                LRESULT(0)
+            }
+            ipc::WM_QLR_THUMB => {
+                // 悬停缩略图取好了（1.16.x）：只有正在等卡片时才重画，其余情况忽略。
+                super::archive::thumb_repaint_if_armed(hwnd);
                 LRESULT(0)
             }
             ipc::WM_QLR_RENDER => {
@@ -961,6 +971,9 @@ unsafe extern "system" fn wndproc_body(
                 // 只靠 `WM_SETCURSOR` 在这类窗口上不可靠，必须在这里兜一次。
                 sync_edge_cursor(hwnd, lparam);
                 on_mouse_move(lparam);
+                // 文件夹列表的悬停缩略图卡片（1.16.x）：命中某行就起 400 ms 计时器，
+                // 换行/出界立刻收卡片。只做"记状态 + 起停计时器"，画在列表 overlay 里。
+                super::archive::thumb_hover_move(hwnd, lparam);
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
@@ -1052,6 +1065,12 @@ unsafe extern "system" fn wndproc_body(
             // 图片滚轮缩放补间的一帧（2026-12-19 恢复）：改窗口 + 提交整帧 + 约下一帧。
             WM_TIMER if wparam.0 == TIMER_ZOOM_ANIM => {
                 input::zoom_anim_tick(hwnd);
+                LRESULT(0)
+            }
+            // 文件夹列表的悬停缩略图卡片（1.16.x）：400 ms 到点。
+            // 一次性计时器（`thumb_hover_due` 里自己停），到点只"标记 + 下单取图 + 重画"。
+            WM_TIMER if wparam.0 == TIMER_THUMB => {
+                super::archive::thumb_hover_due(hwnd);
                 LRESULT(0)
             }
             // 音频进度条（1.7.9）：只重画进度条那一条，整窗不动。
@@ -1227,6 +1246,10 @@ unsafe extern "system" fn wndproc_body(
                 }
             }
             WM_DESTROY => {
+                // 悬停卡片与缩略图广播表（1.16.x）：先清本窗状态、再摘句柄，
+                // 免得后台线程往一个正在销毁的窗口投消息。
+                super::archive::thumb_hide(hwnd);
+                qlr_platform::thumbnail::detach_window(hwnd);
                 // 对比模式：只有宿主窗销毁才退出进程；预览窗销毁只注销它自己的会话。
                 // 注意按 **hwnd 本身** 作 key（不能用 s.preview：被锁窗销毁时会话已被移除，
                 // resolve 会回退到驱动窗，误它的 key）。
@@ -1252,6 +1275,8 @@ unsafe extern "system" fn wndproc_body(
             // 那时进 COM 会被系统拒（0x8001010D），见 `ipc::WM_QLR_SHELLFIT` 的注释。
             // 拖边过程中不同步：每像素一次重开太慢，`finish_resize` 里再投一次。
             WM_SIZE => {
+                // 改大小：悬停卡片立刻收（1.16.x）——卡片位置是按客户区算的，旧位置会飘。
+                super::archive::thumb_hide(hwnd);
                 if with_state(|s| s.resize_edges.is_none()).unwrap_or(true) {
                     window::post(hwnd, ipc::WM_QLR_SHELLFIT);
                 }
@@ -1311,6 +1336,9 @@ unsafe extern "system" fn wndproc_body(
             WM_ACTIVATE => {
                 if (wparam.0 & 0xFFFF) != 0 {
                     focus_shell_content();
+                } else {
+                    // 失活（用户切到别的窗口）：悬停卡片立刻收，别让它挂在别人的窗口下面。
+                    super::archive::thumb_hide(hwnd);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }

@@ -1329,6 +1329,8 @@ pub(crate) fn pin_current() {
             return;
         }
     };
+    // 悬停缩略图（1.16.x）：新驱动窗也要进广播表，否则卡片永远等不到缩略图。
+    qlr_platform::thumbnail::attach_window(new);
     new_session(new, host, config, Instant::now());
     let new_key = new.0 as isize;
     // 沿用上次窗口位置（位置记忆）。
