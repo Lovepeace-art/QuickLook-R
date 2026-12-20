@@ -613,22 +613,31 @@ pub(crate) fn open_external(hwnd: HWND) {
 /// 1.15.15 起轨道不再贴着右外沿：`window::scrollbar_rect` 给它让出
 /// [`window::scrollbar_gutter`] 宽的车道，最外 6 px 只归拖边。于是滚动条优先
 /// 不会再把"右侧拖宽"整条吃掉——两条路各占各的像素，不再互相抢。
+///
+/// 1.15.16 修：命中区必须由**内容区**（`below_chrome` / `sheet_area`）现算，
+/// 不能拿 `layout.bar`（那已经是画出来的轨道矩形）再喂给 `scrollbar_hit_rect`——
+/// 后者会再减一次 `w + gutter`，命中区整体左移 12 px，落到轨道左边的白区里，
+/// 表现就是"鼠标放在灰条上拖不动，得往左挪一点才行"。
 pub(crate) fn scrollbar_drag_at(hwnd: HWND, lparam: LPARAM) -> bool {
     let (x, y) = client_xy(lparam);
     let layout = frame(hwnd);
-    // 1.15.16：轨道画 6 px、命中区 12 px（`scrollbar_hit_rect` 只往**左**扩，
-    // 最外那条 gutter 仍然只归拖边）。表格分支同样走这条，别退回 `scrollbar_rect`。
-    let bar = if is_sheet_view() {
-        Some(window::scrollbar_hit_rect(sheet_area(&layout)))
+    // 命中区与绘制区同源：绘制用的也是这块 area（`paint_scrollbar_dc` 内部再切轨道）。
+    let (area, shown) = if is_sheet_view() {
+        (sheet_area(&layout), true)
     } else {
-        layout.bar.map(window::scrollbar_hit_rect)
+        (layout.below_chrome, layout.bar.is_some())
     };
-    let Some(bar) = bar else {
+    if !shown {
         return false;
-    };
+    }
+    let bar = window::scrollbar_hit_rect(area);
     if !point_in(x, y, bar) {
         return false;
     }
+    qlr_core::log_debug!(
+        "CHROME",
+        "SCROLLBAR 拖拽命中 x={x} y={y} 轨道 {bar:?}（内容区 {area:?}）"
+    );
     with_state(|s| s.scroll_drag = true);
     window::set_capture(hwnd);
     apply_scroll_y(hwnd, y);

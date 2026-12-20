@@ -140,3 +140,51 @@ pub fn scroll_start_at(area: RECT, y: i32, info: ScrollInfo) -> f32 {
     let offset = (y - track.top - thumb_h / 2) as f32;
     (offset / travel as f32).clamp(0.0, 1.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area() -> RECT {
+        RECT {
+            left: 0,
+            top: 26,
+            right: 880,
+            bottom: 748,
+        }
+    }
+
+    /// 命中区必须**整条盖住**画出来的轨道（1.15.16 回归：拿轨道矩形再算一次
+    /// `scrollbar_hit_rect` 会再减一次 `w + gutter`，命中区整体左移 12 px，
+    /// 用户把鼠标放在灰条上却拖不动）。
+    #[test]
+    fn hit_rect_covers_the_painted_track() {
+        let a = area();
+        let track = scrollbar_rect(a);
+        let hit = scrollbar_hit_rect(a);
+        assert!(hit.left <= track.left, "命中区左沿要包住轨道左沿");
+        assert!(hit.right >= track.right, "命中区右沿要包住轨道右沿");
+        // 右侧不越过轨道右沿：最外那条 gutter 仍然只归"拖窗宽"。
+        assert_eq!(hit.right, track.right);
+        // 总宽 = 轨道宽 + 左侧让出的 6 px。
+        assert_eq!(hit.right - hit.left, scrollbar_w() + dpi::px(6));
+    }
+
+    /// 轨道中段（用户真正会点的位置）必须命中，不能只在轨道左边那半命中。
+    #[test]
+    fn track_centre_is_inside_the_hit_rect() {
+        let a = area();
+        let track = scrollbar_rect(a);
+        let hit = scrollbar_hit_rect(a);
+        let (cx, cy) = (
+            (track.left + track.right) / 2,
+            (track.top + track.bottom) / 2,
+        );
+        assert!(
+            cx >= hit.left && cx < hit.right && cy >= hit.top && cy < hit.bottom,
+            "轨道中点 ({cx}, {cy}) 不在命中区 {hit:?} 内"
+        );
+        // 轨道最右一列像素同样要能拖（用户最容易点到灰条外沿）。
+        assert!(track.right - 1 < hit.right);
+    }
+}
