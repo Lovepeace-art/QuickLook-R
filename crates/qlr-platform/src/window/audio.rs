@@ -23,6 +23,33 @@ pub const AUDIO_TEXT_RGB: u32 = 0x0040_4040;
 
 pub const AUDIO_HINT_RGB: u32 = 0x0090_9090;
 
+/// 音频条左右留白（绘制与"点轨道定位"共用，保证点哪跳哪与看到的轨道一致）。
+///
+/// 1.15.18：以前这个 24 是绘制函数里的字面量，点击命中也拿不到——只能靠空格/左右键，
+/// 用户反馈"音频的操作逻辑要和视频一样"（视频点进度条就能定位）。
+pub const AUDIO_BAR_PAD: i32 = 24;
+
+/// 音频进度条**轨道**那一块（点击命中用；绘制也走这里，两边不会错位）。
+pub fn audio_track_rect(area: RECT) -> RECT {
+    let bar = audio_bar_rect(area);
+    let left = bar.left + AUDIO_BAR_PAD;
+    let right = bar.right - AUDIO_BAR_PAD;
+    if right <= left {
+        return RECT {
+            left: bar.left,
+            top: bar.top,
+            right: bar.left,
+            bottom: bar.top,
+        };
+    }
+    RECT {
+        left,
+        top: bar.top + 30,
+        right,
+        bottom: bar.top + 36,
+    }
+}
+
 /// 音频进度条占的那一块（内容区底部一条；内容区比它矮时就占满整个内容区）。
 pub fn audio_bar_rect(area: RECT) -> RECT {
     let height = (area.bottom - area.top).max(0);
@@ -126,7 +153,7 @@ pub fn paint_audio_bar_dc(hdc: HDC, area: RECT, pos_ms: u64, dur_ms: u64, playin
             },
             TOC_SEP_RGB,
         );
-        let pad = 24;
+        let pad = AUDIO_BAR_PAD;
         let inner_left = bar.left + pad;
         let inner_right = bar.right - pad;
         if inner_right <= inner_left {

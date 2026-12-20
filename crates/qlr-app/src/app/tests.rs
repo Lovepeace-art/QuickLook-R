@@ -565,6 +565,34 @@ fn media_window_size_locks_to_picture_aspect() {
 }
 
 #[test]
+fn audio_track_rect_is_padded_and_inside_the_bar() {
+    // 1.15.18：点音频进度条要能定位（对齐视频）。命中的轨道与绘制用的宽度必须同源，
+    // 否则会出现"看起来点在轨道上、实际没反应"或"点外侧也跳"。
+    let area = RECT {
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 300,
+    };
+    let bar = window::audio_bar_rect(area);
+    let track = window::audio_track_rect(area);
+    assert_eq!(track.left, bar.left + window::AUDIO_BAR_PAD);
+    assert_eq!(track.right, bar.right - window::AUDIO_BAR_PAD);
+    assert!(track.top >= bar.top, "轨道上沿不能跑出音频条");
+    assert!(track.bottom <= bar.bottom, "轨道下沿不能跑出音频条");
+    assert!(track.right > track.left, "轨道必须有宽度");
+    // 窗口太窄时退化成零宽，命中判断用 `track.right > track.left` 兜住，不会除零。
+    let narrow = RECT {
+        left: 0,
+        top: 0,
+        right: 20,
+        bottom: 300,
+    };
+    let t2 = window::audio_track_rect(narrow);
+    assert!(t2.right <= t2.left);
+}
+
+#[test]
 fn video_bar_is_thinner_than_audio_bar_and_reserves_bottom() {
     // 1.15.9：视频底部进度条要"更低、更无感"——比纯音频那条薄。
     assert!(window::video_bar_h() > 0);

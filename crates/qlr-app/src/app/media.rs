@@ -152,6 +152,27 @@ pub(crate) fn audio_seek(delta_ms: i64) -> bool {
     ok
 }
 
+/// 音频跳到绝对时间 `target_ms`（点进度条轨道，1.15.18）。
+///
+/// 视频自 1.15.9 起就能"点哪跳哪"，音频当时只有空格/左右键/滚轮——用户反馈两边操作
+/// 逻辑不一致。这里补上同一条路径：暂停中也能定位（定位后不自动续播，和视频一致）。
+pub(crate) fn audio_seek_to(target_ms: u64) -> bool {
+    let Some((_, dur)) = audio_progress() else {
+        return false;
+    };
+    let target = target_ms.min(dur.max(1));
+    let ok = with_state(|s| s.audio.as_ref().map(|p| p.seek(target)))
+        .flatten()
+        .unwrap_or(false);
+    if ok {
+        log_info!(SCOPE, "AUDIO 定位 {target}ms / {dur}ms");
+        if let Some(hwnd) = preview_raw() {
+            paint_audio_now(hwnd);
+        }
+    }
+    ok
+}
+
 /// 立刻重画进度条那一条（只刷这一块，不整窗重画——音频每 250ms 刷一次，整窗重画太贵）。
 pub(crate) fn paint_audio_now(hwnd: HWND) {
     // 1.15.9：视频预览时绝不走音频条（52px 带文字），改画视频帧（14px 细条）。

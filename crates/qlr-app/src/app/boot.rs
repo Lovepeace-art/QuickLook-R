@@ -925,6 +925,30 @@ unsafe extern "system" fn wndproc_body(
                         }
                     }
                 }
+                // 音频同款（1.15.18）：以前音频条只能靠空格/左右键定位，点它没反应——
+                // 用户要求"音频的操作逻辑要和视频一样"。命中轨道就按比例定位并直接返回。
+                if with_state(|s| s.visible && s.audio.is_some()).unwrap_or(false) {
+                    let (ax, ay) = client_xy(lparam);
+                    let content = content_rect(window::client_rect(hwnd));
+                    let track = window::audio_track_rect(content);
+                    if track.right > track.left
+                        && ay >= track.top
+                        && ay < track.bottom
+                        && ax >= track.left
+                        && ax < track.right
+                    {
+                        let dur = audio_progress().map(|(_, d)| d).unwrap_or(0);
+                        if dur > 0 {
+                            let frac = ((ax - track.left) as f64
+                                / (track.right - track.left) as f64)
+                                .clamp(0.0, 1.0);
+                            let target = (dur as f64 * frac).round() as u64;
+                            if audio_seek_to(target) {
+                                return LRESULT(0);
+                            }
+                        }
+                    }
+                }
                 let edges = edges_at(hit_rect, x, y, resize_margin(hwnd));
                 // 1.7.4 起埋点：`按下 (x, y) 客户区 WxH 边=?`——"拖边不生效"这类反馈
                 // 全看这一条就能分清是"点没到边缘"还是"点根本没进来"。
