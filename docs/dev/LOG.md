@@ -5267,3 +5267,27 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - `cargo test --workspace` → **549 passed / 0 failed / 18 ignored**（新增 `audio_track_rect_is_padded_and_inside_the_bar`）；`cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` 零输出。
 - `scripts/verify-layers.ps1` **19 PASS**、`verify-sheet.ps1` **15 PASS**、`verify-docx.ps1` **29 PASS**、`verify-pptx.ps1` **30 PASS**。
 - `scripts/smoke.ps1`：14 项 PASS，`热键处理链` 一项 FAIL（`callbacks=0`，本会话桌面被锁、模拟按键进不来；未触碰热键代码）。
+
+## 2026-12-20 · docs：README 对比数据全面重测（1.15.16 vs QuickLook 4.6.0）
+
+> 用户要求：「readme 文件需要全面测评更新一下，不要用老的数据了，全部重新测」。只改文档，不动代码。
+
+### 做了什么
+
+- 用 18 个夹具重跑 QLRust 1.15.16 与 QuickLook 4.6.0 的同口径对比（冷启动、出窗、就绪、画面稳定、预览期内存、热切换），另做 Office 专项（xlsx 23k/160k、docx 长文/图文混排、pptx 31 页/58 MB）与空闲资源、单图内存、包体/插件/扩展名统计。
+- `README.md`「与 QuickLook 原版的对比」「各格式原生渲染实测」两节全部换成 2026-12-20 的新数字；删除旧「416 扩展名」「18.4 MB」「62 MB pptx 37 ms / 13 MB」「懒解码 6.7 MB」等无法复现或已失效的结论；对比版本改为 QuickLook 4.6.0。
+- 新增 `docs/dev/COMPARE-live-1.15.16-quicklook-4.6.0.md`：逐夹具 18 行、冷启动/热切换、Office 专项、QuickLook Office 失败根因（32 位 Office × x64 宿主跨位宽）、限制与口径。
+- 15 张 `docs/screenshots/*.png` 全部用 1.15.16 重新截（含新的 docx/pptx/xlsx/视频展示夹具）；修掉 README 里 pptx 链接误指 docx 截图的问题。
+
+### 关键结果（本机 2026-12-20）
+
+- 出窗均值/中位：QLRust **49 / 49 ms**（18/18），QuickLook 172 / 168 ms（14/18）。
+- 冷启动 3 轮：QLRust 首窗 95/67/67 ms、就绪 224/130/137 ms；QuickLook 首窗 1338/1282/1253 ms、就绪 1367/1315/1316 ms。
+- 看文件 WS 均值：QLRust **46 MB**（20.8–76.6）vs QuickLook 404 MB（299.3–737.2）；空闲 14.2 MB/328 句柄/11 线程 vs 171.9 MB/1624/17。
+- 包体 21.1 MB / exe 4.3 MB vs 297.5 MB / 1670 文件；QLRust 7 个随包插件、168 内置扩展名 + 66 项插件扩展。
+- Office：xlsx 23,167 格 出窗 47 ms / 稳定 295 ms / 17.0 MB；docx 11.13 MB 图文峰值 118.6 MB；pptx 58.19 MB 峰值 260.3 MB、翻页 533 ms。QuickLook 4.6.0 在本机 32 位 Office 下 4 个 Office 夹具全部打不开（docx 拉起 WINWORD 后空白）。
+
+### 验证
+
+- 数字全部来自本轮重跑：逐夹具 CSV + 截图在仓外 `_bench\compare-460`；README 与 COMPARE 文档交叉核对一致。
+- 文档改动，未跑 cargo；`git status` 只含 README、COMPARE 文档与 screenshots。
