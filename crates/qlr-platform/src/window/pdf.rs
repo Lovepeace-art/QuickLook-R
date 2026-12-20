@@ -58,6 +58,11 @@ pub struct PdfFlow {
     pub view_h: i32,
     pub first_page: usize,
     pub last_page: usize,
+    /// 顶栏页码用：**可见面积最大**的那一页（0 基）。
+    ///
+    /// 1.15.16：以前直接用 `top_page`，曲线是"页顶一露头就算当前页"——滚到最底下时
+    /// 上一页可能只剩几个像素贴在顶上，页码却显示上一页（用户看到「7 / 8」而正文是第 8 页）。
+    pub main_page: usize,
     pub top_page: usize,
 }
 
@@ -68,6 +73,8 @@ pub fn pdf_flow(page_w: u32, page_h: u32, n: usize, content: RECT, view_y: i32) 
     let vy = view_y.clamp(0, max_view);
     let mut first: Option<usize> = None;
     let mut last = 0usize;
+    let mut main = 0usize;
+    let mut main_overlap = 0i32;
     for i in 0..n {
         let top = content.top + g.pad + (i as i32) * (g.ph + g.gap) - vy;
         let bot = top + g.ph;
@@ -76,17 +83,25 @@ pub fn pdf_flow(page_w: u32, page_h: u32, n: usize, content: RECT, view_y: i32) 
                 first = Some(i);
             }
             last = i;
+            // 可见高度 = 与视口的交集；相等时保留更靠前的一页（滚动中不会来回跳）。
+            let overlap = bot.min(content.bottom) - top.max(content.top);
+            if overlap > main_overlap {
+                main_overlap = overlap;
+                main = i;
+            }
         }
     }
     let (first_page, last_page) = match first {
         Some(f) => (f, last),
         None => (0, n.saturating_sub(1)),
     };
+    let main_page = if main_overlap > 0 { main } else { first_page };
     PdfFlow {
         total_h: g.total,
         view_h: g.view,
         first_page,
         last_page,
+        main_page,
         top_page: first_page,
     }
 }
@@ -286,6 +301,39 @@ mod tests {
         let max_view = (g.total - g.view).max(0);
         let fend = pdf_flow(794, 1123, n, content, max_view);
         assert_eq!(fend.last_page, n - 1);
+    }
+
+    /// 滚到底：页码必须指向**看得最多的那页**，不能因为上一页露出一条边就停在前一页
+    /// （用户反馈：滚到最下面顶栏显示「7 / 8」而正文第 8 页占满屏幕）。
+    #[test]
+    fn pdf_flow_main_page_is_the_dominant_page_at_bottom() {
+        let content = RECT {
+            left: 0,
+            top: 30,
+            right: 613,
+            bottom: 894,
+        };
+        let n = 8;
+        let g = pdf_flow_geom(595, 842, n, content);
+        let max_view = (g.total - g.view).max(0);
+        let f = pdf_flow(595, 842, n, content, max_view);
+        assert_eq!(f.last_page, n - 1, "最后一页必须可见");
+        assert_eq!(f.main_page, n - 1, "滚到底时页码应为最后一页");
+        // 顶部：第 0 页占满 → 页码 0。
+        let f0 = pdf_flow(595, 842, n, content, 0);
+        assert_eq!(f0.main_page, f0.first_page);
+        // 中间任意位置：main_page 必落在可见范围里。
+        for step in 0..=10 {
+            let vy = max_view * step / 10;
+            let fm = pdf_flow(595, 842, n, content, vy);
+            assert!(
+                fm.main_page >= fm.first_page && fm.main_page <= fm.last_page,
+                "vy={vy} main={} range={}..={}",
+                fm.main_page,
+                fm.first_page,
+                fm.last_page
+            );
+        }
     }
 
     #[test]

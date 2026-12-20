@@ -424,6 +424,26 @@ pub(crate) fn scroll_info() -> Option<window::ScrollInfo> {
     // 而算渲染尺寸时上屏的往往还是那句"正在渲染…"——按占位文字算出来的
     // "没有滚动条"会让位图按全宽渲染，右边正好被滚动条压掉一条。
     if let Some(total) = pages {
+        // 1.15.16（用户反馈"滚到最下面滚动条不对"）：未缩放的 PDF 走的是
+        // **像素连续滚动**（见 `session.rs::is_flow_view`），位置在 `flow_y/flow_total/flow_view`
+        // 里；这一支以前一律按页算，于是滚到 max_view 时滑块只到 total-1 页的比例
+        // （8 页只剩 7/8 的高度），永远贴不到底。有 flow 数字就按像素，没有才退回按页。
+        // 判断只看 flow 数字、不看 `Canvas`：首帧上屏的往往是占位文字，
+        // 拿 `Canvas` 判断会让第一帧按页算、后面按像素算，滑块会跳一下。
+        // 未缩放的 PDF 才有 flow 数字（缩放后走整页位图），缩放预览开始时旧数字已清。
+        // 缩放中（`zoom_preview` 或倍率 ≠ 1）走整页位图，滚动条必须回到按页。
+        let (fy, ft, fv, fit_zoom) = with_state(|s| {
+            (
+                s.flow_y,
+                s.flow_total,
+                s.flow_view,
+                (s.zoom - 1.0).abs() < 0.01 && !s.zoom_preview,
+            )
+        })
+        .unwrap_or((0.0, 0.0, 0.0, false));
+        if fit_zoom && ft > 0.0 && fv > 0.0 && fv < ft {
+            return window::ScrollInfo::new(fy as f32, fv as f32, ft as f32);
+        }
         return window::ScrollInfo::new(page as f32, 1.0, total as f32);
     }
     match &*content {
@@ -475,7 +495,8 @@ fn paint_pdf_flow_view(
         s.flow_total = f.total_h as f64;
         s.flow_view = f.view_h as f64;
         s.flow_y = vy as f64;
-        s.page = f.top_page;
+        // 页码取"可见面积最大"的那页（1.15.16）：`top_page` 在滚到底时会停在上一页。
+        s.page = f.main_page;
     });
     // 可见页里已渲染好的位图：当前屏幕这张 b 直接用，其余从页缓存取，缺的异步补。
     let mut cached: Vec<(usize, Arc<Canvas>)> = Vec::new();
@@ -595,10 +616,12 @@ pub(crate) fn open_external(hwnd: HWND) {
 pub(crate) fn scrollbar_drag_at(hwnd: HWND, lparam: LPARAM) -> bool {
     let (x, y) = client_xy(lparam);
     let layout = frame(hwnd);
+    // 1.15.16：轨道画 6 px、命中区 12 px（`scrollbar_hit_rect` 只往**左**扩，
+    // 最外那条 gutter 仍然只归拖边）。表格分支同样走这条，别退回 `scrollbar_rect`。
     let bar = if is_sheet_view() {
-        Some(window::scrollbar_rect(sheet_area(&layout)))
+        Some(window::scrollbar_hit_rect(sheet_area(&layout)))
     } else {
-        layout.bar
+        layout.bar.map(window::scrollbar_hit_rect)
     };
     let Some(bar) = bar else {
         return false;
