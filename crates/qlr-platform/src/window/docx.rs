@@ -696,6 +696,8 @@ pub fn paint_page(
         }
 
         if let Some(buffer) = &buffer {
+            // 发丝边画进缓冲（1.15.18）：不再 BitBlt 之后用 GetDC 补，避免"整窗闪一帧"。
+            paint::hairline_in_buffer(buffer.dc, rc.right - rc.left, rc.bottom - rc.top);
             let _ = BitBlt(
                 window_dc,
                 rc.left,

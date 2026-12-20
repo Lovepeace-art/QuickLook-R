@@ -85,6 +85,9 @@ pub(crate) fn acquire(window_dc: HDC, rc: RECT) -> Option<DblBuffer> {
 /// 把缓冲内容一次性 `BitBlt` 到窗口 DC，再把缓冲放回缓存复用（**必须在 `EndPaint` 之前调**）。
 pub(crate) fn blit_and_release(window_dc: HDC, rc: RECT, buf: Option<DblBuffer>) {
     if let Some(b) = &buf {
+        // 发丝边画进同一块缓冲（1.15.18）：Buf 之后还要靠 GetDC 补画的话，
+        // 正文与边框就是两次上屏，滚动时会"整窗闪一帧"。
+        super::paint::hairline_in_buffer(b.dc(), rc.right - rc.left, rc.bottom - rc.top);
         let _ = unsafe {
             BitBlt(
                 window_dc,

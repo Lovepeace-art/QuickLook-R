@@ -320,7 +320,6 @@ fn paint_rich_html(
         &rrows,
         Some(&overlay),
     );
-    window::paint_window_frame(hwnd);
 }
 
 // ---------------------------------------------------------------------------
@@ -537,7 +536,6 @@ fn paint_pdf_flow_view(
         vy,
         Some(&overlay),
     );
-    window::paint_window_frame(hwnd);
     log_debug!(
         SCOPE,
         "PAINT pdf-flow view_y={vy} pages={}..={} cur={rendered_page} content={}x{}",
@@ -1238,7 +1236,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                     if let Some((n, path)) = info {
                         if n > 1 {
                             paint_pdf_flow_view(hwnd, &chrome, &layout, b, &path, n);
-                            paint_overlays(hwnd, &layout);
                             return;
                         }
                     }
@@ -1296,12 +1293,10 @@ pub(crate) fn repaint(hwnd: HWND) {
                             reserve_bar,
                         ),
                     }
-                    paint_overlays(hwnd, &layout);
                     return;
                 }
                 if preview {
                     window::paint_bitmap_scaled(hwnd, b.width, b.height, &b.bgra, Some(&chrome));
-                    paint_overlays(hwnd, &layout);
                     return;
                 } else {
                     // 1.4.3：位图尺寸和内容区尺寸不一致时 `paint_bitmap_at` 会**拉伸**，
@@ -1349,7 +1344,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                         fill,
                         Some(&overlay),
                     );
-                    window::paint_window_frame(hwnd);
                     return;
                 }
             }
@@ -1404,9 +1398,16 @@ pub(crate) fn repaint(hwnd: HWND) {
                 log_debug!(SCOPE, "PAINT sel={sel:?}");
                 // 竖直滚动条（1.9.1）：滑块按**像素**算。和表格内容画进同一块内存 DC、
                 // 整窗一次上屏，拖动/滚动时侧栏不再"先白一下再补滑块"（1.5.2 同款修法）。
+                // 1.15.18：滚动条 + 底部标签栏都画进**同一块**内存 DC（`paint_sheet` 内整窗
+                // 一次 BitBlt）。以前标签栏和发丝边是 BitBlt 之后用 GetDC 补画的，两次上屏，
+                // 滚动那一帧会被桌面合成器抓到"标签栏还在旧位置"，整窗看起来闪一下。
+                let active_tab = with_state(|s| s.page).unwrap_or(0);
                 let sheet_overlay = |hdc: HDC, _content: RECT| {
                     if let Some(info) = sheet_scroll_info(sheet_area(&layout)) {
                         window::paint_scrollbar_dc(hdc, sheet_area(&layout), info, false);
+                    }
+                    if let Some(tabs) = layout.tabs {
+                        window::paint_sheet_tabs_dc(hdc, tabs, doc, active_tab);
                     }
                 };
                 window::paint_sheet(
@@ -1420,12 +1421,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                     sel,
                     Some(&sheet_overlay),
                 );
-                // 底部工作表标签栏（1.9.2）：点标签切表，当前页高亮。
-                if let Some(tabs) = layout.tabs {
-                    let active = with_state(|s| s.page).unwrap_or(0);
-                    window::paint_sheet_tabs(hwnd, tabs, doc, active);
-                }
-                paint_overlays(hwnd, &layout);
                 return;
             }
             // 文档（1.15.0）：连续纵向滚动。单页按内容宽缩放、多页纵向堆叠，
@@ -1461,7 +1456,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                     vy,
                     Some(&overlay),
                 );
-                window::paint_window_frame(hwnd);
                 return;
             }
             // 幻灯片（1.15.0）：连续纵向滚动。单张按内容宽缩放、多张纵向堆叠，
@@ -1497,7 +1491,6 @@ pub(crate) fn repaint(hwnd: HWND) {
                     vy,
                     Some(&overlay),
                 );
-                window::paint_window_frame(hwnd);
                 return;
             }
             Canvas::Text(t) => {
@@ -1511,8 +1504,12 @@ pub(crate) fn repaint(hwnd: HWND) {
                 }
                 // 代码预览（1.0.8）：不折行、一行一源行，走 paint_doc 的"一行多色"通道。
                 if let Some(spans) = &t.spans {
-                    paint_code(hwnd, &chrome, &layout, t, spans);
-                    paint_overlays(hwnd, &layout);
+                    // 1.15.18：叠加层与发丝边都进同一块内存 DC（`paint_doc_with` 整窗一次上屏）。
+                    // 以前代码分支是"正文 BitBlt 完再用 GetDC 补滚动条/边框"，两次上屏，
+                    // 滚轮滚动时整窗会闪一帧（用户报的最明显的一路）。
+                    let overlay =
+                        |hdc: HDC, content: RECT| paint_overlays_dc(hdc, &layout, content);
+                    paint_code(hwnd, &chrome, &layout, t, spans, Some(&overlay));
                     return;
                 }
                 // 可视区虚拟化：只把当前窗口该显示的那几十行交给 GDI。
@@ -1963,6 +1960,7 @@ pub(crate) fn paint_code(
     layout: &Frame,
     t: &qlr_render::TextDoc,
     spans: &[Vec<qlr_render::Span>],
+    overlay: Option<&dyn Fn(HDC, RECT)>,
 ) {
     let rows = rows_in(layout.content);
     let scroll = with_state(|s| s.scroll).unwrap_or(0).min(t.lines.len());
@@ -2035,7 +2033,7 @@ pub(crate) fn paint_code(
             window::text_gutter()
         );
     }
-    window::paint_doc(hwnd, Some(chrome), Some(layout.content), &doc);
+    window::paint_doc_with(hwnd, Some(chrome), Some(layout.content), &doc, overlay);
 }
 
 /// 渲染层 token → 平台层字体/颜色。

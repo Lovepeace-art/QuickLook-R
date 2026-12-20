@@ -1,4 +1,4 @@
-﻿# 分层断言（结构评审 §6-10）——**不需要可执行体，也不用起窗口**
+# 分层断言（结构评审 §6-10）——**不需要可执行体，也不用起窗口**
 #
 # 断言的是 ARCH.md 第 1 节写的那套依赖方向，而不是"我们希望的方向"：
 #   qlr-app ──► qlr-platform ──► qlr-core
@@ -225,6 +225,38 @@ foreach ($f in $appFiles) {
 Check "app 不直接调 GDI 绘制原语" ($gdiHits.Count -eq 0) (
     $(if ($gdiHits.Count -eq 0) { "绘制只走 qlr_platform::window::paint_*" } else { $gdiHits -join "; " })
 )
+
+# ---- 7. 整窗只许一次上屏（1.15.18）----
+# 症状：滚轮滚动时整窗"闪一下"（四边与滚动条一亮一暗），并不是一帧画两次，而是**同一次重画
+# 分两次上屏**：正文画进内存 DC → BitBlt；随后滚动条/工作表标签/发丝边再用 GetDC 补画。
+# 两步之间桌面合成器可能取走一帧，肉眼就是闪。修法是把叠加层与发丝边都画进同一块缓冲，
+# 整窗一次 BitBlt。这里钉成静态断言，谁再往 BitBlt 之后补一笔就会红。
+$frameInBuffer = @(
+    "crates\qlr-platform\src\window\dbuf.rs",
+    "crates\qlr-platform\src\window\text.rs",
+    "crates\qlr-platform\src\window\sheet.rs",
+    "crates\qlr-platform\src\window\docx.rs",
+    "crates\qlr-platform\src\window\pptx.rs"
+)
+$missingHairline = @()
+foreach ($rel in $frameInBuffer) {
+    $p = Join-Path $Root $rel
+    $t = Get-Content $p -Raw -Encoding utf8
+    if ($t -notmatch "hairline_in_buffer\(") { $missingHairline += $rel }
+}
+Check "发丝边画进同一块缓冲" ($missingHairline.Count -eq 0) (
+    $(if ($missingHairline.Count -eq 0) {
+        "各绘制通道 BitBlt 前都调 hairline_in_buffer"
+    } else {
+        "缺 hairline_in_buffer：" + ($missingHairline -join ", ")
+    })
+)
+$chromeRs = Join-Path $Root "crates\qlr-app\src\app\chrome.rs"
+$chromeText = Get-Content $chromeRs -Raw -Encoding utf8
+# 允许 1 处：`paint_overlays`（位图/视频通道的音频进度条 + 最外圈灰边）——那条路径背后是
+# mpv 子窗口自绘，不能进我们的缓冲。其余通道（文本/代码/表格/PDF/DOCX/PPTX）一处都不许有。
+$frameCalls = ([regex]::Matches($chromeText, "paint_window_frame\(hwnd\)")).Count
+Check "只有视频/音频兜底路径补画边框" ($frameCalls -le 1) "chrome.rs 里 paint_window_frame 调用 $frameCalls 处（上限 1）"
 
 # ---- 汇总 ----
 $failed = ($script:results | Where-Object { $_.结果 -eq "FAIL" }).Count

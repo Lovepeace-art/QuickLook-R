@@ -13,6 +13,22 @@ pub(crate) fn fill_solid(hdc: HDC, rect: RECT, rgb: u32) {
     }
 }
 
+/// 把整窗最外圈的那 1 px 发丝边画进**离屏缓冲**（1.15.18）。
+///
+/// 以前发丝边由 `paint_window_frame(hwnd)` 在 `BitBlt` **之后**用 `GetDC` 补画：
+/// 正文先上屏、边框后补，两步不在同一帧缓冲里，滚轮滚动时桌面合成器有机会在中间取一帧，
+/// 用户看到的就是"整窗四边闪一下"（PDF / 代码 / 表格最明显，因为这几路最快）。
+/// 现在统一：先画进同一块内存 DC，再一次性 `BitBlt`，边框与正文永远同帧（CONVENTIONS #179）。
+pub(crate) fn hairline_in_buffer(hdc: HDC, w: i32, h: i32) {
+    let rc = RECT {
+        left: 0,
+        top: 0,
+        right: w.max(1),
+        bottom: h.max(1),
+    };
+    frame_solid(hdc, rc, FRAME_HAIRLINE_RGB);
+}
+
 /// 画一条 1 px 边框（`FrameRect` 用刷子画边框，不填内部）。
 pub(crate) fn frame_solid(hdc: HDC, rect: RECT, rgb: u32) {
     unsafe {

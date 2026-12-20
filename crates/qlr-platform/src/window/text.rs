@@ -769,6 +769,8 @@ pub fn paint_list_with_footer(
         }
 
         if let Some(buffer) = &buffer {
+            // 发丝边画进缓冲（1.15.18）：不再 BitBlt 之后用 GetDC 补，避免"整窗闪一帧"。
+            paint::hairline_in_buffer(buffer.dc, rc.right - rc.left, rc.bottom - rc.top);
             let _ = BitBlt(
                 window_dc,
                 rc.left,
@@ -1006,6 +1008,8 @@ fn paint_doc_impl(
         // 以前是"正文用 BeginPaint 画一次、目录/滚动条再用 GetDC 画一次"，两次上屏之间
         // 就是用户看到的频闪；建不起缓冲时这里退化成直画（buffer 为 None）。
         if let Some(buffer) = &buffer {
+            // 发丝边画进缓冲（1.15.18）：不再 BitBlt 之后用 GetDC 补，避免"整窗闪一帧"。
+            paint::hairline_in_buffer(buffer.dc, rc.right - rc.left, rc.bottom - rc.top);
             let _ = BitBlt(
                 window_dc,
                 rc.left,
@@ -1138,6 +1142,8 @@ pub fn paint_rich(
             repaint_chrome_overlay(hdc, rc, spec);
         }
         if let Some(buffer) = &buffer {
+            // 发丝边画进缓冲（1.15.18）：不再 BitBlt 之后用 GetDC 补，避免"整窗闪一帧"。
+            paint::hairline_in_buffer(buffer.dc, rc.right - rc.left, rc.bottom - rc.top);
             let _ = BitBlt(
                 window_dc,
                 rc.left,

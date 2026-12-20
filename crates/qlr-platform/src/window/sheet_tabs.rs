@@ -12,7 +12,7 @@
 use qlr_core::sheet::SheetDoc;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, GetDC, ReleaseDC,
+    DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, GetDC, HDC, ReleaseDC,
 };
 
 use super::dpi;
@@ -84,6 +84,21 @@ fn tab_rects(doc: &SheetDoc, area: RECT) -> Vec<(usize, RECT)> {
 
 /// 画标签栏。`active` 是当前工作表下标（越界时不高亮任何标签）。
 pub fn paint_sheet_tabs(hwnd: HWND, area: RECT, doc: &SheetDoc, active: usize) {
+    let dc = unsafe { GetDC(Some(hwnd)) };
+    if dc.is_invalid() {
+        return;
+    }
+    paint_sheet_tabs_dc(dc, area, doc, active);
+    unsafe {
+        ReleaseDC(Some(hwnd), dc);
+    }
+}
+
+/// 画到指定 DC（1.15.18：和正文共用同一块内存 DC，整窗一次上屏）。
+///
+/// 以前标签栏在 `paint_sheet` 的 `BitBlt` **之后**用另一个 `GetDC` 补画，
+/// 与正文是两次上屏，滚动时那一帧的标签栏/底边会被合成器抓到"旧的"，看起来整窗闪一下。
+pub fn paint_sheet_tabs_dc(dc: HDC, area: RECT, doc: &SheetDoc, active: usize) {
     if area.right <= area.left || area.bottom <= area.top {
         return;
     }
@@ -91,10 +106,6 @@ pub fn paint_sheet_tabs(hwnd: HWND, area: RECT, doc: &SheetDoc, active: usize) {
     let Some(strip) = rect_of(area.left, area.bottom - h, area.right, area.bottom) else {
         return;
     };
-    let dc = unsafe { GetDC(Some(hwnd)) };
-    if dc.is_invalid() {
-        return;
-    }
     fill_solid(dc, strip, TABS_BG_RGB);
     for (index, rect) in tab_rects(doc, area) {
         let is_active = index == active;
@@ -158,9 +169,6 @@ pub fn paint_sheet_tabs(hwnd: HWND, area: RECT, doc: &SheetDoc, active: usize) {
         .unwrap_or(strip),
         TAB_LINE_RGB,
     );
-    unsafe {
-        ReleaseDC(Some(hwnd), dc);
-    }
 }
 
 /// 命中测试：`(x, y)` 落在哪个标签上（客户区坐标）。点在标签栏空白处返回 `None`。
