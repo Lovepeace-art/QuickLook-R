@@ -2,6 +2,13 @@
 
 > 完整历史发布见 **GitHub Releases**（tag：`v1.8.2` … `v1.15.16`）。下方只记录仓库内的工程化变更。
 
+## 1.15.17（2026-12-20）— 常驻内存回收 + 锁定多窗口图片层隔离
+
+### 体验优化
+
+- **收起预览即释放常驻**：`hide_preview` 原来只释放两种绘制缓冲，docx / pptx / sheet 整窗缓冲、四份字体缓存、pagecache、source_cache、PDF 文档槽、sheet_fit 缓存与 `Session.content` 仍留在内存里。现在收起时 9 处一起释放；上一帧缓存改为 3 分钟滑动 TTL（`QLRUST_LAST_FRAME_TTL_MS` 可覆盖）。实测 xlsx-160k 收起后 29.7 → 16.0 MB，TTL 内重开仍 `LASTFRAME 命中`。
+- **锁定多窗口不再黑屏**：GPU 图片层与顶栏宽度缓存由进程单例改为按 HWND 隔离（`LAYERS: HashMap<isize, Layer>`），新窗显示图片不再拆掉旧窗的 visual。
+
 ## 1.15.16（2026-12-20）— 滚动不再闪一帧 + 音频进度条可点击定位
 
 ### 修复
