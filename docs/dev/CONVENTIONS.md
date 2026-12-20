@@ -1989,8 +1989,8 @@ min/max，于是分母（区间）被隔壁列的数字带偏。
 ## #193 tar 解析：目录名自带尾 `/`，别再补一个
 - ustar 里目录项 `name` 常以 `/` 结尾（如 `dir/`），若 `format!("d  {full}/")` 会得到 `dir//`。用 `full.trim_end_matches('/')` 再补一个 `/`。八进制尺寸字段可能被空格/NUL 包围（`parse_size` 要 skip 再 take_while）；GNU 大文件走 base-256（首字节 `&0x80`）。
 
-## #194 可选格式插件不随正式包发布
-- 格式扩展插件（font/textfmt/image/tar/fidelity）源码在仓库 `crates/qlr-plugin-*`，但**正式发布包默认不带**这些 dll（体积/依赖考量）。`scripts/pack.ps1` 默认只带 demo/office；本地测试构建用 `-WithOptionalPlugins` 额外拷入 5 个可选 dll。不再单独产出“格式扩展包”zip。
+## #194 可选格式插件不随正式包发布【1.15.16 起作废】
+- ~~格式扩展插件（font/textfmt/image/tar/fidelity）源码在仓库 `crates/qlr-plugin-*`，但**正式发布包默认不带**这些 dll（体积/依赖考量）。~~ 用户 2026-12-20 明确废除这条约定：少一个 dll = 少一类格式能看，用户只会看到"这文件打不开"，而全部随包只多 ~0.6 MB。现在 `scripts/pack.ps1` 把 `target\release\qlr_plugin_*.dll` **全部**打进 `plugins\`；`-WithOptionalPlugins` 仅为兼容旧命令保留（已无作用，会打印提示）。仍然不做"格式扩展包"单独 zip。
 
 ## #195 `.rtf` 被 sniff 成 Text 时如何强制走系统保真（带失败回退）
 - `.rtf` 是纯 ASCII 标记，`sniff` 会判成 `Kind::Text`，`NativeBackend`（`viewer_for(Text)`）会抢在 `ShellBackend` 前，导致只能看原始标记。要保真：在 `crates/qlr-app/src/app/backend.rs::resolve` 里对“legacy 扩展名且本机 `shellpreview::has_handler`”直接返回 `SHELL`（本文件用 `legacy_fidelity_ext()`，当前仅 `rtf`）。
@@ -2763,3 +2763,24 @@ lo = min_window_w / base_w
 修法：`visible_rows` 改成 `rows_in(chrome::frame(hwnd).content)`——和 `paint_code`（`chrome.rs:1921`）同一个口径；`rows_in` 本来就留了状态行那一行。富文本 HTML 通道（`paint_rich_html`）也读同一个函数，一并修好。
 
 数字（`_probe\verify17.ps1`，`demo.md` 393 行、880x748、`--wheel -120` × 220 滚到底）：日志 `WRAP 原文 393 行 从 375 起，屏幕 28 行 -> 折成 27 行`，截图上末条字行 `y=713`（离底边 34 px），第 393 行整行可读；修前同条件末行被切。
+
+## #309 同一个滚动条上两套单位：PDF 按像素滚、滚动条按页算 → 滚到底滑块永远差一截
+
+症状（1.15.5 用户反馈）：「pdf 滚动栏滚动到最下边的时候，滚动栏显示有误」——8 页 PDF 滚到底，正文已经是第 8 页，滑块却停在约 7/8 处（离底 113 px），顶栏页码显示「7 / 8」。
+
+根因：未缩放的 PDF 走**像素连续滚动**（`session.rs::is_flow_view` 命中 `Canvas::Bitmap` + `pages` + `zoom≈1`；位置存在 `flow_y/flow_total/flow_view`，由 `paint_pdf_flow_view` 每帧回写），但 `chrome.rs::scroll_info()` 的 PDF 分支写的是 `ScrollInfo::new(page as f32, 1.0, total as f32)`（**按页**）。两套单位混在一条滑块上：滚到 `max_view` 时按页算的 start 只有 `(n-1)/n`；表现就是"到底了但滑块没到底"。页码另外还取 `f.top_page`（页顶露 1 px 就算当前页），滚到底时上一页在顶上挂着一条边，页码就停在前一页。
+
+修法：
+1. `scroll_info()` 的 PDF 分支先看 flow 数字：`ft > 0 && fv > 0 && fv < ft` 且 `zoom≈1 且 !zoom_preview` → `ScrollInfo::new(fy, fv, ft)`；否则退回按页（首帧 / 缩放态仍正确）。判断只看数字不看 `Canvas`：首帧上屏的常是占位文字，按 `Canvas` 判会让第一帧按页、第二帧按像素，滑块跳一下。
+2. `PdfFlow` 增加 `main_page`（可见高度最大的那页，相等取更靠前的），顶栏页码用 `s.page = f.main_page`。滚到底 8 页即显示「8 / 8」。
+3. 拖拽映射也要跟着统一：`apply_scroll_y` 本来就先判 `is_flow_view()` 走像素分支，无需改；但 `scrollbar_drag_at` 的命中矩形要一起改成 `scrollbar_hit_rect`（见 #310）。
+
+数字（`_probe\probe22-pdf-zip.ps1`，包内 exe，`pdf_8page.pdf`，`--wheel -1200` ×40）：日志 `PAINT pdf-flow view_y=6058 pages=7..=8`，截图顶栏「8 / 8」，滑块像素 `x=620..623 / y=811..923`——底端 = 窗口底边 923（修前 `y=702..809`）。单测 `pdf_flow_main_page_is_the_dominant_page_at_bottom` 钉住"滚到底 main_page = 最后一页"。
+
+## #310 滚动条"缩窄一半"不能顺手缩命中区：命中区往左扩，别碰最外那条拖边车道
+
+1.15.15 已经定过一条边界（见 #303）：轨道给右侧拖边让出 `scrollbar_gutter()`(6 px) 的车道，`scrollbar_drag_at` 必须排在 `edges_at` 之前判。1.15.16 把轨道从 12 px 收到 6 px 时，如果把命中区也收成 6 px，连续点不中会像"坏了"；如果把命中区往**右**扩，又会重新吃掉拖边车道。
+
+修法：新增 `window::scrollbar_hit_rect(area)` = 轨道**只往左**扩 6 px（总命中 12 px、右边界不变），`scrollbar_drag_at` 用它（表格分支同样改）；绘制仍走 `scrollbar_rect`。滑块内边距同时从左右 3 px 收到 1 px——给 12 px 轨道留的内缩在 6 px 上会把滑块挤成一条线。
+
+数字：打包产物截图像素扫描，轨道 `x=620..625`（6 px），右侧 `x=626..630` 仍是拖边车道；`_probe\cursor-probe21.ps1` 同款贴边扫仍能得到 `0x10011 IDC_SIZEWE`。

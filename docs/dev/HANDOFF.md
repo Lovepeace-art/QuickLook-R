@@ -1422,3 +1422,11 @@ media 15 / mediashape 13。
 - 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ 519 passed / 0 failed / 18 ignored；`scripts/verify-layers.ps1` → 16 PASS（新增「行预算按内容区算」「光标命中边用屏幕坐标」两条静态断言）；fmt / clippy 零输出。
 - 探针方法论：`SetCursorPos` 不给非捕获窗口发 `WM_MOUSEMOVE`，测悬停光标必须 `mouse_event(MOUSEEVENTF_MOVE, dx, dy, …)`；`GetCursorInfo` 在 agent 会话里能拿到正确形状（CONVENTIONS #304 的旧结论已更正）。
 - 下一步候选：①若日后接真 `WS_THICKFRAME`，可退回只依赖 `WM_SETCURSOR` ②右下角热区与滚动条车道（`scrollbar_gutter()`）在 100% DPI 下只剩 2 px 富余，想加宽要同步 `layout.rs` 与 `geometry_follows_dpi` 单测 ③富文本 HTML 通道目前只按 `rows_in` 估行数，折行更多时会提前分页，用户没报就不再动。
+
+### 2026-12-20 · 1.15.16 续（二）：PDF 滚动条到底 / 压缩包底栏 / 插件全随包 / 滚动条减半（接力说明）
+
+- 用户诉求（m01298）：①「pdf 滚动栏滚动到最下边的时候，滚动栏显示有误」②「压缩包的预览的话，可以加一个底栏，用来显示压缩包的大小，和文件夹预览一样，显示文件大小」③「把按需安装的 dll 插件的这条约定废除，dll 插件全部随包」④「右侧滚动条有一点点宽，缩小 50%」⑤文件夹预览「右键或者悬停出缩略图」（**未做**）。
+- 现状（①–④ 已改，未提交）：①`app/chrome.rs::scroll_info()` 的 PDF 分支优先用 flow 像素（`zoom≈1 且 !zoom_preview` 且 `ft>fv>0`），否则退回按页；`PdfFlow` 增 `main_page`，`paint_pdf_flow_view` 用 `s.page = f.main_page`。②`app/archive.rs` 的 `ArchiveView` 增 `dirs/files/unpacked/packed`，`footer_height` 让 `Kind::Zip` 也占一条，新增 `zip_footer()`/`archive_footer()`。③`scripts/pack.ps1` 全量拷 `target\release\qlr_plugin_*.dll`（7 个），`-WithOptionalPlugins` 变兼容 no-op；CONVENTIONS #194 已标作废。④`window/scroll.rs`：`scrollbar_w()` 12→6 px、`thumb_rect` 内缩 3→1 px、新增 `scrollbar_hit_rect()`（只往左扩 6 px，保住右侧 6 px 拖边车道）。
+- 实测：`pdf_8page.pdf` 滚到底 → 顶栏「8 / 8」，滑块 `y=811..923`（底端=窗口底 923，修前 `702..809`）；轨道 6 px、`626..630` 仍是拖边车道；`tree-demo.zip` 底栏「4 个文件夹，5 个文件 · 解压后 11.7 MB · 包体 12.4 KB」；包 `dist\qlrust-1.15.16-win64.zip` 22,074,141 字节 / exe 4,511,744 字节 / 7 个 dll。
+- 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **521 passed / 0 failed / 18 ignored**；`scripts/verify-layers.ps1` → **16 PASS / 0 FAIL**；fmt / clippy 零输出。
+- 下一步候选：①第 5 条「文件夹右键/悬停缩略图」——需要新的悬浮面板绘制（`paint_*` 原语 + `paint_hint` 同款 overlay 层）+ 异步缩略图缓存（`IShellItemImageFactory` 或 `shellicon` 扩成缩略图），建议单独立项，先跟用户确认视觉与交互口径（悬停延迟、卡片尺寸、是否显示文件大小/修改时间）。②PDF 缩放态目前仍按页算滚动条（`zoom_preview` 时），若用户抱怨"缩放后滑块不对"再统一。③滚动条现在 6 px，200% DPI 下是 12 物理 px，视觉上仍比原版窄，用户要再宽就改 `scrollbar_w()` 一处即可（命中区不受影响）。

@@ -5146,3 +5146,33 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
     第 40 行 `END-L40` 整行可见且离底边还有余量（截图 `_probe\shot24-packaged-lastline.png`）。
   - 注意：包内 exe 直接在**仓库内** `dist\` 下跑会因工作目录低完整性标签报托盘 `0x80070005`（#29），
     这是环境问题，与本次两处改动无关。
+
+## 2026-12-20 · 1.15.16 续（二）：PDF 滚到底滚动条到底 + 压缩包底栏显示大小 + 插件 dll 全部随包 + 滚动条减半
+
+### 做了什么
+
+1. **PDF 滚动条单位错位（用户反馈「pdf 滚动到最下面滚动栏显示有误」）**：未缩放的 PDF 走的是**像素连续滚动**（`flow_y/flow_total/flow_view`），但 `chrome.rs::scroll_info()` 对 `pages.is_some()` 一律按**页**算 → 滚到 `max_view` 时滑块只到 `(n-1)/n`，永远贴不到底；顶栏页码又被 `f.top_page`（页顶一露头就算当前页）带着，滚到底显示「7 / 8」而正文是第 8 页。改法：①`scroll_info()` 的 PDF 分支优先用 flow 像素（`ft>0 && fv>0 && fv<ft` 且 `zoom≈1 且非 zoom_preview`，否则退回按页，保证首帧/缩放态正确）；②`PdfFlow` 新增 `main_page`（可见高度最大的那页），`paint_pdf_flow_view` 用 `s.page = f.main_page`。
+2. **压缩包底栏（用户要求「和文件夹预览一样显示压缩包大小」）**：`ArchiveView` 增加 `dirs/files/unpacked/packed`（打开时从中央目录 `parsed.uncompressed` + 磁盘分节字节数一次算出）；`footer_height()` 让 `Zip` 也占一条（`list_footer_height()`）；新增 `zip_footer()` / `archive_footer()`，文字形如「4 个文件夹，5 个文件 · 解压后 11.7 MB · 包体 12.4 KB」（读不到包体就不画那半截）。
+3. **插件 dll 全部随包（用户废除「按需安装 dll 插件」的约定）**：`scripts/pack.ps1` 不再只拷 demo/office，改为把 `target\release\qlr_plugin_*.dll` **全部**打进 `plugins\`；`-WithOptionalPlugins` 保留为兼容开关（已无作用，会打印提示）。
+4. **滚动条宽度减半（用户「右侧滚动条有一点点宽，缩小 50%」）**：`scrollbar_w()` 12 → 6 px（`dpi::px`），滑块内边距左右 3 → 1 px；命中区不跟着缩——新增 `scrollbar_hit_rect()`（只往**左**扩 6 px，总命中 12 px），最外那条 6 px gutter 仍然只归拖边，1.15.15 的「右边缘能拖宽」不被破坏。
+
+### 为什么
+
+- 1 是两条独立口径（像素 vs 页）拼在一个滚动条上，属"看起来能用、到边界就露馅"的典型；不统一单位就会反复出现"到底了还差一截"。
+- 2 是文件夹视图已有的信息（递归总大小）在压缩包上缺失，用户看不出"这个包多大、解开多大"。
+- 3 少一个 dll = 少一类格式能看（字体 / rtf / webp+RAW / tar / 旧 Office 保真），用户只会看到"这文件打不开"；全部随包体积只多 ~0.6 MB。
+- 4 纯观感，但必须**同时**保证命中区不缩，否则用户会觉得"滚动条拖不动了"。
+
+### 验证（本机，2026-12-20）
+
+- `cargo test --workspace` → **521 passed / 0 failed / 18 ignored**（新增：`pdf_flow_main_page_is_the_dominant_page_at_bottom`、`zip_footer_shows_unpacked_and_packed_sizes`，`folder_view_reserves_footer_area_for_rows` 改为压缩包也留底栏）。
+- `scripts/verify-layers.ps1` → **16 PASS / 0 FAIL**；fmt / clippy（`--all-targets -- -D warnings`）零输出。
+- `scripts/pack.ps1 -Version 1.15.16` → `dist\qlrust-1.15.16-win64.zip` **22,074,141 字节**（7 个插件 dll 全在 `plugins\`，SHA256SUMS 已列），exe 4,511,744 字节。
+- 打包产物复核（复制到 `<桌面>\qlrust-try-1160` 运行，`_probe\probe22-pdf-zip.ps1`）：
+  - PDF `pdf_8page.pdf` + `--wheel -1200` ×40：日志 `PAINT pdf-flow view_y=6058 pages=7..=8`，截图顶栏「**8 / 8**」，滑块像素 `x=620..623`、`y=811..923`——**底端贴在窗口底边 923**（修前停在 809，离底 113 px）。
+  - 滚动条轨道宽度实测 `x=620..625` = **6 px**（修前 12 px），右侧仍留 5–6 px 拖边车道。
+  - `tree-demo.zip`：底栏「4 个文件夹，5 个文件 · 解压后 11.7 MB · 包体 12.4 KB」。
+
+### 待办
+
+- 用户提的「文件夹预览右键/悬停出缩略图」尚未实现（需要新的悬浮面板绘制 + 异步缩略图缓存，单独立项）。
