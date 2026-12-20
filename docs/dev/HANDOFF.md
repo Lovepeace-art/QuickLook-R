@@ -1447,3 +1447,12 @@ media 15 / mediashape 13。
 - 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **548 passed / 0 failed**（24 个 target）；`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-layers.ps1` → **17 PASS / 0 FAIL**。
 - 两个新坑（CONVENTIONS #315 / #316）：离屏 DIB 上 `CLEARTYPE_QUALITY` 会把子像素覆盖率写进 RGB，落屏后中文横笔整段丢（只能用 `ANTIALIASED_QUALITY`；中文要显式 `Microsoft YaHei UI`）；悬停探针必须 `mouse_event(MOUSEEVENTF_MOVE)`，`SetCursorPos` 不投 `WM_MOUSEMOVE`，而分层/合成窗口 `PrintWindow` 全黑、只能屏幕拷贝。
 - 下一步候选：①docx/pptx 若也要出内容卡，得给 `IPreviewHandler` 那套加"离屏渲染成位图"的路径（现在 `shell_candidate` 只走窗口宿主），代价不小，先问用户值不值 ②PDF 只取首页，若用户要"首页+缩略图列表"另立项 ③卡片尺寸 220×160 在 150%/200% DPI 下仍按 DIP 缩放，没有实机验过。
+
+### 2026-12-20 · 已发布 1.15.15（GitHub Release `v1.15.15`）
+
+- 版本号三处同步到 1.15.15（`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md`），commit `7f4671f`；tag `v1.15.15` 指向它。
+- 产物：`dist\qlrust-1.15.15-win64.zip` **22,090,761 字节**、`qlrust.exe` **4,546,048 字节（版本资源 1.15.15.0）**、7 个插件 dll + `pdfium.dll` + `libmpv-2.dll` + `libgcc_s_seh-1.dll` + `libwinpthread-1.dll` + `SHA256SUMS.txt`。
+- 发布说明：`dist\RELEASE_NOTES.md`（中文/英文双栏，列出 1.15.14 → 1.15.15 的新增/优化/修复/其他变更）。发布后 `gh api .../releases/latest` → `v1.15.15`。
+- 清理：本地 `dist\` 只留 1.15.15 的目录/zip 与 `RELEASE_NOTES.md`，删掉 1.15.1 / 1.15.5 / 1.15.13（含 8 个 gpu-test）/ 1.15.14 / 1.15.16 / 1.15.17 共 28 个产物（**GitHub 上旧 release 按用户选择保留不动**）。
+- 回归（发版前全跑）：`cargo test --workspace` **548 passed / 0 failed**；`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-layers.ps1` **17 PASS / 0 FAIL**。
+- 编号说明：dev 日志里的 1.15.16 / 1.15.17 是内部临时号，正式版统一 1.15.15（CHANGELOG 与 RELEASE_NOTES 均已写明）。
