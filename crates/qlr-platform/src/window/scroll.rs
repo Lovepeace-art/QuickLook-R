@@ -5,8 +5,11 @@
 use super::*;
 
 /// 右侧竖滚动条宽度（文本 / PDF / Markdown 用）。
+///
+/// 1.15.16：12 px → 6 px。用户反馈"右边那条有点宽"，缩一半之后和顶栏按钮的
+/// 观感更接近；命中区不跟着缩——见 [`scrollbar_hit_rect`]，拖不动比好看重要得多。
 pub fn scrollbar_w() -> i32 {
-    dpi::px(12)
+    dpi::px(6)
 }
 
 /// 滚动条与窗口右外沿之间留的"拖边车道"宽度（1.15.15）。
@@ -64,6 +67,18 @@ pub fn scrollbar_rect(area: RECT) -> RECT {
     }
 }
 
+/// 命中/拖拽用的矩形：轨道左侧再让出 `dpi::px(6)`，总宽保持在 12 px 左右。
+///
+/// 轨道只画 6 px，但 6 px 的鼠标目标太窄（连续两下都点不中会以为坏了）。
+/// 让出的这一条落在内容区最右侧，本来就贴着轨道，视觉上看不出切割。
+pub fn scrollbar_hit_rect(area: RECT) -> RECT {
+    let bar = scrollbar_rect(area);
+    RECT {
+        left: bar.left - dpi::px(6),
+        ..bar
+    }
+}
+
 fn thumb_rect(track: RECT, info: ScrollInfo) -> RECT {
     let height = track.bottom - track.top;
     let thumb_h = ((info.len * height as f32).round() as i32).clamp(24, height.max(24));
@@ -102,10 +117,11 @@ pub fn paint_scrollbar_dc(hdc: HDC, area: RECT, info: ScrollInfo, hover: bool) {
         } else {
             SCROLLBAR_THUMB_RGB
         };
+        // 缩到 6 px 宽之后左右各留 1 px 就够了；原来是给 12 px 轨道留的 3 px。
         let inner = RECT {
-            left: thumb.left + 3,
+            left: thumb.left + 1,
             top: thumb.top + 2,
-            right: thumb.right - 3,
+            right: thumb.right - 1,
             bottom: thumb.bottom - 2,
         };
         if inner.right > inner.left && inner.bottom > inner.top {
