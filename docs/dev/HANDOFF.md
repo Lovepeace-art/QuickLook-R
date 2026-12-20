@@ -1484,3 +1484,9 @@ media 15 / mediashape 13。
 - 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **550 passed / 0 failed / 18 ignored**；`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-residency.ps1` **16 PASS / 0 FAIL / 0 SKIP**；`verify-layers.ps1` **19 PASS**；`verify-docx.ps1` 29 PASS、`verify-pptx.ps1` 30 PASS、`verify-sheet.ps1` 15 PASS；`smoke.ps1` 16 PASS / 1 FAIL（「热键处理链可用」为已知 agent 会话环境坑，旧二进制同环境同样 FAIL）。
 - 新坑（CONVENTIONS #319）：`hide_preview` 原来只收两种整窗缓冲，9 个静态缓存（docx/pptx/sheet buffer、字体、pagecache、source_cache、pdf slot、sheet_fit、Session.content）都还在；`LAST_FRAMES` 只有 3 帧/24 MB 的条数上限，没有时间上限。
 - 下一步候选：①`LAST_FRAMES` TTL 只有 env 覆盖（`QLRUST_LAST_FRAME_TTL_MS`），不设用户配置项；如用户要可加 config；②可顺手把 `smoke.ps1` 的过期热键断言修掉或加 `-SkipHotkey`（本轮未动）。
+### 2026-12-20 · 1.15.16 续（五）：GPU 图片层按 HWND 隔离（锁定多窗口不再黑屏）（接力说明）
+
+- 用户反馈「锁定多个窗口，有图片的时候，新出来的图会把之前锁定的窗口的图片变成黑屏」→ 根因 `crates/qlr-platform/src/image_layer.rs` 的 `static LAYER: OnceLock<Mutex<Option<Layer>>>` 全进程单例：`show()` 换窗就 `*g = None` 拆旧层，锁住旧窗的 DComp visual 一起没；`qlr-app/src/app/chrome.rs` 的 `LAST_CHROME_W: AtomicI32` 也是全局。
+- 已改（本地提交）：`image_layer.rs` 改 `LAYERS: OnceLock<Mutex<HashMap<isize, Layer>>>`（key=`hwnd.0 as isize`）并把 `is_active/has_chrome/show/hide/set_image/set_chrome/clear_chrome/present/present_offset/present_at` 全加 `hwnd` 参数；`LAST_CHROME_W` 改 per-window HashMap，`forget_gpu_chrome(hwnd)` 只清本窗；`render.rs/input.rs/show.rs` 17 处调用点传对应窗口；`verify-multiwin.ps1` 加「4) GPU 图片层的多窗口回归」9 条（原 9 → 18 PASS）。
+- 回归：`cargo test --workspace` **550 passed / 0 failed / 18 ignored**；fmt/clippy 零；`verify-layers.ps1` 19 PASS；`verify-multiwin.ps1` **18 PASS**；verify-docx 29 / verify-pptx 30 / verify-sheet 15 PASS；`smoke.ps1` 16 PASS / 1 FAIL（已知环境坑）。
+- 新坑 CONVENTIONS #320。

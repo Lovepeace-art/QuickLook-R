@@ -188,7 +188,7 @@ cargo test
 | `scripts/verify-pptx.ps1` | **30 PASS** | 原生 pptx 幻灯片渲染、翻页 |
 | `scripts/verify-sheet.ps1` | **15 PASS** | xlsx/xls 原生表格、出帧、坏文件拒绝、条件格式 |
 | `scripts/verify-media.ps1` | **16 PASS** | 音频/视频/SVG/HTML 预览（视频需 libmpv） |
-| `scripts/verify-multiwin.ps1` | **9 PASS** | 多窗口、选区跟随、跨窗口兜底（#240/#248） |
+| `scripts/verify-multiwin.ps1` | **18 PASS** | 多窗口、选区跟随、跨窗口兜底（#240/#248）、GPU 图片层多窗隔离（#320） |
 | `scripts/verify-archive.ps1` | **11 PASS** | 压缩包目录树、折叠、滚动 |
 | `scripts/verify-mediashape.ps1` | **13 PASS** | Excel 点选单元格、右缘无白边、图片/视频锁比例 |
 | `scripts/verify-pdf.ps1` | 全过 | PDF 渲染与翻页 |

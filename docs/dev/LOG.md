@@ -5333,3 +5333,26 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 - 所有数字读自本轮重跑 CSV（`_bench\compare-460\{qlrust,quicklook}\result.csv`、`coldstart.csv`、`extra.csv`、`office-ready.csv`）；grep 旧数字在 README+COMPARE 0 命中。
 - 文档改动，未跑 cargo；`git diff --stat` = README、COMPARE 与 LOG 三份。
+
+## 2026-12-20 · 1.15.16 续（五）：GPU 图片层按 HWND 隔离——锁定的多窗口不再互相变黑
+
+> 用户反馈：「锁定多个窗口，有图片的时候，新出来的图会把之前锁定的窗口的图片变成黑屏。」
+
+### 根因
+
+- `crates/qlr-platform/src/image_layer.rs` 的 GPU 图片层是全进程单例 `static LAYER: OnceLock<Mutex<Option<Layer>>>`：`show()` 见 `layer.hwnd != hwnd` 就 `*g = None` 重建 Layer，旧窗的 DComp visual 被拆掉 → 已锁定的旧窗黑屏。1.12.0 会话化多窗口时漏了这一处。
+- `qlr-app/src/app/chrome.rs` 的 `LAST_CHROME_W: AtomicI32` 也记「最后一个画顶栏的 HWND」，多窗会串。
+
+### 改法
+
+- `image_layer.rs`：`static LAYERS: OnceLock<Mutex<HashMap<isize, Layer>>>`（`key = hwnd.0 as isize`）；`is_active(hwnd)` / `has_chrome(hwnd)` / `show(hwnd, work)` / `hide(hwnd)` / `set_image(hwnd, ...)` / `set_chrome(hwnd, ...)` / `clear_chrome(hwnd)` / `present(hwnd, ...)` / `present_offset(hwnd, ...)` / `present_at(hwnd, ...)` 全按窗口取层；`hide(hwnd)` 只 remove 自己那张。
+- `chrome.rs`：`LAST_CHROME_W` → `OnceLock<Mutex<HashMap<isize, i32>>>`（`last_chrome_w(hwnd)` / `remember_chrome_w(hwnd, w)`）；`forget_gpu_chrome(hwnd)` 只清该窗口。
+- 调用点：`qlr-app/src/app/render.rs`、`input.rs`、`show.rs` 共 17 处改为传对应窗口 `hwnd`（`let gpu_hwnd = preview.raw()`）。
+- `scripts/verify-multiwin.ps1` 新增「4) GPU 图片层的多窗口回归」9 条：锁住图 A → 新窗显示图 B → 回看 A 的 ink 仍 0.988、B ink 1.000、日志 `新建 GPU 图片层` =2。原 9 条 → **18 PASS**。
+- 未改：视频层（`video_strip`）早已 per-session；`LAST_FRAMES` 与 hwnd 无关（全窗口共享最近帧）。
+
+### 验证
+
+- `scripts/verify-multiwin.ps1` **18 PASS / 0 FAIL / 0 SKIP**（改前 9）：旧窗 ink 0.988 锁前/锁后不变，新窗 1.000，new_layers=2。
+- `cargo fmt --all -- --check` 零输出；`cargo clippy --all-targets -- -D warnings` 零输出（首次 `present_at` 8 参 → `too_many_arguments`，加 `#[allow(clippy::too_many_arguments)]`）；`cargo test --workspace` **550 passed / 0 failed / 18 ignored**；`verify-layers.ps1` **19 PASS**；`verify-docx.ps1` **29 PASS**、`verify-pptx.ps1` **30 PASS**、`verify-sheet.ps1` **15 PASS**；`smoke.ps1` **16 PASS / 1 FAIL**（同一已知 agent 会话环境坑）。
+- `cargo build --release` → `qlrust.exe` 4,561,920 字节。

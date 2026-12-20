@@ -2872,3 +2872,10 @@ lo = min_window_w / base_w
 - **根因**：`hide_preview` 没收 `window::docx::BUFFER` / `pptx::BUFFER` / `sheet::SHEET_BUFFER`（各自 thread_local 的整窗 DIB）、`window::text` 的四份字体缓存、`pagecache::CACHE`、`source_cache::CACHE`、`pdf::DOCUMENT_SLOT`、`render::SHEET_FIT_CACHE`、`Session.content`；`LAST_FRAMES`（3 帧 ≤24 MB）也没有时间上界，永远留着。
 - **修法**：`show.rs::hide_preview()` 补 9 个调用（drop_docx/pptx/sheet_buffer、clear_font_caches、pagecache::clear、source_cache::clear、pdf::drop_document_slot、clear_sheet_fit_cache、drop_content）；`LAST_FRAMES` 每项加 `last_used: Instant`、`LAST_FRAME_TTL=180s`，`take_last_frame` 命中刷新（滑动），`on_follow_timer` 每 400 ms `expire_last_frames`（隐藏时也转）→ 只丢过期帧。`QLRUST_LAST_FRAME_TTL_MS` 可缩 TTL 做 e2e。
 - **量**：改前 xlsx-160k hide 7.7 s WS 29.7 → 改后 hide 0.7 s 29.4 → 过期 16.0（降 13.4 MB，空载 14.0）；TTL 内重开仍 `LASTFRAME 命中` 无 RENDER，过期后 `RENDER gen=2`；GDI 计数 hide 前 20–25 → 16–17。`scripts/verify-residency.ps1` **16 PASS / 0 FAIL**。
+
+## #320 锁住多窗后新图把旧窗变黑：GPU 图片层还是全进程单例
+
+- **症状**：锁住一个图片预览窗（`--pin`）后再显示另一张图，**已锁定的旧窗立即变黑**（窗口还在，InkRatio 0）。
+- **根因**：`crates/qlr-platform/src/image_layer.rs` 的 `static LAYER: OnceLock<Mutex<Option<Layer>>>` 是单例；`show(hwnd, work)` 发现 `layer.hwnd != hwnd` 就 `*g = None` 重建 Layer，旧窗口的 DComp visual 被拆掉，于是黑屏。1.12.0 会话化多窗口时 session/preview 都按窗口了，只有图片 layer 还是全局；`qlr-app/src/app/chrome.rs` 的 `LAST_CHROME_W: AtomicI32` 同理。
+- **修法**：`static LAYERS: OnceLock<Mutex<HashMap<isize, Layer>>>`（`key = hwnd.0 as isize`），`is_active/has_chrome/hide/set_image/set_chrome/clear_chrome/present/present_offset/present_at/show` 全部加 `hwnd` 入口参数；`hide(hwnd)` 只删自己的 map 项；`chrome.rs` 改 `LAST_CHROME_W: OnceLock<Mutex<HashMap<isize, i32>>>` 并让 `forget_gpu_chrome(hwnd)` 只清自己；app 侧 17 处调用点传对应窗口。
+- **量**：`scripts/verify-multiwin.ps1` 新增 9 条（ImageA→pin→ImageB→回看旧窗），从 9 PASS 到 **18 PASS / 0 FAIL**；旧窗 ink 0.988 锁前/锁后不变，新窗 1.000，`新建 GPU 图片层` 日志 =2。
