@@ -2829,3 +2829,25 @@ lo = min_window_w / base_w
 `portable.lock` 存在才走便携模式（`<exe目录>\UserData\logs\app.log`）；没有它就装到 `%LOCALAPPDATA%\QLrust\logs\app.log`。这一轮写探针时忘了建锁文件，结果按 `<exe目录>` 找日志、`Test-Path` 为假、`Select-String` 一条都匹配不到，被误判成"新功能完全没跑"——实际日志里 `THUMB card ... 32ms` 都在。
 
 另外两块同源的坑：`_probe` 脚本里 `SetCursorPos`（或 `mouse_event(MOVE)`）只对**有鼠标捕获或在同一输入队列**的窗口投 `WM_MOUSEMOVE`，跨进程合成移动可能只换来一条 `WM_SETCURSOR`；真要驱动自己得用真机鼠标或 CLI 入口（`--wheel` 等）。
+
+## #315 离屏 DIB 上不能用 `CLEARTYPE_QUALITY`，中文横笔会整段丢
+
+症状：悬停卡片里的文本"缺笔画"——「第」的下半截弓、「这」字里的"文"看不见，放大 3 倍看像素，笔画位置是**比正文更浅的一层**而不是没有。同一段字符串用 `DrawTextW` 直接画在窗口上完全正常。
+
+根因：ClearType 做子像素抗锯齿，把每个像素的覆盖率写进 R/G/B 三个通道（各自对应一个子像素的覆盖），alpha 不变。我们画在 **32bpp 离屏 DIB** 上，再 `SetDIBitsToDevice`（**不做 alpha 混合**）直接落屏、或转成 bitmaps 给 DComp，RGB 里那份"子像素覆盖率"就被当成颜色用——细笔画只剩 1/3 覆盖，视觉上整段消失、粗笔画发虚。
+
+修法：离屏排版只用 `ANTIALIASED_QUALITY`（灰度抗锯齿，覆盖率落在 alpha 与 RGB 的平均亮度上，落屏不变形）。`snapshot.rs::create_font` 里那句 `out_quality` 改一处即可。**不要**改成 `CLEARTYPE_QUALITY` 再配 `AlphaBlend`——缩略图通道仍然要 `SetDIBitsToDevice`（见 #313），改一边就得全改。
+
+同源的第二个坑：`Segoe UI` 没有 CJK 字形，靠字体链接在小字号下**缺笔画**（13 px 「邯郸」只剩一半）。中文卡片必须显式指定 `"Microsoft YaHei UI"`，代码用 `"Consolas"`；字号 13 px 太糊，15 px 才分辨得出「第 1 行」这种锚点。
+
+## #316 悬停类探针：`SetCursorPos` 不投 `WM_MOUSEMOVE`，`PrintWindow` 在这窗上全黑
+
+症状一：写脚本 `SetCursorPos(x, y)` 停在某行上，400 ms 过去卡片不弹，日志里连 `cursor_over` 都没到。
+
+根因：`SetCursorPos` 只改系统光标位置，**不会**给没有鼠标捕获、也不在同一输入队列的窗口投 `WM_MOUSEMOVE`；我们靠 `WM_MOUSEMOVE` 里的客户区坐标算"悬停在哪一行"，于是永远等不到。`WM_SETCURSOR` 偶尔会来一条（`SendMessage` 语义不同），但那条里没有可靠的客户区坐标。
+
+修法：探针改用 `mouse_event(MOUSEEVENTF_MOVE, dx, dy, 0, 0)` 合成**相对移动**（跨进程也能投递），先移到窗口中心再移到目标行；`thumbnail` 侧则额外用 `GetCursorPos` + `WindowFromPoint` 判"光标真在这窗上"，两条都满足才起 400 ms 计时（真机手抖挪出窗口就取消）。
+
+症状二：`PrintWindow(PW_RENDERFULLCONTENT)` 抓这个窗口得到**全黑**，`Graphics.CopyFromScreen` 才拿到内容。
+
+根因：窗口是 `WS_EX_LAYERED | WS_EX_NOACTIVATE`，内容一部分在 DComp 视觉层（独立合成树），`PrintWindow` 的重定向绘制只走 GDI 那一层。这不是新坑（#54 的 `PW_RENDERFULLCONTENT` 对纯 GDI 窗仍然有效），但**分层/合成窗口**必须用屏幕拷贝；屏幕拷贝的代价是会抓到别的窗口——抓图前先 `SetWindowPos` 到已知位置并确认它没被盖住，抓完裁固定矩形。

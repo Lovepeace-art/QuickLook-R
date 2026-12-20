@@ -1438,3 +1438,12 @@ media 15 / mediashape 13。
 - 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **537 passed / 0 failed / 18 ignored**；`scripts/verify-layers.ps1` → **17 PASS / 0 FAIL**；fmt / clippy 零输出。
 - 探针环境坑：①临时目录里没有 `portable.lock` 时日志落在 `%LOCALAPPDATA%\QLrust\logs\app.log`，别在 `<exe目录>\UserData\logs` 里找（CONVENTIONS #314）②造两种文件（有缩略图的图 / 没有缩略图的 txt）才能同时验证"缩略图版"和"图标版"卡片。
 - 下一步候选：①卡片目前只覆盖"文件夹视图的悬停"，压缩包视图（条目没有磁盘路径）与右键菜单都还没做，要做得先定"压缩包条目怎么取缩略图"（多半只能给图标）②`Thumb` 缓存不做按像素压缩（64 条 × 220×108×4 ≈ 6 MB 上限），若要缓存上千张得换策略③多显示器负坐标窗口的翻边未测（`card_rect` 用的是内容区边界，原理上不受影响，但没实机验过）。
+
+### 2026-12-20 · 1.15.17：悬停卡片只留内容 + 置顶复核（接力说明）
+
+- 用户诉求（m02085）：「预览窗被新开的程序盖住了。文件夹可以这么处理，能出缩略的才出现，不能出的就不要出现了。可以做到第二档」——三件事：①打开外部程序后预览窗不被盖住 ②卡片只留内容、画不出内容的格式不弹 ③第二档：文本/代码/MD/PDF/SVG/HTML/表格 自己渲染内容快照。
+- 现状（已改、已本地提交）：①`retopmost_after_open()`（`boot.rs`）+ `TIMER_RETOPMOST_LATE`（`session.rs`，1.5 s）+ `WM_ACTIVATE` 失活分支，判据 `topmost || video || mpv`（commit `1f1c22d`）。②`window/thumb_card.rs` 重写只画内容、`Status::Ready` 之外不弹（commit `93312bb`）。③`window/snapshot.rs`（文本/Markdown 样式/表格 → BGRA）+ `app/cardshot.rs`（PDF/SVG/MD/HTML/代码/文本/表格分派）+ `thumbnail::set_card_shot()`，渲染只在后台线程；docx/pptx/xps 等系统保真格式返回 `None`。
+- 实测：`CARD alpha.md markdown 204x144 5ms`、`delta.pdf pdf 102x144 73ms`（A4 竖版）、`gamma.csv text 204x144 0ms`、`note.txt text 204x144 4ms`、`report.docx document 不自己画`、`sheet.xlsx sheet 204x144 1ms`；截图 `_bench\shots\card-txt.png`（真文本 7 行）/ `card-docx.png`（不弹）。
+- 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **548 passed / 0 failed**（24 个 target）；`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-layers.ps1` → **17 PASS / 0 FAIL**。
+- 两个新坑（CONVENTIONS #315 / #316）：离屏 DIB 上 `CLEARTYPE_QUALITY` 会把子像素覆盖率写进 RGB，落屏后中文横笔整段丢（只能用 `ANTIALIASED_QUALITY`；中文要显式 `Microsoft YaHei UI`）；悬停探针必须 `mouse_event(MOUSEEVENTF_MOVE)`，`SetCursorPos` 不投 `WM_MOUSEMOVE`，而分层/合成窗口 `PrintWindow` 全黑、只能屏幕拷贝。
+- 下一步候选：①docx/pptx 若也要出内容卡，得给 `IPreviewHandler` 那套加"离屏渲染成位图"的路径（现在 `shell_candidate` 只走窗口宿主），代价不小，先问用户值不值 ②PDF 只取首页，若用户要"首页+缩略图列表"另立项 ③卡片尺寸 220×160 在 150%/200% DPI 下仍按 DIP 缩放，没有实机验过。

@@ -5211,3 +5211,27 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - `scripts/verify-layers.ps1` → **17 PASS / 0 FAIL**（新增「app 不直接调 GDI 绘制原语」）。
 - 实机（`_probe\probe24-thumb-card.ps1`，夹具 2 PNG + 1 txt）：`THUMB card blue-landscape.png 256x160 32ms`（冷、Shell 现解）、`green-portrait.png 148x256 7ms`（缓存命中）、`note.txt 拿不到（6ms）`（走图标版）；截图 `shot28-y106.png` / `shot28-y134.png` / `shot28-gone.png`（离开行即收）。
 - 已知未做：卡片不做多显示器负坐标翻边；压缩包视图不弹卡（条目没有磁盘路径，拿不到 Shell 缩略图）；目录行固定走图标版。
+
+## 2026-12-20 · 1.15.17：悬停卡片只留内容（画不出就不弹）+ 置顶复核
+
+### 用户诉求（一条消息，三件事）
+
+「预览窗被新开的程序盖住了。文件夹可以这么处理，能出缩略的才出现，不能出的就不要出现了。可以做到第二档」——①置顶时从预览窗打开外部程序，预览窗不能被新程序盖住；②悬停卡片只留内容（去掉名字/大小），画不出内容的格式不弹；③做"第二档"：文本/代码/Markdown/PDF/SVG/HTML/表格 我们自己渲染一张内容小图。
+
+### 1) 置顶复核（`fix(topmost)`，commit `1f1c22d`）
+
+旧逻辑只在初始显示/重新显示时 `SetWindowPos(HWND_TOPMOST)`，且复核条件用 `is_topmost()`——已经掉了就永不补。新增 `app/boot.rs::retopmost_after_open(hwnd, stage)`，判据改成"用户要置顶或正在播视频/音频"，三处触发：打开外部程序后立即、`TIMER_RETOPMOST_LATE`（1.5 s）补一次、`WM_ACTIVATE` 失活分支。
+
+### 2) 卡片只留内容 + 第二档自渲染（`feat(thumbnail)`，commit `93312bb`）
+
+- `window/thumb_card.rs` 重写：`ThumbCard{rect, thumb}` 只画白底 + 浅灰边框 + 等比居中；`thumb_card_inner_size()` 由 `card_layout()` 现算（两套减法分开写就会错 2 px）。`archive.rs::paint_thumb_card_dc` 只在 `Status::Ready` 画，目录/Missing/Pending/Failed 一律不弹。
+- `window/snapshot.rs`（新，573 行）：`text_snapshot`（样式码 0 正文 / 1 粗体标题 / 2 弱化灰）、`sheet_snapshot`（表头 + 网格 + 右对齐数字）、`visible_lines`/`visible_columns` 纯函数；底座走 `window::render_to_bgra`（32bpp top-down DIB，落屏 `SetDIBitsToDevice`，不是 AlphaBlend）。
+- `app/cardshot.rs`（新）：按 `kind_for_path` 分派——Pdf 首页 / Svg / Markdown（`markdown::render` 带样式）/ Html / 代码（`code::render`）/ 文本 / 表格；其余 `None`。`thumbnail::set_card_shot(fn)` 注册，渲染只在后台线程。
+- **字体坑（CONVENTIONS #315）**：离屏 DIB 上用 `CLEARTYPE_QUALITY` 会把子像素覆盖率写进 RGB，截图/`SetDIBitsToDevice` 之后横笔整段丢（「第」的弓、「这」里的文消失），只用 `ANTIALIASED_QUALITY`；13 px 中文太糊 → 15 px + "Microsoft YaHei UI"（`Segoe UI` 无 CJK）+ 行高 16→18。
+
+### 验证（本机，2026-12-20）
+
+- `cargo test --workspace` → **548 passed / 0 failed**（24 个 target；新增 snapshot 布局/字体、cardshot 分派、thumb_card 布局用例）。
+- `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-layers.ps1` → **17 PASS / 0 FAIL**。
+- 实机（`_bench\probe_card.ps1`，夹具 `_bench\fixture-card`）：`CARD alpha.md markdown 204x144 5ms`、`delta.pdf pdf 102x144 73ms`、`gamma.csv text 204x144 0ms`、`note.txt text 204x144 4ms`、`report.docx document 不自己画 0ms`、`sheet.xlsx sheet 204x144 1ms`；截图 `card-txt.png`（真文本行 7 行）/ `card-docx.png`（docx 不弹）。
+- 已知未做：卡片第一行因为卡片有 8 px 内边距，滚动列表首行悬停时卡片会稍微压在行上（用户未报）；docx/pptx 的系统保真渲染不进卡片（可见性见 CONVENTIONS #316）。
