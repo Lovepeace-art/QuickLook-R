@@ -5235,3 +5235,35 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-layers.ps1` → **17 PASS / 0 FAIL**。
 - 实机（`_bench\probe_card.ps1`，夹具 `_bench\fixture-card`）：`CARD alpha.md markdown 204x144 5ms`、`delta.pdf pdf 102x144 73ms`、`gamma.csv text 204x144 0ms`、`note.txt text 204x144 4ms`、`report.docx document 不自己画 0ms`、`sheet.xlsx sheet 204x144 1ms`；截图 `card-txt.png`（真文本行 7 行）/ `card-docx.png`（docx 不弹）。
 - 已知未做：卡片第一行因为卡片有 8 px 内边距，滚动列表首行悬停时卡片会稍微压在行上（用户未报）；docx/pptx 的系统保真渲染不进卡片（可见性见 CONVENTIONS #316）。
+
+## 2026-12-20 · 1.15.27：滚轮滚动不再闪一帧（整窗一次上屏）+ 音频进度条可点击定位
+
+> 用户反馈（原话）：「pdf每次滚动都会闪一下，就像重新加载一样」「Excel这些也会。还有音频文件的操作逻辑要和视频一样」。
+
+### 1) 滚动闪烁 = 一帧内两次 `BitBlt`（commit `369de75`）
+
+- **根因**：每个预览通道的 `repaint` 都是「先 `PaintBuffer` 画主体 → `present` 上屏 → 再 `GetDC` 画叠加层/发丝边」。滚动时主体位置变了、叠加层（滚动条滑块、圆角发丝边）也跟着变，于是同一帧里先出现"新主体 + 旧滚动条/旧边框"，下一微秒才被第二次 `BitBlt` 补正——肉眼就是一下闪。
+- **改法**：把叠加层与发丝边的绘制全部搬进**同一块缓冲**，一帧只 `BitBlt` 一次。
+  · `window::paint_overlays_dc(hdc, &layout)` / `window::paint_window_frame_dc(hdc, hwnd)` 新增 `*_dc` 变体（原来的 `paint_overlays` / `paint_window_frame` 变薄包装，留给视频/音频那种自绘子窗口的兜底路径）；
+  · `chrome.rs` 的 pdf-flow、bitmap（两处）、doc-with-sel 路径删掉 `paint_overlays(hwnd, …)` 与 `paint_window_frame(hwnd)` 的二次上屏调用，改为在缓冲里画完再 `present`；
+  · `window/sheet_tabs.rs` 抽出 `paint_sheet_tabs_dc(dc, area, doc, active)`，表格通道也在缓冲里画标签栏。
+- **验证**（`_bench\probe-dc2.ps1`：`GetDC`+`BitBlt` 取单窗干净帧，算边框 2 px 环带亮度 `ring` 的 spread）：
+  · 修前 `delta.pdf` 滚轮 4 档 `225.2 → 217.3 / 216.2`（spread≈8，就是那一下闪）；
+  · 修后 `delta.pdf` 631×924 四帧全 198.21（spread **0.00**）、`demo.rs` 880×748 全 195.39、`demo.md` 全 194.27、`plugin-demo.xlsx` 全 191.92；
+  · 目视 `_bench\pdf-n3.png`（右侧细滚动条正常）、`_bench\sheet-n2.png`（底部标签栏活动态强调线正常）。
+  · `scripts/verify-layers.ps1` 补两条静态断言：`发丝边画进同一块缓冲`、`只有视频/音频兜底路径补画边框`（`chrome.rs` 里 `paint_window_frame(hwnd)` ≤1 次）→ **19 PASS / 0 FAIL**。
+
+### 2) 音频点进度条定位（对齐视频）
+
+- **差异**：视频自 1.15.9 起「点进度条按比例跳转」（`boot.rs` `WM_LBUTTONDOWN` 里 `video_bar_rect` + `video_seek_to`），音频一直只有空格/左右键/滚轮，点那条轨道没反应。
+- **改法**：
+  · `qlr-platform/window/audio.rs` 抽出 `AUDIO_BAR_PAD: i32 = 24` 与 `audio_track_rect(area)`——**绘制用的左右留白与命中用的同一份**（原来是绘制函数里的字面量，命中拿不到，写两份必然错位）；太窄时退化成零宽矩形，命中判断用 `track.right > track.left` 兜住。
+  · `app/media.rs` 新增 `audio_seek_to(target_ms)`（绝对定位，暂停中也能跳，跳完不自动续播——与视频一致）。
+  · `app/boot.rs` `WM_LBUTTONDOWN` 在拖边判定之前加音频条分支：命中轨道 → 按比例算目标毫秒 → `audio_seek_to` → `return`。
+- **验证**（`_bench\probe-audioseek.ps1`，`audio-demo.wav` 2000 ms，点客户区 75% 处）：日志 `AUDIO 定位 1536ms / 2000ms`（= 2000×0.75，误差 0）。探针坑：不带 `portable.lock` 时日志落在 `%LOCALAPPDATA%`（CONVENTIONS #314）。
+
+### 回归（本机，2026-12-20）
+
+- `cargo test --workspace` → **549 passed / 0 failed / 18 ignored**（新增 `audio_track_rect_is_padded_and_inside_the_bar`）；`cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` 零输出。
+- `scripts/verify-layers.ps1` **19 PASS**、`verify-sheet.ps1` **15 PASS**、`verify-docx.ps1` **29 PASS**、`verify-pptx.ps1` **30 PASS**。
+- `scripts/smoke.ps1`：14 项 PASS，`热键处理链` 一项 FAIL（`callbacks=0`，本会话桌面被锁、模拟按键进不来；未触碰热键代码）。

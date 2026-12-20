@@ -1448,6 +1448,15 @@ media 15 / mediashape 13。
 - 两个新坑（CONVENTIONS #315 / #316）：离屏 DIB 上 `CLEARTYPE_QUALITY` 会把子像素覆盖率写进 RGB，落屏后中文横笔整段丢（只能用 `ANTIALIASED_QUALITY`；中文要显式 `Microsoft YaHei UI`）；悬停探针必须 `mouse_event(MOUSEEVENTF_MOVE)`，`SetCursorPos` 不投 `WM_MOUSEMOVE`，而分层/合成窗口 `PrintWindow` 全黑、只能屏幕拷贝。
 - 下一步候选：①docx/pptx 若也要出内容卡，得给 `IPreviewHandler` 那套加"离屏渲染成位图"的路径（现在 `shell_candidate` 只走窗口宿主），代价不小，先问用户值不值 ②PDF 只取首页，若用户要"首页+缩略图列表"另立项 ③卡片尺寸 220×160 在 150%/200% DPI 下仍按 DIP 缩放，没有实机验过。
 
+### 2026-12-20 · 1.15.27：整窗一次上屏 + 音频点条定位（接力说明）
+
+- 用户诉求（m02637 / m02665）：「pdf每次滚动都会闪一下，就像重新加载一样」「Excel这些也会。还有音频文件的操作逻辑要和视频一样」。
+- 现状（已改、已本地提交）：①每个通道的叠加层与发丝边不再二次 `GetDC` 上屏，全部画进同一块缓冲（`paint_overlays_dc` / `paint_window_frame_dc` / `paint_sheet_tabs_dc`；video/audio 自绘子窗口保留 `paint_overlays(hwnd, …)` 兜底），commit `369de75`。②音频条补"点轨道定位"：`window/audio.rs` 出 `AUDIO_BAR_PAD` + `audio_track_rect(area)`（绘制/命中同一份），`app/media.rs` 出 `audio_seek_to(ms)`，`boot.rs` 在拖边判定前命中轨道即跳。
+- 实测：边框 2 px 环带亮度 spread（`_bench\probe-dc2.ps1` + `GetDC`/`BitBlt` 单窗帧）pdf 修前≈8（225.2→217.3/216.2）→ 修后四帧全 198.21（0.00），demo.rs 0.00、demo.md 0.00、xlsx 0.00；音频点客户区 75% → `AUDIO 定位 1536ms / 2000ms`。
+- 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **549 passed / 0 failed / 18 ignored**；`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-layers.ps1` **19 PASS**、`verify-sheet.ps1` 15 PASS、`verify-docx.ps1` 29 PASS、`verify-pptx.ps1` 30 PASS；`smoke.ps1` 仅「热键处理链」FAIL（本会话桌面被锁、模拟按键进不来，与改动无关）。
+- 新坑（CONVENTIONS #317 / #318）：一帧两次 `BitBlt` 就是滚动闪烁的来源（装饰必须同缓冲）；绘制里的几何字面量必须提成公共函数，否则命中侧拿不到。
+- 下一步候选：①视频通道的顶栏/进度条仍走 DComp 浮层 + GDI 兜底，若用户再报"视频滚动闪"要一并收进缓冲（代价：浮层与 GDI 的时序要重排）②音频条只在"点轨道"这一行对齐了视频，视频还有"暂停图标叠加"，音频没有——用户若要求视觉也一致再补 ③`smoke.ps1` 的热键用例需要在交互桌面跑，agent 会话下一直 FAIL，可考虑加 `-SkipHotkey`。
+
 ### 2026-12-20 · 已发布 1.15.15（GitHub Release `v1.15.15`）
 
 - 版本号三处同步到 1.15.15（`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md`），commit `7f4671f`；tag `v1.15.15` 指向它。

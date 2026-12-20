@@ -2851,3 +2851,17 @@ lo = min_window_w / base_w
 症状二：`PrintWindow(PW_RENDERFULLCONTENT)` 抓这个窗口得到**全黑**，`Graphics.CopyFromScreen` 才拿到内容。
 
 根因：窗口是 `WS_EX_LAYERED | WS_EX_NOACTIVATE`，内容一部分在 DComp 视觉层（独立合成树），`PrintWindow` 的重定向绘制只走 GDI 那一层。这不是新坑（#54 的 `PW_RENDERFULLCONTENT` 对纯 GDI 窗仍然有效），但**分层/合成窗口**必须用屏幕拷贝；屏幕拷贝的代价是会抓到别的窗口——抓图前先 `SetWindowPos` 到已知位置并确认它没被盖住，抓完裁固定矩形。
+
+## #317 同一帧里"主体一次 BitBlt + 叠加层再一次 BitBlt"= 滚动时看见旧滚动条闪一下
+
+- **症状**：PDF / Excel 滚轮每滚一格，整窗像"重新加载"闪一下；截单帧看不出来，只有连续滚动才看得出来。
+- **根因**：每个通道的 `repaint` 都是「`PaintBuffer` 画主体 → 上屏 → 再 `GetDC` 画叠加层（滚动条滑块/翻页箭头）与发丝边」。滚动后主体位置变了，第一次 `BitBlt` 里滑块还是旧的 y，第二次 `BitBlt` 才补正——两次上屏之间那一帧就是"新内容 + 旧装饰"。
+- **修法**：叠加层与边框全部画进**同一块缓冲**（`paint_overlays_dc` / `paint_window_frame_dc` / `paint_sheet_tabs_dc`），一帧只 `BitBlt` 一次；原 `paint_overlays(hwnd, …)` / `paint_window_frame(hwnd)` 保留给视频/音频这种画面由子窗口自绘、我们只补装饰的通道。
+- **量**：`GetDC`+`BitBlt` 取单窗帧、算边框 2 px 环带亮度 spread——修前 pdf 四帧 `225.2 → 217.3 / 216.2`（spread≈8），修后全 198.21（0.00）。静态断言进 `scripts/verify-layers.ps1`：`chrome.rs` 里 `paint_window_frame(hwnd)` 至多 1 次。
+
+## #318 "画的时候是 24 px 留白、点的时候不知道"——绘制与命中必须共用同一份几何
+
+- **症状**：音频条画得很清楚，点那条轨道却没反应（只能空格/左右键），用户以为"音频不能点"。
+- **根因**：轨道左右留白 `24` 写在绘制函数内部当字面量，命中侧拿不到；而视频那边有 `video_bar_rect()` 统一给两边用，所以视频能点。
+- **修法**：把常量与矩形提到 `qlr-platform/window/audio.rs`（`AUDIO_BAR_PAD` / `audio_track_rect(area)`），绘制也用同一份；命中先用 `track.right > track.left` 挡掉超窄窗（否则除零）。
+- **量**：`audio-demo.wav`（2000 ms）点客户区 75% → 日志 `AUDIO 定位 1536ms / 2000ms`，误差 0；新增单测 `audio_track_rect_is_padded_and_inside_the_bar`。
