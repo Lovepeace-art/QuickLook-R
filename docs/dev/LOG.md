@@ -5108,3 +5108,33 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 实机观感：`_probe\resize-probe6.ps1`（20 步拖左边，逐帧打印 `WM_SIZE`/`WM_PAINT`/`RESIZE`）
   与 `resize-probe7.ps1`（先 `--wheel -1200` 滚到中段再拖边）——后者日志出现 1 条
   `KEEP-VIEW 重渲染保留视图位置（不归零）`，截图里仍是「第 13–39 行 / 共 500 行」。
+
+## 2026-12-20 · 1.15.16 续：边缘双向箭头悬停即出 + 文本/Markdown 末行不再被吞
+
+用户两条反馈：「双向箭头应该是鼠标放到边框能拉伸的时候就显示，而不是点击之后才显示」、
+「markdown 预览最后一行会被吞掉」。
+
+**改了什么**
+
+1. 光标命中边统一到**屏幕坐标**（`input.rs::sync_edge_cursor` / `boot.rs::WM_SETCURSOR`）。
+   `window_rect()` 是 `GetWindowRect`（屏幕）坐标，旧代码一边传客户区坐标、一边还减了 `rc.left/top`，
+   判定区整体平移一个窗口原点：真边框判"没命中"→ 悬停不出 ↔；只有按下去走
+   `WM_LBUTTONDOWN`（客户区 `hit_rect`，口径正确）才出现。现在两条路径都用屏幕坐标，
+   顺带消掉"WM_SETCURSOR 说没边、WM_MOUSEMOVE 说有边"造成的一明一暗闪烁。
+2. 文本行预算改用**内容区**高度（`input.rs::visible_rows` → `rows_in(chrome::frame(hwnd).content)`）。
+   原来按整个客户区算，多算了顶栏那一行多；748 高的窗口算出 30 行正文、实际只放得下 28 行，
+   滚到底时最后 1–2 行被窗口底边裁掉（用户看到的「最后一行被吞」）。`page_lines`（滚轮/翻页步长）
+   与富文本通道 `paint_rich_html` 都读同一个函数，一处改好两处生效。
+
+**验证**（本机，2026-12-20）
+
+- 真机光标（`_probe\cursor-probe18.ps1`，`mouse_event(MOUSEEVENTF_MOVE)` 贴边、**不点击**）：
+  右/左边缘 `WH_CURSOR=0x10011 IDC_SIZEWE`、上/下边缘 `0x10013 IDC_SIZENS`、
+  右下角 `0x1000D IDC_SIZENWSE`；修前同位置一直是 `0x10019 IDC_APPSTARTING`。
+- 真机末行（`_probe\verify17.ps1`，`demo.md` 393 行、880x748、`--wheel -120` ×220 滚到底）：
+  日志 `WRAP 原文 393 行 从 375 起，屏幕 28 行，宽 554px -> 折成 27 行（吃掉 18 原始行）`，
+  截图末条字行 `y=713`（离底边 34 px），第 393 行整行可读，状态行「第 376–393 行 / 共 393 行」。
+- `scripts/verify-layers.ps1` → **16 PASS / 0 FAIL**（新增两条断言：行预算必须走
+  `rows_in(frame(hwnd).content)`；光标两条路径必须都用屏幕坐标）。
+- 探针方法论（写进 CONVENTIONS #304 更正）：`SetCursorPos` 不给非捕获窗口发 `WM_MOUSEMOVE`，
+  拿它贴边探光标永远是"没命中"；必须 `mouse_event(MOUSEEVENTF_MOVE, dx, dy, …)`。

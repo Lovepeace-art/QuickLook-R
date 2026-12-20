@@ -1413,3 +1413,12 @@ media 15 / mediashape 13。
 - 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **519 passed / 0 failed / 18 ignored**；`scripts/verify-layers.ps1` 14 PASS；`scripts/verify-sheet.ps1` 15 PASS；`scripts/verify-pdf.ps1 -Pdf <夹具>\pdf_8page.pdf` PASS；`scripts/verify-mediashape.ps1` **11 PASS / 2 SKIP**；`scripts/smoke.ps1 -Exe target\release\qlrust.exe` **16 PASS / 1 FAIL**（「热键处理链」旧二进制同环境同样 FAIL）；fmt / clippy 零输出。
 - 环境坑：`CARGO_TARGET_DIR=D:\Ruanjian\cargo-target\qlrust` 与仓内 `target\` 是**同一个目录**（从后者往前者 `Copy-Item` 会报"无法用自身覆盖项"，构建产物本来就在位）；`verify-mediashape.ps1` 依赖 `<桌面>\qlrust-dev\compare\` 的 `big-sheet.xlsx` / `img-photo.jpg` / `video-demo.mp4`。
 - 下一步候选：①拖边期间仍是整窗重绘，"只重画受影响区"要等离屏合成改成分块拷贝（`PaintBuffer` 分块 + `BitBlt` 只拷脏矩形）②边缘光标目前只在 `WM_MOUSEMOVE` 里兜，若日后接真 `WS_THICKFRAME` 风格，可退回只依赖 `WM_SETCURSOR` ③`scrollbar_gutter()` 的 6 px 是拍出来的值（热区 8 px − 2 px 安全边），若要更宽的车道记得同步 `layout.rs` 的 `content.right` 与 `geometry_follows_dpi` 单测。
+
+### 2026-12-20 · 1.15.16 续：悬停双向箭头 + 文本末行（接力说明）
+
+- 用户诉求：①「双向箭头应该鼠标放到边框能拉伸的时候就显示，而不是点击之后才显示」②「markdown 预览最后一行会被吞掉」。
+- 现状（已改）：①`input.rs::sync_edge_cursor` / `boot.rs::WM_SETCURSOR` 统一用**屏幕坐标**判命中（原先一边客户区、一边减 `rc.left/top`，判定区平移一个窗口原点）；②`input.rs::visible_rows` 改走 `rows_in(chrome::frame(hwnd).content)`（原先整个客户区，多算顶栏高度 → 多 1–2 行）。
+- 实测：贴边不点击 → `0x10011 IDC_SIZEWE` / `0x10013 IDC_SIZENS` / `0x1000D IDC_SIZENWSE`（修前 `0x10019 IDC_APPSTARTING`）；`demo.md` 393 行滚到底末条字行 `y=713`（离底边 34 px），状态行「第 376–393 行 / 共 393 行」。
+- 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ 519 passed / 0 failed / 18 ignored；`scripts/verify-layers.ps1` → 16 PASS（新增「行预算按内容区算」「光标命中边用屏幕坐标」两条静态断言）；fmt / clippy 零输出。
+- 探针方法论：`SetCursorPos` 不给非捕获窗口发 `WM_MOUSEMOVE`，测悬停光标必须 `mouse_event(MOUSEEVENTF_MOVE, dx, dy, …)`；`GetCursorInfo` 在 agent 会话里能拿到正确形状（CONVENTIONS #304 的旧结论已更正）。
+- 下一步候选：①若日后接真 `WS_THICKFRAME`，可退回只依赖 `WM_SETCURSOR` ②右下角热区与滚动条车道（`scrollbar_gutter()`）在 100% DPI 下只剩 2 px 富余，想加宽要同步 `layout.rs` 与 `geometry_follows_dpi` 单测 ③富文本 HTML 通道目前只按 `rows_in` 估行数，折行更多时会提前分页，用户没报就不再动。

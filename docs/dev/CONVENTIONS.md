@@ -2741,3 +2741,25 @@ lo = min_window_w / base_w
 修法：脚本加 `Wait-Stable`（连续 4 次采样同尺寸才算稳定，最多等 8 s），开窗前与每次 `Drag-Edge` 之后都调一次。
 
 顺带修掉的两处过期断言：① 视频进度条自 1.15.9 起是 12 px 细轨（`window/audio.rs::video_bar_h`），脚本还按音频条的 52 px 扣，算出的比例永远差 6%；② 系统 `IPreviewHandler` 那两条（`SHELL 就绪` / 点选单元格）属于 1.10 之前的系统路线，xlsx 现在走原生渲染——本机没注册 Excel 处理器时应 SKIP 而不是 FAIL（原生表格只高亮一格，占窗口不到 0.1%，照搬 0.3% 阈值必然假红）。
+
+## #307 光标热区拿客户区坐标去比屏幕矩形：真边框上"没命中"，于是非点一下不出双向箭头
+
+症状（1.15.5 用户反馈）：「双向箭头应该是鼠标放到边框能拉伸的时候就显示，而不是点击之后才显示」——鼠标停在边框上光标还是普通箭头，按下去拖才变成 ↔。
+
+根因：`window_rect()` 是 `GetWindowRect`（**屏幕**坐标，见 `window/mod.rs:332` 的注释），而 `input.rs::sync_edge_cursor` 传的是 `client_xy(lparam)`（**客户区** 0..w/0..h），`boot.rs` 的 `WM_SETCURSOR` 又减了一次 `rc.left/top` 再拿去比屏幕矩形。判定区整体平移一个窗口左上角：屏幕上的"左边缘"落到 `x ≈ 2*left`，真正的边框反而判成"无边缘"。点击路径（`WM_LBUTTONDOWN` 用客户区 `hit_rect`）坐标是对的，所以只有点下去才出现 ↔。
+
+修法：两条路径都统一到屏幕坐标——`WM_MOUSEMOVE` 里 `edges_at(rc, x + rc.left, y + rc.top, margin)`，`WM_SETCURSOR` 里 `edges_at(rc, cx, cy, margin)`（`cursor_pos()` 本来就是屏幕坐标，别再减）。
+
+数字（`_probe\cursor-probe18.ps1`，真机 `mouse_event(MOVE)` 贴边，不点击）：右/左边缘 `0x10011 IDC_SIZEWE`、上/下 `0x10013 IDC_SIZENS`、右下角 `0x1000D IDC_SIZENWSE`；修前同位置是 `0x10019 IDC_APPSTARTING`（即根本没换）。
+
+顺带更正 #304 的取证限制：`GetCursorInfo` 在 agent 会话里**能**拿到正确形状，只要用 `mouse_event(MOUSEEVENTF_MOVE)` 做真实的相对移动；`SetCursorPos` 不会给非捕获窗口发 `WM_MOUSEMOVE`，拿它贴着边探永远是"没命中"。
+
+## #308 文本行预算按整个客户区算：状态行 + 正文比可见高度多 1–2 行，最后一行被窗口底边裁掉
+
+症状（1.15.5 用户反馈）：「markdown 预览最后一行会被吞掉」——状态行显示「第 375–393 行 / 共 393 行」，第 393 行只剩上半截贴在窗口底边。
+
+根因：`input.rs::visible_rows` 用 `rows_in(window::client_rect(hwnd))`（整个客户区，含顶栏高度），而正文是从 `layout.content.top`（顶栏以下）开始画的。748 高的窗口算出 30 行正文，实际只能放 28 行，多出来的两行画到内容区外面被裁掉。折行后的行预算、`page_lines`（滚轮/翻页步长）全都吃这个数，所以"滚到底也看不全最后一行"。
+
+修法：`visible_rows` 改成 `rows_in(chrome::frame(hwnd).content)`——和 `paint_code`（`chrome.rs:1921`）同一个口径；`rows_in` 本来就留了状态行那一行。富文本 HTML 通道（`paint_rich_html`）也读同一个函数，一并修好。
+
+数字（`_probe\verify17.ps1`，`demo.md` 393 行、880x748、`--wheel -120` × 220 滚到底）：日志 `WRAP 原文 393 行 从 375 起，屏幕 28 行 -> 折成 27 行`，截图上末条字行 `y=713`（离底边 34 px），第 393 行整行可读；修前同条件末行被切。

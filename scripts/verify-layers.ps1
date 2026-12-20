@@ -192,6 +192,24 @@ $mainRs = Join-Path $Root "crates\qlr-app\src\main.rs"
 $mainHit = (Select-String -Path $mainRs -Pattern 'use\s+windows' -Encoding utf8 | Measure-Object).Count
 Check "main.rs 零 use windows" ($mainHit -eq 0) "入口只该做参数解析与进程编排"
 
+# ---- 5. 坐标空间 / 行预算口径（1.15.16）----
+# 这两条都是"看起来能用、真机上手才发现"的历史 bug，靠人复述一定漂，钉成断言：
+#   5a 文本行预算必须按**内容区**算（`visible_rows` → `rows_in(frame(hwnd).content)`）。
+#      按整个客户区算会多出顶栏那 1–2 行，最后一行被窗口底边裁掉（用户：md/文本最后一行被吞）。
+#   5b 光标命中边必须统一在**屏幕坐标**上判。`window_rect` 是 `GetWindowRect`（屏幕），
+#      一旦拿客户区坐标去比，判定区整体平移一个窗口原点：真边框判成"没命中"，
+#      悬停不出双向箭头（用户：要点一下才显示）；两条路径口径不一致还会一明一暗地闪。
+$inputRs = Join-Path $Root "crates\qlr-app\src\app\input.rs"
+$bootRs = Join-Path $Root "crates\qlr-app\src\app\boot.rs"
+$inputText = Get-Content $inputRs -Raw -Encoding utf8
+$bootText = Get-Content $bootRs -Raw -Encoding utf8
+$rowsByContent = ($inputText -match "fn visible_rows[\s\S]{0,400}?rows_in\(chrome::frame\(hwnd\)\.content\)")
+Check "文本行预算按内容区算" $rowsByContent "visible_rows 必须走 rows_in(frame(hwnd).content)"
+$edgeSideOk = (($inputText -match "edges_at\(rc, x \+ rc\.left, y \+ rc\.top,") -and
+               ($bootText -match "edges_at\(rc, cx, cy,") -and
+               ($bootText -notmatch "cx - rc\.left"))
+Check "光标命中边用屏幕坐标" $edgeSideOk "WM_SETCURSOR 用 (cx,cy)，WM_MOUSEMOVE 用客户区+rc 原点"
+
 # ---- 汇总 ----
 $failed = ($script:results | Where-Object { $_.结果 -eq "FAIL" }).Count
 $passed = ($script:results | Where-Object { $_.结果 -eq "PASS" }).Count
