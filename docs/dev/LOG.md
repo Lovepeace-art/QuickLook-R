@@ -5138,3 +5138,11 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
   `rows_in(frame(hwnd).content)`；光标两条路径必须都用屏幕坐标）。
 - 探针方法论（写进 CONVENTIONS #304 更正）：`SetCursorPos` 不给非捕获窗口发 `WM_MOUSEMOVE`，
   拿它贴边探光标永远是"没命中"；必须 `mouse_event(MOUSEEVENTF_MOVE, dx, dy, …)`。
+- 打包产物复核（`dist\qlrust-1.15.5-win64.zip`，21,736,077 字节 / exe 4,510,208 字节，复制到
+  `<桌面>\qlrust-try-1155` 运行，普通目录才有 high 完整性）：
+  - 沿右边缘 x 扫（`_probe\cursor-probe21.ps1`，真实鼠标移动不点击）：`x=1396/1399`（窗口 520..1400）
+    → `0x10011 IDC_SIZEWE`；`x≤1391` → `0x10003 IDC_ARROW`；日志同步 `CURSOR Some(Arrow) -> SizeWE`。
+  - 40 行夹具滚到底（`_probe\verify23-packaged-bottom.ps1`）：状态行「第 13–40 行 / 共 40 行」，
+    第 40 行 `END-L40` 整行可见且离底边还有余量（截图 `_probe\shot24-packaged-lastline.png`）。
+  - 注意：包内 exe 直接在**仓库内** `dist\` 下跑会因工作目录低完整性标签报托盘 `0x80070005`（#29），
+    这是环境问题，与本次两处改动无关。
