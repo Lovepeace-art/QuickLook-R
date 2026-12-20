@@ -1,6 +1,31 @@
 # 更新日志（CHANGELOG）
 
-> 完整历史发布见 **GitHub Releases**（tag：`v1.8.2` … `v1.15.13`）。下方只记录仓库内的工程化变更。
+> 完整历史发布见 **GitHub Releases**（tag：`v1.8.2` … `v1.15.15`）。下方只记录仓库内的工程化变更。
+
+## 1.15.15（2026-12-20）— 文件夹预览 + 悬停内容卡片 + 拖边/滚动条手感重做
+
+### 新增功能
+
+- 文件夹预览：`Kind::Folder` + `qlr-platform::folder`（单层枚举、属性过滤）+ 列表视图 + 底栏计数 + 后台递归总大小（120 ms 节流，可取消）。
+- 悬停内容卡片：`thumbnail` 异步段（LRU 64、`inflight` 去重、失败也缓存）+ `window/thumb_card` 绘制原语 + 400 ms 悬停状态机；文本/代码/Markdown/HTML/SVG/PDF 首页/表格 走 `window/snapshot` 自己渲染，docx/pptx/xps 不弹卡。
+- 压缩包预览底栏：条目数 + 解压后大小 + 包体大小。
+
+### 体验优化
+
+- 拖边改大小：同尺寸短路、右边缘可拖（`scrollbar_gutter`）、悬停即出双向箭头（`sync_edge_cursor` 统一屏幕坐标）、改完保留视图位置、只重画受影响区。
+- 滚动条：12 → 6 px；`scrollbar_drag_at` 改为现算面积，点灰条即可拖；PDF 滚到底贴底、页码取 `PdfFlow::main_page`。
+- 文本/Markdown 末行不再被裁（`visible_rows` 走 `rows_in(frame(hwnd).content)`）。
+- 「在其他应用打开」按选中项分流；图片换文件复用 GPU 层（41 ms → 1 ms）；视频进度条只由浮层画。
+
+### 问题修复
+
+- 打开外部程序后复核置顶（`retopmost_after_open`：立即 / 1.5 s / 失活）。
+- 悬停提示气泡抽成 `paint_hint()` 并在各通道收尾补画，不再被内容盖住。
+
+### 其他变更
+
+- `scripts/pack.ps1` 全部 7 个插件 dll 随包（废除 CONVENTIONS #194 的可选插件约定）。
+- 版本号三处同步到 1.15.15；dev 日志中的 1.15.16 / 1.15.17 为内部编号。
 
 ## 1.15.14（2026-12-19）— 图片 GPU 直出 + 视频浮层，滚轮缩放不闪不错位
 
