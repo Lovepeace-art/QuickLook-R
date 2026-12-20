@@ -95,18 +95,20 @@ try {
     } else {
         Write-Warning '未找到 libmpv-2.dll：视频将回退 MF（无声）。'
     }
-    # 插件：示例插件（视频占位图）+ Office/压缩包预览（插件 ABI 的第一个真实用例）。
-    # 格式扩展插件（字体 / 文本类 / 图片 / tar / 旧Office 保真）源码在仓库里，但**正式发布不带**这些可选 dll。
-    # 本地测试构建加 -WithOptionalPlugins 才会一并打进 plugins\。
-    $bundled = @('qlr_plugin_demo.dll', 'qlr_plugin_office.dll')
+    # 插件：**所有**构建出来的插件 dll 一律随包（1.15.16 起）。
+    #
+    # 用户决定废除"按需安装 dll 插件"的约定：少一个 dll = 少一类格式能看
+    # （字体 / rtf / webp+RAW / tar / 旧 Office 保真），用户却只看到"这文件打不开"。
+    # 体积代价 ~0.6 MB（压缩后更小），换来"装完即全格式"，不值得再让用户自己判断。
+    # `-WithOptionalPlugins` 保留为兼容开关（现在是默认行为，不再改变结果）。
+    $bundled = Get-ChildItem (Join-Path $repo 'target\release') -Filter 'qlr_plugin_*.dll' -File |
+        Sort-Object Name |
+        ForEach-Object { $_.Name }
     if ($WithOptionalPlugins) {
-        $bundled += @(
-            'qlr_plugin_font.dll',
-            'qlr_plugin_textfmt.dll',
-            'qlr_plugin_image.dll',
-            'qlr_plugin_tar.dll',
-            'qlr_plugin_fidelity.dll'
-        )
+        Write-Host '  （-WithOptionalPlugins 已无作用：1.15.16 起所有插件 dll 默认随包）'
+    }
+    if ($bundled.Count -eq 0) {
+        Write-Warning '没找到任何 qlr_plugin_*.dll：先 cargo build --release 再打包。'
     }
     foreach ($dll in $bundled) {
         $plugin = Join-Path $repo ('target\release\' + $dll)
