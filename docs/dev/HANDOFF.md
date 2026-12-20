@@ -1457,6 +1457,16 @@ media 15 / mediashape 13。
 - 新坑（CONVENTIONS #317 / #318）：一帧两次 `BitBlt` 就是滚动闪烁的来源（装饰必须同缓冲）；绘制里的几何字面量必须提成公共函数，否则命中侧拿不到。
 - 下一步候选：①视频通道的顶栏/进度条仍走 DComp 浮层 + GDI 兜底，若用户再报"视频滚动闪"要一并收进缓冲（代价：浮层与 GDI 的时序要重排）②音频条只在"点轨道"这一行对齐了视频，视频还有"暂停图标叠加"，音频没有——用户若要求视觉也一致再补 ③`smoke.ps1` 的热键用例需要在交互桌面跑，agent 会话下一直 FAIL，可考虑加 `-SkipHotkey`。
 
+### 2026-12-20 · 已发布 1.15.17（GitHub Release `v1.15.17`）
+
+- 版本号三处同步到 1.15.17（`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md`）+ CHANGELOG 条目，commit `f080a81`；`Cargo.lock` 跟随 `748d1fa`；tag `v1.15.17` 指向 `748d1fa`（annotated tag `68c7730`）。
+- 发布内容：`b4302a8` 收起预览释放全部常驻缓存 + 上一帧 3 分钟滑动 TTL、`91f7123` GPU 图片层按 HWND 隔离（锁定多窗口不再黑屏）、`cb4ad6d` / `52d8e66` README 对比复测与 `40983d5` / `b235d6e` 文档。相对 v1.15.16 共 8 个提交（39 文件 / +848 −136），没有配置项与插件 ABI 变化。
+- 产物：`dist\qlrust-1.15.17-win64.zip` **22,100,012 字节**（SHA256 589FC40E2306CF18F83A3334819E4AB80ECB2A00BFC79689EB194FAE5B1A3920）、`qlrust.exe` **4,561,920 字节（版本资源实测 1.15.17.0）**、7 个插件 dll + `pdfium.dll` + `libmpv-2.dll` + `SHA256SUMS.txt`（1242 字节）。
+- 发布说明：`dist\RELEASE_NOTES.md`（中文/英文双栏，结构「体验优化 / 问题修复 / 其他变更 / 升级建议 + Full Changelog」；参考 1.15.9 与 DeepSeek Harness Release 的写法）。上传资产：zip + `SHA256SUMS.txt`。
+- 回归（发版前全跑）：`cargo test --workspace` **550 passed / 0 failed / 18 ignored**；`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-layers.ps1` **19 PASS**、`verify-residency.ps1` **16 PASS**、`verify-multiwin.ps1` **18 PASS**、`verify-docx.ps1` 29 PASS、`verify-pptx.ps1` 30 PASS、`verify-sheet.ps1` 15 PASS。
+- 发布后校验：`gh api .../releases/latest` → `v1.15.17`（published 2026-12-20T11:28:51Z），资产 `qlrust-1.15.17-win64.zip 22100012`、`SHA256SUMS.txt 1242`，digest 与本地 zip SHA256 一致。
+- dist 未清理：1.15.16 与 1.15.17 的目录/zip 并存（本轮用户只要求发布，不动旧产物）。
+
 ### 2026-12-20 · 已发布 1.15.16（GitHub Release `v1.15.16`）
 
 - 版本号三处同步到 1.15.16（`Cargo.toml` / `crates/qlr-app/resources/qlrust.rc` / `README.md`）+ CHANGELOG 条目，commit `4df754e`；`Cargo.lock` 跟随 `24d877a`；tag `v1.15.16` 指向 `24d877a`。
