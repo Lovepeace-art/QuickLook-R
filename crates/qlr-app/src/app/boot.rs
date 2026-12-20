@@ -1187,8 +1187,12 @@ unsafe extern "system" fn wndproc_body(
             WM_SETCURSOR => {
                 let over = window::cursor_pos()
                     .map(|(cx, cy)| {
+                        // 1.15.16 修：`window_rect` 是**屏幕**坐标，`cursor_pos` 也是屏幕坐标，
+                        // 直接比。以前减了 `rc.left/top`（换成客户区坐标）又去跟屏幕矩形比，
+                        // 判定区被平移了一个窗口原点：真边框上判成"没命中" → 系统随后把
+                        // 光标刷回箭头，悬停时双向箭头一明一暗地闪。
                         let rc = window::window_rect(hwnd);
-                        edges_at(rc, cx - rc.left, cy - rc.top, resize_margin(hwnd))
+                        edges_at(rc, cx, cy, resize_margin(hwnd))
                     })
                     .unwrap_or_default();
                 let dragging = with_state(|s| s.resize_edges).flatten().unwrap_or_default();

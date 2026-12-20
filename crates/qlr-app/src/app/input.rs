@@ -242,7 +242,11 @@ pub(crate) fn scroll_clamp(current: usize, delta: isize, total: usize, rows: usi
 /// 30 行正文，加上状态行就是 `16 + 31*24 = 760 > 748` —— 最后一行被窗口裁掉半截，
 /// 用户看到的就是"md 和文本最后一行显示不全"。
 pub(crate) fn visible_rows(hwnd: HWND) -> usize {
-    rows_in(window::client_rect(hwnd))
+    // 1.15.16 修：按**内容区**算，不能再按整个客户区。
+    // 内容区已经扣掉顶栏（顶栏是窗口的一部分，但正文从它下面才开始），
+    // 用客户区会多算顶栏那 1–2 行：状态行 + 正文比可见高度还高，
+    // 最后一行被窗口底边裁掉半截——就是用户反馈的"md / 文本最后一行被吞"。
+    rows_in(chrome::frame(hwnd).content)
 }
 
 /// 给定一块内容区，能放几行正文（不含顶部留白与状态行）。
@@ -1339,8 +1343,14 @@ pub(crate) fn sync_edge_cursor(hwnd: HWND, lparam: LPARAM) {
     if busy {
         return;
     }
+    // 1.15.16 修：`client_xy` 给的是**客户区**坐标，`window_rect` 是**屏幕**坐标，
+    // 两者直接比等于把判定区平移了一个窗口左上角——屏幕上的"左边缘"落到 x≈2*left，
+    // 真正的边框反而判成"没命中"，于是悬停永远不出双向箭头（用户 1.15.5 反馈：
+    // "要点一下才显示"）。点击路径 `WM_LBUTTONDOWN` 用的是客户区 `hit_rect`，所以只有
+    // 点下去才正常。这里换算到屏幕坐标后再判。
     let (x, y) = client_xy(lparam);
-    let edges = edges_at(window::window_rect(hwnd), x, y, resize_margin(hwnd));
+    let rc = window::window_rect(hwnd);
+    let edges = edges_at(rc, x + rc.left, y + rc.top, resize_margin(hwnd));
     let kind = edges.cursor();
     // 变了才记一行：光标消息太热，每次移动都刷日志会把现场淹掉。
     with_state(|s| {
