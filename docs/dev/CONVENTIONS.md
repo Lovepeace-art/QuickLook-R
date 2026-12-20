@@ -2784,3 +2784,48 @@ lo = min_window_w / base_w
 修法：新增 `window::scrollbar_hit_rect(area)` = 轨道**只往左**扩 6 px（总命中 12 px、右边界不变），`scrollbar_drag_at` 用它（表格分支同样改）；绘制仍走 `scrollbar_rect`。滑块内边距同时从左右 3 px 收到 1 px——给 12 px 轨道留的内缩在 6 px 上会把滑块挤成一条线。
 
 数字：打包产物截图像素扫描，轨道 `x=620..625`（6 px），右侧 `x=626..630` 仍是拖边车道；`_probe\cursor-probe21.ps1` 同款贴边扫仍能得到 `0x10011 IDC_SIZEWE`。
+
+## #311 命中区只许"从面积算"一次：拿已画出的轨道矩形再去问 `scrollbar_hit_rect` 会缩两遍
+
+1.15.16 加 `scrollbar_hit_rect(area)` 之后，`chrome::scrollbar_drag_at` 还是老写法：先从 `layout.bar`（`Some(scrollbar_rect(below))`，**已经**扣过 `scrollbar_w()+scrollbar_gutter()` 的轨道矩形）判"有没有条"，再把这个矩形当 `area` 传给 `scrollbar_hit_rect` —— 于是 gutter 与滑条宽度被**减了两次**，命中区整体左移 12 px。
+
+表现（用户原话）："必须要点击在灰色条左边的白色区域，才能拖动滚动条"。缩窄到 6 px 之后更明显：灰条正中点不中，要点到灰条左侧 6 px 的空白里。
+
+修法：`scrollbar_drag_at` 自己取**面积**——`is_sheet_view()` 时 `layout::sheet_area(&layout)`，否则 `layout.below_chrome`（前提 `layout.bar.is_some()`，它只表示"这条通道有滚动条"）——再调 `scrollbar_hit_rect(area)`。口径只有一处：绘制 `scrollbar_rect(area)`、命中 `scrollbar_hit_rect(area)`、拖拽映射都吃同一个 `area`。
+
+数字（`_probe\probe23-scrollbar-hit.ps1`，880×748 窗、`long.md` 400 行）：轨道 `[868,874]`、命中区 `[862,874]`；x=871（灰条正中）与 x=866（灰条左 2 px）都命中并跳到「第 204–231 行」，x=877（拖边车道）不命中、`CURSOR -> SizeWE`。单测 `scroll.rs::tests::hit_rect_covers_the_painted_track` 钉住 `hit.right == track.right`。
+
+探针坑（同一条脚本里踩到的）：`mouse_event` 的 wheel delta 在 PowerShell 里按 `uint` 传会溢出（`-120` 报"值太大或太小"），要发滚轮就用 CLI `qlrust --wheel -1200` 转发；开测前必须 `Get-Process qlrust | Stop-Process`，否则新进程只把请求转给旧实例，`MainWindowHandle` 永远是 0（"="窗口没起来"，其实是转发成功了）。
+
+## #312 「在其他应用打开」在列表视图里没有"目标"概念：原来无论选中谁都只开当前目录
+
+文件夹/压缩包视图是 `archive.rs` 自己画的列表，顶栏那颗按钮走的还是"打开当前文件"的旧路径：`view.path` 永远是"正在预览的那个目录"，用户在列表里点了 `a.png` 再点按钮，打开的还是目录。
+
+修法：新增 `archive::open_external_target()`（锁内只拷路径，`ShellExecuteW` 在锁外调，见 #128）+ 纯函数 `open_external_target_of(view)`：
+
+- 选中项是文件 → `(node_path, false)`，用其他应用打开它；
+- 选中项是目录 → `(node_path, true)`，交给资源管理器；
+- 没选中 → `(view.path, true)`，开当前目录（用户要的"打开资源管理器"）；
+- 压缩包视图 → `None`，保持旧行为（开包文件本身）。
+
+按钮提示同时按选中项分三档（`sel_is_file` 从 `paint_archive` 的 tuple 里带出）：「用其他应用打开选中的文件」/「在资源管理器中打开」/「在其他应用打开」。平台侧新增 `window::open_folder_in_explorer(dir)`（`ShellExecuteW` 动词 `explore`）。
+
+## #313 悬停缩略图：Shell 会给"图标当缩略图"，卡片路径必须异步 + 失败也缓存
+
+`thumbnail::shell_thumbnail()`（1.8.3，给"大图首帧"用）不带 `SIIGBF_THUMBNAILONLY`：Shell 对没有缩略图的文件会退化成返回图标。用在悬停卡片上会有两个毛病——图标被放大到 220×108 又糊又丑，而且我们**无法区分**"真有缩略图"和"只有图标"，图标版式就没法用自己画的那套（大图标 + 文件名 + 大小）。
+
+所以卡片另走一条：`thumbnail::request()` 起独立线程（STA `CoInitializeEx`）→ `GetImage(THUMBNAILONLY|BIGGERSIZEOK|RESIZETOFIT)` → 像素落进进程级 LRU（64 条，键 = 小写全路径 + `|size`，`inflight` 去重）→ 只 `PostMessage(WM_QLR_THUMB)` 通知，UI 线程自己决定重画谁。
+
+三条硬要求：
+
+- **失败也写缓存**（`None`）：悬停是高频动作，3 GB 的 `.iso` 每扫过一次就现解一次谁也受不了；
+- **在飞时不画**：`Status::Pending` 时卡片**什么都不画**，半成品空卡比不画更难看（闪一下再变）；
+- **悬停不重启计时器**：同一节点上继续移动既不收卡也不重计时（`hover_step` 纯函数，5 条转移各有单测）——手一抖就永远弹不出来是最常见的写法错误。
+
+数字（`_probe\probe24-thumb-card.ps1`，夹具 2 张 PNG + 1 个 txt）：`THUMB card blue-landscape.png 256x160 32ms`（冷，Shell 现解）、`green-portrait.png 148x256 7ms`（缓存）、`note.txt 拿不到（6ms）`；截图见 `shot28-y106.png`（缩略图版）/`shot28-y134.png`（图标版）/`shot28-gone.png`（离开行即收）。
+
+## #314 探针脚本不带 `portable.lock` 时日志落在 `%LOCALAPPDATA%`，别以为"没打日志"
+
+`portable.lock` 存在才走便携模式（`<exe目录>\UserData\logs\app.log`）；没有它就装到 `%LOCALAPPDATA%\QLrust\logs\app.log`。这一轮写探针时忘了建锁文件，结果按 `<exe目录>` 找日志、`Test-Path` 为假、`Select-String` 一条都匹配不到，被误判成"新功能完全没跑"——实际日志里 `THUMB card ... 32ms` 都在。
+
+另外两块同源的坑：`_probe` 脚本里 `SetCursorPos`（或 `mouse_event(MOVE)`）只对**有鼠标捕获或在同一输入队列**的窗口投 `WM_MOUSEMOVE`，跨进程合成移动可能只换来一条 `WM_SETCURSOR`；真要驱动自己得用真机鼠标或 CLI 入口（`--wheel` 等）。

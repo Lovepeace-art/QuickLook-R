@@ -5176,3 +5176,38 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 ### 待办
 
 - 用户提的「文件夹预览右键/悬停出缩略图」尚未实现（需要新的悬浮面板绘制 + 异步缩略图缓存，单独立项）。
+
+## 2026-12-20 · 1.15.16 续（三）：滚动条命中区错位 / 「在其他应用打开」按选中项分流 / 文件夹悬停缩略图卡片
+
+这一轮是三条用户反馈（原文按顺序）：
+
+1. "现在这个滚动条，必须要点击在灰色条左边的白色区域，才能拖动滚动条。正常的逻辑应该是鼠标放在灰色条的时候就应该能向下拖"（并授权"可以撤销上次 6px 的约定，你自己看着合理来就行"）；
+2. "当我在文件夹预览的时候…没选中文件时直接打开文件夹（资源管理器），选中文件时打开该文件"；
+3. "文件夹预览右键/悬停出缩略图"（上一条 LOG 里挂着的待办）。
+
+### 1) 滚动条：命中区被减了两次（CONVENTIONS #311）
+
+`chrome::scrollbar_drag_at` 把**已经扣过 gutter + 滑条宽**的 `layout.bar`（`scrollbar_rect(below)`）当成"面积"再喂给 `scrollbar_hit_rect(area)`，于是命中区整体左移 12 px。改成自己取面积（表格走 `sheet_area`，其余走 `layout.below_chrome`，`layout.bar.is_some()` 只用来判"这条通道有滚动条"）再算命中区。
+
+数字（`_probe\probe23-scrollbar-hit.ps1`，880×748、`long.md` 400 行）：轨道 `[868,874]`、命中区 `[862,874]`；x=871 / x=866 命中并跳到「第 204–231 行」，x=877 仍是拖边车道（`CURSOR -> SizeWE`）。视觉宽度保持 6 px（用户已说"其他没问题"），只把命中区往左扩，拖动的手感由"必须点空白"变成"点灰条就行"。
+
+### 2) 「在其他应用打开」在列表视图里没有目标（CONVENTIONS #312）
+
+`archive::open_external_target()` + 纯函数 `open_external_target_of(view)`：选中文件 → 开文件；选中目录 → 开目录；没选中 → 开当前目录；压缩包视图 → `None` 保持旧行为。平台侧 `window::open_folder_in_explorer()`（`ShellExecuteW` 动词 `explore`）。按钮提示按选中项分三档。
+
+### 3) 文件夹预览悬停缩略图（CONVENTIONS #313）
+
+鼠标在文件夹视图某一行停 400 ms 弹卡片（缩略图 + 文件名 + 大小，220×160 DIP），离开行/滚动/改大小/换文件/失活/销毁立刻收。
+
+- `crates/qlr-platform/src/thumbnail.rs` 追加异步段：`Thumb`/`Status{Missing,Pending,Ready,Failed}`、进程级 LRU（64 条，键 = 小写全路径 + `|size`，`inflight` 去重）、后台线程 STA `CoInitializeEx` + `GetImage(THUMBNAILONLY|BIGGERSIZEOK|RESIZETOFIT)`、完成只 `PostMessage(WM_QLR_THUMB)`。
+- `crates/qlr-platform/src/window/thumb_card.rs`（新）：白底 + 1 px 边框 + 220×108 缩略图区 + 1 px 分隔线 + 文件名（`DT_END_ELLIPSIS`）+ 大小/「文件夹」。
+- `crates/qlr-app/src/app/archive.rs`：`THUMB_HOVER_MS=400`、`CARD_GAP_DIP=12`、`ThumbHover{node,cursor,armed}`、`card_rect()`（右下→翻左/翻上/双翻/极小窗 clamp）、`hover_step()` 纯函数（同一行不重计时）、`thumb_hover_move/thumb_hover_due/thumb_hide/thumb_reset/thumb_repaint_if_armed/paint_thumb_card_dc`。
+- `boot.rs` 8 处一行转发（attach/移动/计时器/滚轮清/到货/改大小/失活/销毁）；`session.rs` 加 `TIMER_THUMB=0x7e` 与 `State.thumb_hover`；`show.rs` 新驱动窗也 `attach_window`。
+
+### 验证（本机，2026-12-20）
+
+- `cargo fmt --all -- --check` 零输出；`cargo clippy --all-targets -- -D warnings` 零输出。
+- `cargo test --workspace` → **537 passed / 0 failed / 18 ignored**（本轮新增 13 条：缩略图 LRU 4、卡片布局 2、`card_rect` 6、`hover_step` 1，另有 `open_external_target_*`）。
+- `scripts/verify-layers.ps1` → **17 PASS / 0 FAIL**（新增「app 不直接调 GDI 绘制原语」）。
+- 实机（`_probe\probe24-thumb-card.ps1`，夹具 2 PNG + 1 txt）：`THUMB card blue-landscape.png 256x160 32ms`（冷、Shell 现解）、`green-portrait.png 148x256 7ms`（缓存命中）、`note.txt 拿不到（6ms）`（走图标版）；截图 `shot28-y106.png` / `shot28-y134.png` / `shot28-gone.png`（离开行即收）。
+- 已知未做：卡片不做多显示器负坐标翻边；压缩包视图不弹卡（条目没有磁盘路径，拿不到 Shell 缩略图）；目录行固定走图标版。
