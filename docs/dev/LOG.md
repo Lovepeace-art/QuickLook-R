@@ -5291,3 +5291,21 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 
 - 数字全部来自本轮重跑：逐夹具 CSV + 截图在仓外 `_bench\compare-460`；README 与 COMPARE 文档交叉核对一致。
 - 文档改动，未跑 cargo；`git status` 只含 README、COMPARE 文档与 screenshots。
+
+## 2026-12-20 · 1.15.16 续（四）：收起预览释放全部常驻缓存 + 上一帧缓存 3 分钟滑动 TTL
+
+> 承接「常驻内存」讨论：用户要求 GPU 体验不回退，查清 Office 常驻并落实「用完就释放」；审阅计划后批准「ttl3分钟，开工吧」。
+
+### 改了什么
+
+- **P1 收起就放**：`crates/qlr-app/src/app/show.rs::hide_preview()` 在原有 `drop_paint_buffer()` / `drop_dbuf_buffer()` 之后补 9 个调用：`window::drop_docx_buffer()`、`window::drop_pptx_buffer()`、`window::drop_sheet_buffer()`、`window::clear_font_caches()`、`pagecache::clear()`、`qlr_render::source_cache::clear()`、`qlr_render::pdf::drop_document_slot()`、`clear_sheet_fit_cache()`、`drop_content()`（`session.rs` 新增）。
+- 新增公共释放函数：`qlr-platform/src/window/sheet.rs::drop_sheet_buffer`（`SHEET_BUFFER.take()`）；`text.rs::clear_font_caches`（从 `fonts_invalidate` 拆出：text 两套 + docx + pptx）；`qlr-render/src/source_cache.rs::clear`（entries+bytes 归零，permit 随 Entry drop）；`qlr-render/src/pdf.rs::drop_document_slot`（`API.get()`，锁序 api→slot，不为了清理去加载 pdfium）；`app/render.rs::clear_sheet_fit_cache`。
+- **P2 上一帧缓存 TTL**：`app/render.rs` 的 `LAST_FRAMES` 从 `(FrameKey, Arc<Canvas>)` 改为 `LastFrameEntry { key, canvas, last_used }`；`LAST_FRAME_TTL = 180s`，`QLRUST_LAST_FRAME_TTL_MS` 可覆盖；`take_last_frame` 命中刷新 `last_used`（滑动），入口先做惰性过期；`on_follow_timer` 开头 `expire_last_frames(now)` 并打 `LASTFRAME 过期丢弃 {n} 帧`（info）；3 帧 / 24 MB 上限不变。
+- 新增 `scripts/verify-residency.ps1`（A 段 5 条静态 + B 段 e2e 11 条，含 `-TtlMs` 缩时探针）；`app/tests.rs` 旧 LAST_FRAMES 断言适配 + 新单测 `last_frame_ttl_is_three_minutes_sliding`。
+
+### 实测（本机，release 1.15.16，2026-12-20）
+
+- `verify-residency.ps1` **16 PASS / 0 FAIL / 0 SKIP**：无参空载 WS 14.0 MB、Handles 339、Threads 11；`xlsx-160k` 首屏 WS 29.4 MB → hide 0.7 s 29.4 → TTL 内重开 `LASTFRAME 命中`（无 RENDER，29.4）→ 滑动 TTL 后 `LASTFRAME 过期丢弃 1 帧` → WS 16.0（降 13.4）→ 过期后重开 `RENDER gen=2`。GDI 计数 hide 前 20–25 → 后 16–17。
+- 改前 `xlsx-160k` 收起 7.7 s 后仍 29.7 MB（空载 14.2）；改后 16.0。
+- 回归：`cargo test --workspace` **550 passed / 0 failed / 18 ignored**；fmt / clippy（`--all-targets -- -D warnings`）零输出；`verify-layers.ps1` **19 PASS**；`verify-docx.ps1` 29 PASS、`verify-pptx.ps1` 30 PASS、`verify-sheet.ps1` 15 PASS；`smoke.ps1` **16 PASS / 1 FAIL**（「热键处理链可用」为已知 agent 会话环境坑：旧二进制同环境同样 FAIL，非本次改动）。
+- `cargo build --release` 45.08 s，exe 4,553,216 字节（与改前同大小）。

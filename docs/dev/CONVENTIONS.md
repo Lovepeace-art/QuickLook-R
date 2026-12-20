@@ -2865,3 +2865,10 @@ lo = min_window_w / base_w
 - **根因**：轨道左右留白 `24` 写在绘制函数内部当字面量，命中侧拿不到；而视频那边有 `video_bar_rect()` 统一给两边用，所以视频能点。
 - **修法**：把常量与矩形提到 `qlr-platform/window/audio.rs`（`AUDIO_BAR_PAD` / `audio_track_rect(area)`），绘制也用同一份；命中先用 `track.right > track.left` 挡掉超窄窗（否则除零）。
 - **量**：`audio-demo.wav`（2000 ms）点客户区 75% → 日志 `AUDIO 定位 1536ms / 2000ms`，误差 0；新增单测 `audio_track_rect_is_padded_and_inside_the_bar`。
+
+## #319 收起预览只清了两种缓冲：9 个静态缓存还把内存焊死（29.7 → 16.0 MB）
+
+- **症状**：`xlsx-160k` 收起 7.7 s 后 WorkingSet 仍 29.7 MB（空载 14.2）；改前 `hide_preview` 只调了 `drop_paint_buffer` / `drop_dbuf_buffer`，其它常驻全没动。
+- **根因**：`hide_preview` 没收 `window::docx::BUFFER` / `pptx::BUFFER` / `sheet::SHEET_BUFFER`（各自 thread_local 的整窗 DIB）、`window::text` 的四份字体缓存、`pagecache::CACHE`、`source_cache::CACHE`、`pdf::DOCUMENT_SLOT`、`render::SHEET_FIT_CACHE`、`Session.content`；`LAST_FRAMES`（3 帧 ≤24 MB）也没有时间上界，永远留着。
+- **修法**：`show.rs::hide_preview()` 补 9 个调用（drop_docx/pptx/sheet_buffer、clear_font_caches、pagecache::clear、source_cache::clear、pdf::drop_document_slot、clear_sheet_fit_cache、drop_content）；`LAST_FRAMES` 每项加 `last_used: Instant`、`LAST_FRAME_TTL=180s`，`take_last_frame` 命中刷新（滑动），`on_follow_timer` 每 400 ms `expire_last_frames`（隐藏时也转）→ 只丢过期帧。`QLRUST_LAST_FRAME_TTL_MS` 可缩 TTL 做 e2e。
+- **量**：改前 xlsx-160k hide 7.7 s WS 29.7 → 改后 hide 0.7 s 29.4 → 过期 16.0（降 13.4 MB，空载 14.0）；TTL 内重开仍 `LASTFRAME 命中` 无 RENDER，过期后 `RENDER gen=2`；GDI 计数 hide 前 20–25 → 16–17。`scripts/verify-residency.ps1` **16 PASS / 0 FAIL**。

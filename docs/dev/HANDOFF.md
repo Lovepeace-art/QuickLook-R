@@ -1475,3 +1475,12 @@ media 15 / mediashape 13。
 - 清理：本地 `dist\` 只留 1.15.15 的目录/zip 与 `RELEASE_NOTES.md`，删掉 1.15.1 / 1.15.5 / 1.15.13（含 8 个 gpu-test）/ 1.15.14 / 1.15.16 / 1.15.17 共 28 个产物（**GitHub 上旧 release 按用户选择保留不动**）。
 - 回归（发版前全跑）：`cargo test --workspace` **548 passed / 0 failed**；`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-layers.ps1` **17 PASS / 0 FAIL**。
 - 编号说明：dev 日志里的 1.15.16 / 1.15.17 是内部临时号，正式版统一 1.15.15（CHANGELOG 与 RELEASE_NOTES 均已写明）。
+
+### 2026-12-20 · 1.15.16 续（四）：收起预览释放常驻内存 + 上一帧 3 分钟滑动 TTL（接力说明）
+
+- 用户诉求（承接前两轮只读讨论）：「gpu是体验最好的，我不想回退到gdi，还有office，现在都有哪些常驻，为什么会常驻，我记得之前我们约定的，使用完就释放掉，避免过度占用内存。」→ 计划获批后追加「重开同文件也应该有个限制，不能过去很久还一直常驻」并定「ttl3分钟，开工吧」。
+- 现状（已改、已本地提交）：①`qlr-app/src/app/show.rs::hide_preview()` 在 `drop_paint_buffer` / `drop_dbuf_buffer` 后补 9 个释放调用：`drop_docx_buffer` / `drop_pptx_buffer` / `drop_sheet_buffer` / `clear_font_caches` / `pagecache::clear` / `source_cache::clear` / `pdf::drop_document_slot` / `clear_sheet_fit_cache` / `drop_content`（`session.rs` 新增）。②`app/render.rs` 的 `LAST_FRAMES` 每项改 `LastFrameEntry { key, canvas, last_used }`，`LAST_FRAME_TTL=Duration::from_secs(180)`，`take_last_frame` 命中刷新 `last_used`（滑动）并先惰性过期，`on_follow_timer` 开头 `expire_last_frames(now)` 打 `LASTFRAME 过期丢弃 {n} 帧`；`QLRUST_LAST_FRAME_TTL_MS` 可覆盖（测试用）。③新增 `scripts/verify-residency.ps1`（16 条：A 段静态 5 + B 段 e2e 11）。
+- 实测：无参空载 WS 14.0 MB / Handles 339 / Threads 11；`xlsx-160k` 首屏 29.4 → hide 0.7 s 29.4 → TTL 内重开 `LASTFRAME 命中` 无 RENDER → 过期日志 1 帧 → WS 16.0（降 13.4，改前 29.7 到 7.7 s 不动）→ 过期后重开 `RENDER gen=2`；GDI hide 前 20–25 → 16–17。
+- 回归命令：`cargo test --workspace`（TEMP 指 `<仓库>\target\test-temp`）→ **550 passed / 0 failed / 18 ignored**；`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 零输出；`scripts/verify-residency.ps1` **16 PASS / 0 FAIL / 0 SKIP**；`verify-layers.ps1` **19 PASS**；`verify-docx.ps1` 29 PASS、`verify-pptx.ps1` 30 PASS、`verify-sheet.ps1` 15 PASS；`smoke.ps1` 16 PASS / 1 FAIL（「热键处理链可用」为已知 agent 会话环境坑，旧二进制同环境同样 FAIL）。
+- 新坑（CONVENTIONS #319）：`hide_preview` 原来只收两种整窗缓冲，9 个静态缓存（docx/pptx/sheet buffer、字体、pagecache、source_cache、pdf slot、sheet_fit、Session.content）都还在；`LAST_FRAMES` 只有 3 帧/24 MB 的条数上限，没有时间上限。
+- 下一步候选：①`LAST_FRAMES` TTL 只有 env 覆盖（`QLRUST_LAST_FRAME_TTL_MS`），不设用户配置项；如用户要可加 config；②可顺手把 `smoke.ps1` 的过期热键断言修掉或加 `-SkipHotkey`（本轮未动）。
