@@ -1630,6 +1630,7 @@ mod settings;
 mod sheet;
 mod sheet_tabs;
 mod text;
+mod thumb_card;
 mod toc;
 
 pub use audio::*;
@@ -1645,4 +1646,5 @@ pub use settings::*;
 pub use sheet::*;
 pub use sheet_tabs::*;
 pub use text::*;
+pub use thumb_card::*;
 pub use toc::*;

@@ -55,6 +55,11 @@ pub const WM_QLR_APPLY_UPDATE: u32 = 0x8000 + 0x59;
 /// 重画底栏。**不携带数据** —— 数字在 `app::archive` 的扫描槽里，按根目录路径校验，
 /// 换了目录的旧扫描结果不会盖到新目录上。
 pub const WM_QLR_FOLDER_SCAN: u32 = 0x8000 + 0x5A;
+/// 悬停缩略图取好了（1.16.x）：`thumbnail` 的后台线程 `GetImage` 落库（成功或
+/// "Shell 明确不给"）后投一次，UI 线程收到后重画 —— 卡片才画得出来，也才会从
+/// "等缩略图"切到"大图标版"。**不携带数据**：像素在 `thumbnail` 的缓存里，
+/// 按"小写全路径 + 请求尺寸"取，投递语义只是"该重画了"。
+pub const WM_QLR_THUMB: u32 = 0x8000 + 0x5B;
 /// `COPYDATASTRUCT.dwData` 魔数，用来识别"这是我们自己的载荷"。
 pub const COPYDATA_MAGIC: usize = 0x514C_5253; // "QLRS"
 /// 载荷上限：路径最长 32K 字符的极端情况也够用，同时挡住异常大的数据。
