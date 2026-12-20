@@ -5309,3 +5309,27 @@ PDF 多页连续滚动与图片贴图原先把 `FillRect(白) + StretchDIBits` �
 - 改前 `xlsx-160k` 收起 7.7 s 后仍 29.7 MB（空载 14.2）；改后 16.0。
 - 回归：`cargo test --workspace` **550 passed / 0 failed / 18 ignored**；fmt / clippy（`--all-targets -- -D warnings`）零输出；`verify-layers.ps1` **19 PASS**；`verify-docx.ps1` 29 PASS、`verify-pptx.ps1` 30 PASS、`verify-sheet.ps1` 15 PASS；`smoke.ps1` **16 PASS / 1 FAIL**（「热键处理链可用」为已知 agent 会话环境坑：旧二进制同环境同样 FAIL，非本次改动）。
 - `cargo build --release` 45.08 s，exe 4,553,216 字节（与改前同大小）。
+
+## 2026-12-20 · docs：README 对比数据第二轮复测（内存优化提交 b4302a8 之后）
+
+> 用户反馈：上一轮重测里 15:40 的 README 数字（同日上午）与 16:00 后的版本差异很大，「全部重新测」。在 1.15.16 续四（b4302a8 + 40983d5）之后重跑同一套 18 夹具，重写 README 对比表与各格式原生渲染表。
+
+### 做了什么
+
+- 用 `_bench\compare-460.ps1` 重跑 QLRust 1.15.16 vs QuickLook 4.6.0 的 18 夹具全表；`coldstart-460.ps1`、`extra-460.ps1`、`office-ready.ps1` 重跑冷启动 / 单图 / 热切换 / Office 专项。中间曾误把 screenshots 的 4 个 showcase 夹具当第 19–22 个跑了一轮（`result-with-showcase-23.csv` 存档），按上一轮口径改回 18 个重新统计（`fixtures-18` 目录）。
+- `README.md`「与 QuickLook 原版的对比」「各格式原生渲染实测」及 `docs/dev/COMPARE-live-1.15.16-quicklook-4.6.0.md` 的逐夹具表全部换成第二轮数字，并标注「内存优化提交 b4302a8 之后」。
+- 新增 `_bench\analyze-results.py` 聚合、`_bench\quicklook\idle.txt` 新测 QU 空闲水位；`_bench\update-compare-20261220.py` / `update-readme-20261220.py` 生成文本。
+
+### 关键结果（第二轮 vs 上午第一轮）
+
+- 出窗均值/中位：QLRust **53.2 / 50 ms**（18/18；32–97），QuickLook **137.3 / 134 ms**（104–208）；就绪中位 50 ms；画面稳定中位 195（17/18） vs 620（11/18）；未收敛 7 个点名。
+- 冷启动 3 轮：QLRust 112/66/67、249/147/126 ms；QuickLook 1334/1365/1309、1397/1396/1373 ms。
+- 看文件 WS：QLRust **38.8 MB**（16.1–66.4） vs QuickLook 350.4（179.2–641.2）；空闲 **10.6 MB / 198 句柄 / 7 线程** vs 175.8 / 1705 / 21；单图 46.3（基线10.6） vs 191.7（基线175.8）。
+- Office（office-ready，新）：xlsx-23k 31/326 ms / 14.5 MB；xlsx-160k 31/193 / 25.9 MB；docx-47p 65/300 / 13.4 MB（翻页 53 ms）；docx-heavy 46/184 / 110.6 MB；pptx-31 31/163 / 12.5 MB；pptx-62 31/157（达峰 498）/ 256.4 MB、翻页 532 ms；解析 1–2 ms。
+- 热切换：QLRust 43/54/52 ms 开始 → 167/166/154 稳定；QuickLook 52/39 → 145/487（第 2 轮丢样）。
+- 包体/插件/扩展名未变（21.1 MB / 4.3 MB；7 插件；168 + 66）。
+
+### 验证
+
+- 所有数字读自本轮重跑 CSV（`_bench\compare-460\{qlrust,quicklook}\result.csv`、`coldstart.csv`、`extra.csv`、`office-ready.csv`）；grep 旧数字在 README+COMPARE 0 命中。
+- 文档改动，未跑 cargo；`git diff --stat` = README、COMPARE 与 LOG 三份。
