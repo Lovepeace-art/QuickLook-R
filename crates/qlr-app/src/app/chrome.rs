@@ -585,11 +585,25 @@ pub(crate) fn frame(hwnd: HWND) -> Frame {
 
 /// 用系统默认程序打开当前文件（顶栏的「在其他应用打开」）。
 pub(crate) fn open_external(hwnd: HWND) {
-    let path = with_state(|s| s.last_path.clone()).flatten();
-    let Some(path) = path else { return };
-    let shown = path.to_string_lossy().to_string();
-    let ok = window::open_external(&shown);
-    log_info!(SCOPE, "在其他应用打开：{shown} ok={ok}");
+    // 1.15.16：文件夹预览里"打开谁"要看选中项 —— 选中文件就打开文件，没选中
+    // （或选中的是目录）就打开资源管理器，而不是永远把文件夹本身丢给 shell
+    // （那样会开一个新的预览窗/资源管理器，用户还得再点一次）。
+    let (target, is_dir) = match crate::app::archive::open_external_target() {
+        Some((path, is_dir)) => (path, is_dir),
+        None => {
+            let Some(path) = with_state(|s| s.last_path.clone()).flatten() else {
+                return;
+            };
+            (path, false)
+        }
+    };
+    let shown = target.to_string_lossy().to_string();
+    let ok = if is_dir {
+        window::open_folder_in_explorer(&shown)
+    } else {
+        window::open_external(&shown)
+    };
+    log_info!(SCOPE, "在其他应用打开：{shown} 目录={is_dir} ok={ok}");
     // 1.15.13：只认 `config.topmost` 这个唯一真源，不再拿「窗口此刻是否置顶」
     // 当用户意愿——两者脱节时（设置里关掉置顶但当前窗还顶着）会出现
     // “取消预览窗口置顶仍然存在”。视频始终置顶（见 show.rs 的强制置顶）。

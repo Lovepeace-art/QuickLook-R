@@ -983,6 +983,27 @@ pub fn open_external(path: &str) -> bool {
     }
 }
 
+/// 用资源管理器打开一个**目录**（文件夹预览的「在其他应用打开」用）。
+///
+/// 动词用 `explore` 而不是 `open`：`open` 对目录走的是 shell 默认动作，某些机器上
+/// 会被第三方资源管理器（TotalCommander 之类）接管成"打开文件对话框"；`explore`
+/// 明确要"在资源管理器里定位到这个目录"。失败返回 false，调用方只记日志。
+pub fn open_folder_in_explorer(dir: &str) -> bool {
+    unsafe {
+        let operation = to_wide("explore");
+        let file = to_wide(dir);
+        let result = ShellExecuteW(
+            None,
+            PCWSTR(operation.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        result.0 as isize > 32
+    }
+}
+
 /// 捕获鼠标：拖拽平移时，鼠标移出窗口后仍能收到 `WM_MOUSEMOVE`。
 pub fn set_capture(hwnd: HWND) {
     unsafe {

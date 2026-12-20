@@ -868,6 +868,36 @@ pub(crate) fn has_archive_view() -> bool {
         .unwrap_or(false)
 }
 
+/// 「在其他应用打开」在文件夹/压缩包视图里应该打开谁（1.15.16）。
+///
+/// 返回 `(路径, 是否目录)`：
+///
+/// - 选中的是**文件**（文件夹视图里点了某一行文件） → 那个文件；
+/// - 选中的是**目录**（点了子目录那一行） → 那个目录，交给资源管理器；
+/// - **没选中** → 正在预览的这个文件夹，交给资源管理器；
+/// - 压缩包视图（节点在包内、磁盘上没有对应路径）→ `None`，调用方保持旧行为
+///   （打开包文件本身）。
+///
+/// 锁内只拷路径，`ShellExecuteW` 由调用方在锁外调（#128：持锁不许碰 COM/窗口）。
+pub(crate) fn open_external_target() -> Option<(std::path::PathBuf, bool)> {
+    let slot = archive_slot().lock().ok()?;
+    slot.as_ref().and_then(open_external_target_of)
+}
+
+/// [`open_external_target`] 的纯函数版本（单测直接喂一个 `ArchiveView`，不碰全局槽）。
+pub(crate) fn open_external_target_of(view: &ArchiveView) -> Option<(std::path::PathBuf, bool)> {
+    if view.kind != ListKind::Folder {
+        return None;
+    }
+    match view.selected {
+        Some(node) => {
+            let is_dir = view.nodes.get(node)?.is_dir;
+            node_path(view, node).map(|p| (p, is_dir))
+        }
+        None => Some((view.path.clone(), true)),
+    }
+}
+
 /// 一屏能放下几行。绘制与滚轮/命中测试共用同一份口径，否则"看到的行"和"点到的行"会错位。
 pub(crate) fn archive_rows_per_screen(content: RECT) -> usize {
     // 文件夹视图的底栏要从行区域里减掉，否则最后一行会被底栏压住。
@@ -890,7 +920,19 @@ pub(crate) fn paint_archive(hwnd: HWND) {
     // 一次性把要用的字段拷出来、**立刻放锁**再往下走。
     // 铁律：`archive_rows()` 自己也要锁 `archive_slot`，在持有该锁时调用它 = 自锁死
     // （表现：窗口一片黑、界面卡住）。1.7.3 踩过，别再把读取塞回锁里。
-    let (title, selected, scroll, kind, local_dirs, local_files, truncated, unpacked, packed) = {
+    #[allow(clippy::type_complexity)]
+    let (
+        title,
+        selected,
+        sel_is_file,
+        scroll,
+        kind,
+        local_dirs,
+        local_files,
+        truncated,
+        unpacked,
+        packed,
+    ) = {
         let Ok(slot) = archive_slot().lock() else {
             return;
         };
@@ -923,7 +965,15 @@ pub(crate) fn paint_archive(hwnd: HWND) {
     let hover = with_state(|s| s.hover_button).flatten();
     let pinned = with_state(|s| s.pinned).unwrap_or(false);
     let hint = hover.map(|button| match button {
-        window::ChromeButton::External => "在其他应用打开",
+        window::ChromeButton::External => {
+            if sel_is_file {
+                "用其他应用打开选中的文件"
+            } else if kind == ListKind::Folder {
+                "在资源管理器中打开"
+            } else {
+                "在其他应用打开"
+            }
+        }
         window::ChromeButton::Close => "关闭预览",
         window::ChromeButton::Pin => {
             if pinned {
